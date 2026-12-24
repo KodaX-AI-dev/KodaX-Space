@@ -294,6 +294,8 @@ function versionExt(kind: ArtifactKindT): string {
       return 'chart.json';
     case 'slides':
       return 'slides.json';
+    case 'doc':
+      return 'doc.json';
     case 'react':
       return 'jsx';
     case 'image':
@@ -609,8 +611,9 @@ export class ArtifactStore {
           return { id: existing.id, version: current, created: false, outdated: true };
         const amend = input.amend === true && input.baseVersion === current;
         const kept = existing.versions.filter((item) => !amend || item.v !== current);
-        // A deck is edited by hand for as long as it is used, so its oldest versions make room.
-        if (kept.length >= MAX_VERSIONS && existing.kind !== 'slides') {
+        // Decks and documents are edited by hand for as long as they are used, so their oldest
+        // versions make room.
+        if (kept.length >= MAX_VERSIONS && !['slides', 'doc'].includes(existing.kind)) {
           throw new Error(`artifact ${existing.id} reached max ${MAX_VERSIONS} versions`);
         }
         const v = amend ? current : current + 1;

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { draftKind, draftTopic, wantsDeck } from './homeTopic.js';
+import { draftKind, draftTopic, wantsDeck, wantsDocument } from './homeTopic.js';
 
 test('the sample takes the name of what is being asked for', () => {
   for (const [draft, topic] of [
@@ -52,4 +52,29 @@ test('only a request for a new deck has its look chosen', () => {
     '',
   ])
     assert.equal(wantsDeck(request), false, request);
+});
+
+test('only a request for a new document has its form chosen', () => {
+  for (const request of [
+    '写一份三季度市场工作汇报，给管理层看',
+    '帮我起草一份放假通知',
+    '根据会议录音整理会议纪要',
+    'Write a proposal for the members app',
+  ])
+    assert.equal(wantsDocument(request), true, request);
+  for (const request of [
+    '把这份合同翻译成英文',
+    '检查一下这份报告',
+    '根据这份报告做个 PPT',
+    '写一份介绍这款新品的幻灯片',
+    '把销售数据整理成表格',
+    '今天天气怎么样',
+    'Summarize this report',
+    '',
+  ])
+    assert.equal(wantsDocument(request), false, request);
+});
+
+test('a document keeps the word for what it is in its name', () => {
+  assert.equal(draftTopic('写一份三季度市场工作汇报，给管理层看', true), '三季度市场工作汇报');
 });

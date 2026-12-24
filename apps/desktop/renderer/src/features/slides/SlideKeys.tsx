@@ -8,9 +8,10 @@ const isMac = (): boolean => /mac/i.test(navigator.platform);
 /** A key with Command, the way this computer writes it. */
 export const command = (key: string): string => (isMac() ? `⌘${key}` : `Ctrl+${key}`);
 export const shifted = (key: string): string => (isMac() ? `⇧⌘${key}` : `Ctrl+Shift+${key}`);
-const alted = (key: string): string => (isMac() ? `⌥⌘${key}` : `Ctrl+Alt+${key}`);
+export const alted = (key: string): string => (isMac() ? `⌥⌘${key}` : `Ctrl+Alt+${key}`);
 
-const keys = (): readonly (readonly (readonly [MessageKey, string])[])[] => [
+export type KeyGroups = readonly (readonly (readonly [MessageKey, string])[])[];
+const keys = (): KeyGroups => [
   [
     ['slides.edit.addText', 'T'],
     ['slides.edit.rect', 'R'],
@@ -44,12 +45,18 @@ const keys = (): readonly (readonly (readonly [MessageKey, string])[])[] => [
   ],
 ];
 
-export function SlideKeys({ onClose }: { readonly onClose: () => void }): JSX.Element {
+export function SlideKeys({
+  groups = keys(),
+  onClose,
+}: {
+  readonly groups?: KeyGroups;
+  readonly onClose: () => void;
+}): JSX.Element {
   const { t } = useI18n();
   return (
     <SlideCard title={t('slides.keys.title')} testId="slide-keys" onClose={onClose}>
       <div className="divide-y divide-border-default">
-        {keys().map((group) => (
+        {groups.map((group) => (
           <dl key={group[0]![0]} className="py-2 first:pt-0 last:pb-0">
             {group.map(([label, key]) => (
               <div key={label} className="flex h-7 items-center justify-between text-[13px]">

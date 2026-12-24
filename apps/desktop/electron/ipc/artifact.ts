@@ -12,6 +12,8 @@ import { createRequire } from 'node:module';
 import {
   MAX_ARTIFACT_CONTENT_BYTES,
   looksLikeInteractiveHtml,
+  docMarkdown,
+  parseDoc,
   parseSlideDeck,
   type ArtifactKindT,
 } from '@kodax-space/space-ipc-schema';
@@ -20,7 +22,8 @@ import { pushToRenderer } from './push.js';
 import { artifactStore } from '../artifact/store.js';
 import { writeDeckPptx } from '../slides/slides-pptx.js';
 import { readDeckPicture } from '../slides/deck-pictures.js';
-import { printDeck } from '../slides/deck-pdf.js';
+import { printDeck, printDoc } from '../slides/deck-pdf.js';
+import { writeDocx } from '../docs/docs-docx.js';
 import { savedFiles } from '../slides/saved-files.js';
 import {
   extForKind,
@@ -481,6 +484,16 @@ export function registerArtifactChannels(): void {
       bytes = input.pdf
         ? await printDeck(input.id, res.version)
         : await writeDeckPptx(deck, readDeckPicture);
+    } else if (kind === 'doc') {
+      const doc = parseDoc(res.content);
+      if (!doc)
+        return { ok: false, error: 'This document cannot be saved by this version of Space.' };
+      ext = input.pdf ? 'pdf' : input.markdown ? 'md' : extForKind(kind);
+      bytes = input.pdf
+        ? await printDoc(input.id, res.version)
+        : input.markdown
+          ? Buffer.from(docMarkdown(doc.blocks), 'utf8')
+          : await writeDocx(doc, readDeckPicture);
     } else if (kind === 'image') {
       const parsed = parseDataUri(res.content);
       if (!parsed) return { ok: false, error: 'Invalid image data.' };

@@ -1,19 +1,24 @@
 import { isSystemOpenableFilePath } from '@kodax-space/space-ipc-schema';
 import { translateMessage } from '../../i18n/I18nProvider.js';
 import { pushToast } from '../../store/toastStore.js';
+import { docSaved } from '../docs/docDrafts.js';
 import { deckSaved } from '../slides/deckDrafts.js';
 
 /** Saves a work where the user chooses, and offers to open it there, such as in WPS. */
-export async function saveWorkAs(id: string, version?: number, pdf = false): Promise<void> {
+export async function saveWorkAs(
+  id: string,
+  version?: number,
+  as?: 'pdf' | 'markdown',
+): Promise<void> {
   try {
     const bridge = window.kodaxSpace;
     if (!bridge) throw new Error(translateMessage('artifact.runtimeUnavailable'));
-    // What has just been typed on a slide belongs in the file.
-    await deckSaved(id);
+    // What has just been typed belongs in the file.
+    await Promise.all([deckSaved(id), docSaved(id)]);
     const result = await bridge.invoke('artifact.export', {
       id,
       ...(version !== undefined ? { version } : {}),
-      ...(pdf ? { pdf } : {}),
+      ...(as ? { [as]: true } : {}),
     });
     if (!result.ok) throw new Error(result.error.message);
     if (result.data.canceled) return;

@@ -1,6 +1,8 @@
-// Prints a deck to PDF from the same page component the user sees, in a window that is never shown.
+// Prints a deck or a document to PDF from the same components the user sees, in a window that is
+// never shown.
 
 import type { WebContents } from 'electron';
+import { DOC_PAGE } from '@kodax-space/space-ipc-schema';
 import { APP_PROTOCOL_INDEX_URL, APP_PROTOCOL_ORIGIN } from '../window/app-protocol-policy.js';
 import { installNavigationGuards } from '../window/navigation-guards.js';
 
@@ -31,11 +33,17 @@ async function untilReady(contents: WebContents): Promise<void> {
   throw new Error('The deck could not be laid out for printing.');
 }
 
-export async function printDeck(id: string, version: number): Promise<Buffer> {
+/** Loads a page of the app that shows one finished work, and gives its print. */
+async function printWork(
+  page: 'deck-print' | 'doc-print',
+  id: string,
+  version: number,
+  options: Electron.PrintToPDFOptions,
+): Promise<Buffer> {
   if (!printing) throw new Error('Printing is not set up yet.');
   const { preloadPath, devServerUrl } = printing;
   const { BrowserWindow, shell } = await import('electron');
-  const page = new BrowserWindow({
+  const window = new BrowserWindow({
     width: 1280,
     height: 720,
     show: false,
@@ -49,16 +57,36 @@ export async function printDeck(id: string, version: number): Promise<Buffer> {
     },
   });
   try {
-    installNavigationGuards(page.webContents, {
+    installNavigationGuards(window.webContents, {
       devServerUrl,
       allowedAppOrigin: APP_PROTOCOL_ORIGIN,
       openExternal: (url) => void shell.openExternal(url),
     });
     const query = new URLSearchParams({ id, v: String(version) });
-    await page.loadURL(`${devServerUrl ?? APP_PROTOCOL_INDEX_URL}#deck-print?${query}`);
-    await untilReady(page.webContents);
-    return await page.webContents.printToPDF({ printBackground: true, preferCSSPageSize: true });
+    await window.loadURL(`${devServerUrl ?? APP_PROTOCOL_INDEX_URL}#${page}?${query}`);
+    await untilReady(window.webContents);
+    return await window.webContents.printToPDF({ printBackground: true, ...options });
   } finally {
-    page.destroy();
+    window.destroy();
   }
 }
+
+export const printDeck = (id: string, version: number): Promise<Buffer> =>
+  printWork('deck-print', id, version, { preferCSSPageSize: true });
+
+const inches = (millimetres: number): number => millimetres / 25.4;
+/** The pages of a document are cut by the printer, which also numbers them. */
+export const printDoc = (id: string, version: number): Promise<Buffer> =>
+  printWork('doc-print', id, version, {
+    pageSize: 'A4',
+    margins: {
+      top: inches(DOC_PAGE.top),
+      bottom: inches(DOC_PAGE.top),
+      left: inches(DOC_PAGE.side),
+      right: inches(DOC_PAGE.side),
+    },
+    displayHeaderFooter: true,
+    headerTemplate: '<span></span>',
+    footerTemplate:
+      '<div style="width:100%;text-align:center;font:8pt Arial;color:#777"><span class="pageNumber"></span></div>',
+  });

@@ -655,9 +655,12 @@ export function PlaceTools({
 }
 
 export function Opacity({
+  label,
   value,
   onChange,
 }: {
+  /** What the share is of, when it is not how much shows through. */
+  readonly label?: string;
   readonly value: number;
   readonly onChange: (value: number) => void;
 }): JSX.Element {
@@ -671,7 +674,7 @@ export function Opacity({
         max={100}
         step={5}
         defaultValue={Math.round(value * 100)}
-        aria-label={t('slides.edit.opacity')}
+        aria-label={label ?? t('slides.edit.opacity')}
         // One finished drag is one change, so the browser's own `change` it is.
         ref={(node) => {
           if (node) node.onchange = () => onChange(Number(node.value) / 100);

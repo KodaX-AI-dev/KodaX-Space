@@ -35,7 +35,8 @@ const LEAD =
 const TAIL = new RegExp(`(?:的)?\\s*${NOUNS}$`, 'i');
 const MAX_LENGTH = 22;
 
-export function draftTopic(draft: string): string | null {
+/** `whole` keeps the word for the format: a document is called a report, a deck is not called a PPT. */
+export function draftTopic(draft: string, whole = false): string | null {
   const text = draft.trim();
   if (text === '' || text.startsWith('/')) return null;
   const english = /\babout (.+?)(?= for |[,.;:\n]|$)/i.exec(text)?.[1];
@@ -45,7 +46,7 @@ export function draftTopic(draft: string): string | null {
     .split(/[，。,.；;：:！!？?\n]/)[0]!
     .trim();
   // "季度汇报" is itself a name; only a longer phrase loses the word for its format.
-  const named = plain.length > 6 ? plain.replace(TAIL, '').trim() : plain;
+  const named = plain.length > 6 && !whole ? plain.replace(TAIL, '').trim() : plain;
   const topic = (chinese ?? english ?? named).trim();
   // A bracket is a blank of the starting text that has not been filled in yet.
   if (topic.length < 2 || /[【】[\]]/.test(topic)) return null;
@@ -75,3 +76,12 @@ const WORK_ON_ONE =
 /** Whether the words ask for a new deck, which is when its look is to be chosen. */
 export const wantsDeck = (request: string): boolean =>
   NEW_DECK.test(request) && !WORK_ON_ONE.test(request);
+
+// Something to be written, and a word for writing it: "这份合同" alone may be about anything.
+const NEW_PAPER =
+  /(?:写|起草|拟|做|整理|准备|生成|弄|出)[^，。,.\n]{0,24}(?:文档|报告|汇报|总结|方案|通知|纪要|合同|协议|手册|计划书|Word)|\b(?:write|draft|prepare|make)\b[^.,\n]{0,40}\b(?:document|report|proposal|notice|minutes|contract|agreement|handbook|plan)\b/i;
+/** Whether the words ask for a new document. A deck has its own word, whatever it is about. */
+export const wantsDocument = (request: string): boolean =>
+  NEW_PAPER.test(request) &&
+  !WORK_ON_ONE.test(request) &&
+  !/PPT|幻灯片|演示|表格|Excel|\b(?:slides?|deck|presentation|spreadsheet)\b/i.test(request);

@@ -347,7 +347,7 @@ export function slideStyle(id: string): SlideStyle {
   return SLIDE_STYLES.find((style) => style.id === id) ?? SLIDE_STYLES[0]!;
 }
 
-function mix(from: string, to: string, share: number): string {
+export function mix(from: string, to: string, share: number): string {
   const channel = (color: string, at: number): number =>
     Number.parseInt(color.slice(at, at + 2), 16);
   const mixed = [1, 3, 5].map((at) =>

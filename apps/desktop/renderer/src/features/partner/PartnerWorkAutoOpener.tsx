@@ -94,8 +94,11 @@ export function PartnerWorkAutoOpener({
   useEffect(() => {
     if (!deckStart || deckStart.sessionId !== sessionId) return;
     usePartnerRequest.setState({ deckStart: null });
-    const { request, template } = deckStart;
-    open.current({ kind: 'deckStart', title: draftTopic(request), template }, { keepFocus: true });
+    const { sessionId: _session, request, ...start } = deckStart;
+    open.current(
+      { kind: 'deckStart', title: draftTopic(request, start.work === 'document'), ...start },
+      { keepFocus: true },
+    );
   }, [deckStart, sessionId]);
   return null;
 }

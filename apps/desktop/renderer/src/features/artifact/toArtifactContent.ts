@@ -89,9 +89,10 @@ export function toArtifactContent(
       return { kind: 'chart', spec };
     }
     case 'slides':
+    case 'doc':
       return payload.content !== undefined
         ? {
-            kind: 'slides',
+            kind,
             content: payload.content,
             ...(artifactIdentity !== undefined
               ? { artifactId: artifactIdentity.id, version: artifactIdentity.version }

@@ -698,6 +698,7 @@ function summarizeTools(tools: readonly ToolCallMsg[], t: Translate): string {
 const PARTNER_WORK_TOOLS: ReadonlySet<string> = new Set([
   'create_office_artifact',
   'create_slides',
+  'create_doc',
 ]);
 const inPartner = (): boolean => useSurfaceStore.getState().currentSurface === 'partner';
 const ARTIFACT_RESULT_RE = /\(id=([^,]+), v(\d+)[,)]/;
@@ -725,9 +726,15 @@ function artifactMessageFromTool(tool: ToolCallMsg): ArtifactMessage | null {
   const artifactId = match?.[1]?.trim() ?? null;
   const parsedVersion = match ? Number(match[2]) : undefined;
   const version = Number.isFinite(parsedVersion) ? parsedVersion : undefined;
-  const title = pickToolString(tool.input, 'title') ?? 'Artifact';
-  const artifactKind =
-    tool.toolName === 'create_slides'
+  // A document has its title in its first line.
+  const isDoc = tool.toolName === 'create_doc';
+  const named = isDoc
+    ? /^#\s+(.+)/.exec(pickToolString(tool.input, 'markdown') ?? '')?.[1]
+    : pickToolString(tool.input, 'title');
+  const title = named ?? 'Artifact';
+  const artifactKind = isDoc
+    ? 'doc'
+    : tool.toolName === 'create_slides'
       ? 'slides'
       : (pickToolString(tool.input, 'kind') ?? 'artifact');
   const summary = pickToolString(tool.input, 'summary');
@@ -3355,7 +3362,7 @@ function ArtifactInlineCallout({ artifact }: { artifact: ArtifactMessage }): JSX
         <ArtifactActionsMenu
           id={artifact.artifactId}
           version={artifact.version}
-          slides={artifact.artifactKind === 'slides'}
+          work={artifact.artifactKind === 'slides' || artifact.artifactKind === 'doc'}
           title={artifact.title}
           path={workspacePath}
           projectRoot={projectRoot}

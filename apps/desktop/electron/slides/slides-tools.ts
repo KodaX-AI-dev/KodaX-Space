@@ -4,7 +4,6 @@
 import { z } from 'zod';
 import {
   applySlideChanges,
-  builtInPicture,
   cellsOfRow,
   markedElements,
   DEFAULT_SLIDE_STYLE,
@@ -29,16 +28,8 @@ import {
 } from '@kodax-space/space-ipc-schema';
 import type { ArtifactStore } from '../artifact/store.js';
 import type { AssetStore } from '../assets/asset-store.js';
-import {
-  resolveSessionRunContext,
-  type SdkToolExecutionContextLike,
-  type SessionRunContext,
-} from '../kodax/session-run-context.js';
-
-type ToolHandler = (
-  input: Record<string, unknown>,
-  context?: SdkToolExecutionContextLike,
-) => Promise<string>;
+import type { SessionRunContext } from '../kodax/session-run-context.js';
+import * as tool from './session-tool.js';
 
 const STYLE_LIST = [
   'mist (cool, light, glass; technology, training, anything neutral)',
@@ -269,13 +260,8 @@ const updateInput = z
   })
   .strict();
 
-function invalid(error: z.ZodError): string {
-  const issue = error.issues[0];
-  return `Error: ${issue?.path.join('.') || 'input'}: ${issue?.message ?? 'invalid'}`;
-}
-
 const movedOn = (current: number, asked: number): string =>
-  `Error: the deck is at version ${current}, not ${asked}. The user may have edited it. Read it with read_slides, then apply your change to what is there now.`;
+  tool.movedOn('deck', 'read_slides', current, asked);
 
 function describePage(page: SlidePage, index: number): string {
   const lines = page.elements.map((element) => {
@@ -332,7 +318,7 @@ export interface SlideToolDeps {
   }) => void;
 }
 
-export function makeSlideToolHandlers(deps: SlideToolDeps): Record<string, ToolHandler> {
+export function makeSlideToolHandlers(deps: SlideToolDeps): Record<string, tool.ToolHandler> {
   const load = async (
     id: string,
     ctx: SessionRunContext,
@@ -374,38 +360,18 @@ export function makeSlideToolHandlers(deps: SlideToolDeps): Record<string, ToolH
       ...(problems.length > 0 ? ['Fix these with update_slides:', ...problems] : []),
     ].join('\n');
   };
-  const run =
-    <T>(
-      name: string,
-      schema: z.ZodType<T, z.ZodTypeDef, unknown>,
-      body: (input: T, ctx: SessionRunContext) => Promise<string>,
-    ): ToolHandler =>
-    async (input, toolContext) => {
-      const ctx = resolveSessionRunContext(toolContext);
-      if (!ctx) return `Error: ${name} was called outside an active session run.`;
-      const parsed = schema.safeParse(input);
-      if (!parsed.success) return invalid(parsed.error);
-      try {
-        return await body(parsed.data, ctx);
-      } catch (error) {
-        if (error instanceof SlideChangeError) return `Error: ${error.message}. Nothing changed.`;
-        throw error;
-      }
-    };
-
-  /** An id the model made up would leave a hole on the page, so it is refused with the real ones. */
-  const unknownPicture = async (deck: SlideDeck): Promise<string | null> => {
-    const used = deck.pages.flatMap((page) =>
-      page.elements.flatMap((element) => (element.type === 'image' ? [element.asset] : [])),
+  const run = <T>(
+    name: string,
+    schema: z.ZodType<T, z.ZodTypeDef, unknown>,
+    body: (input: T, ctx: SessionRunContext) => Promise<string>,
+  ): tool.ToolHandler => tool.sessionTool(name, schema, SlideChangeError, body);
+  const unknownPicture = (deck: SlideDeck): Promise<string | null> =>
+    tool.unknownPicture(
+      deps.assets,
+      deck.pages.flatMap((page) =>
+        page.elements.flatMap((element) => (element.type === 'image' ? [element.asset] : [])),
+      ),
     );
-    for (const id of new Set(used)) {
-      if (builtInPicture(id) || (await deps.assets.get(id))?.kind === 'image') continue;
-      const known = (await deps.assets.list()).filter((asset) => asset.kind === 'image');
-      const list = known.map((asset) => `${asset.id} (${asset.name})`).join(', ');
-      return `Error: there is no picture "${id}" in Assets. Pictures: ${list || 'none yet'}. Nothing changed.`;
-    }
-    return null;
-  };
 
   return {
     [LIST_ASSETS_TOOL.name]: run('list_assets', z.object({}).strict(), async () => {

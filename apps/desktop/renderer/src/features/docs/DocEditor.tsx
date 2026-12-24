@@ -1,0 +1,657 @@
+// The document editor: headings on the left, the paper on its desk, settings on the right, and what
+// to put in at the foot. Beside the conversation it stays small; given the window it opens its
+// settings and takes requests for the agent itself.
+
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type RefObject,
+} from 'react';
+import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext';
+import { $isTableNode } from '@lexical/table';
+import { mergeRegister } from '@lexical/utils';
+import {
+  $getNearestNodeFromDOMNode,
+  CAN_REDO_COMMAND,
+  CAN_UNDO_COMMAND,
+  COMMAND_PRIORITY_LOW,
+  type LexicalEditor,
+} from 'lexical';
+import {
+  blockWords,
+  type Doc,
+  type DocBlock,
+  type DocChange,
+  type DocComment,
+} from '@kodax-space/space-ipc-schema';
+import { useI18n } from '../../i18n/I18nProvider.js';
+import { useActivityState } from '../../shell/ActivitySpinner.js';
+import { pushToast } from '../../store/toastStore.js';
+import { addAsset } from '../assets/addAsset.js';
+import { askAgent } from '../slides/askAgent.js';
+import { isOpen } from '../slides/CommentTalk.js';
+import { useDeckExpanded } from '../slides/deckExpanded.js';
+import { SlideChartData } from '../slides/SlideChartData.js';
+import { SlideFindCard } from '../slides/SlideFindCard.js';
+import { alted, command, shifted, SlideKeys, type KeyGroups } from '../slides/SlideKeys.js';
+import { SlideNotice } from '../slides/SlideNotice.js';
+import { useAskedComments } from '../slides/useAskedComments.js';
+import {
+  DocTableBar,
+  DocToolbar,
+  DocViewBar,
+  DocWordsBar,
+  type DocCard,
+  type DocTab,
+} from './DocBars.js';
+import { $changeBlock, $setAbout, type DocNow } from './docCommands.js';
+import { $topOf } from './docNodes.js';
+import {
+  acceptChanges,
+  changeDoc,
+  docSaved,
+  endWriting,
+  setAgentWriting,
+  undoChange,
+  useDocDrafts,
+} from './docDrafts.js';
+import { findInDoc, replaceInDoc } from './docFind.js';
+import { DOC_INSERTS, type DocInsert } from './docInserts.js';
+import { DocInspector } from './DocInspector.js';
+import { DocMargin, type DocCommentPlace } from './DocMargin.js';
+import { DocHandle, DocSlashMenu, insertInto } from './DocMenus.js';
+import { DocPlaceContext } from './DocObject.js';
+import { DocRail, sectionsOf } from './DocRail.js';
+import { useDocSelection } from './docSelection.js';
+import { DocComposer, DocPaper } from './DocSurface.js';
+
+const keys = (): KeyGroups => [
+  [
+    ['docs.kind.text', alted('0')],
+    ['docs.kind.h1', alted('1')],
+    ['docs.kind.h2', alted('2')],
+    ['docs.kind.h3', alted('3')],
+  ],
+  [
+    ['docs.list.number', shifted('7')],
+    ['docs.list.bullet', shifted('8')],
+    ['docs.list.check', shifted('9')],
+    ['docs.keys.level', 'Tab'],
+  ],
+  [
+    ['slides.edit.bold', command('B')],
+    ['slides.edit.italic', command('I')],
+    ['slides.edit.underline', command('U')],
+    ['docs.link.title', command('K')],
+  ],
+  [
+    ['docs.keys.insert', '/'],
+    ['docs.keys.break', '⇧↵'],
+    ['slides.find.title', command('F')],
+    ['slides.edit.undo', command('Z')],
+    ['slides.edit.redo', shifted('Z')],
+  ],
+];
+
+/** Characters of Chinese and words of anything else, which is how both are counted. */
+export const lengthOf = (doc: Doc): number =>
+  doc.blocks
+    .filter((block) => block.type !== 'pending')
+    .reduce(
+      (sum, block) =>
+        sum +
+        (blockWords(block).match(/[\u3400-\u9fff\uf900-\ufaff]|[A-Za-z0-9.,%'-]+/g)?.length ?? 0),
+      0,
+    );
+
+function useHistory(editor: LexicalEditor): { readonly undo: boolean; readonly redo: boolean } {
+  const [can, setCan] = useState({ undo: false, redo: false });
+  useEffect(
+    () =>
+      mergeRegister(
+        editor.registerCommand(
+          CAN_UNDO_COMMAND,
+          (undo) => {
+            setCan((now) => ({ ...now, undo }));
+            return false;
+          },
+          COMMAND_PRIORITY_LOW,
+        ),
+        editor.registerCommand(
+          CAN_REDO_COMMAND,
+          (redo) => {
+            setCan((now) => ({ ...now, redo }));
+            return false;
+          },
+          COMMAND_PRIORITY_LOW,
+        ),
+      ),
+    [editor],
+  );
+  return can;
+}
+
+/** Near the line between two columns the pointer takes hold of it. */
+function useColumnDrag(editor: LexicalEditor): void {
+  useEffect(() => {
+    const REACH = 5;
+    const lineAt = (event: globalThis.PointerEvent) => {
+      const cell = (event.target as HTMLElement).closest<HTMLTableCellElement>('td, th');
+      if (!cell) return null;
+      const { left, right } = cell.getBoundingClientRect();
+      const column =
+        right - event.clientX < REACH
+          ? cell.cellIndex
+          : event.clientX - left < REACH
+            ? cell.cellIndex - 1
+            : -1;
+      const row = cell.parentElement as HTMLTableRowElement;
+      return column >= 0 && column < row.cells.length - 1 ? { cell, row, column } : null;
+    };
+    const onMove = (event: globalThis.PointerEvent): void => {
+      const root = editor.getRootElement();
+      if (root && event.buttons === 0) root.toggleAttribute('data-column', lineAt(event) !== null);
+    };
+    const onDown = (event: globalThis.PointerEvent): void => {
+      const line = event.button === 0 ? lineAt(event) : null;
+      if (!line) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const widths = [...line.row.cells].map((cell) => cell.getBoundingClientRect().width);
+      const all = widths.reduce((sum, width) => sum + width, 0);
+      const [a, b] = [widths[line.column]!, widths[line.column + 1]!];
+      const move = (next: globalThis.PointerEvent): void => {
+        const least = all * 0.05;
+        const by = Math.max(least - a, Math.min(b - least, next.clientX - event.clientX));
+        const shares = widths.map((width, at) =>
+          at === line.column ? a + by : at === line.column + 1 ? b - by : width,
+        );
+        editor.update(() => {
+          const node = $getNearestNodeFromDOMNode(line.cell);
+          const table = node && $topOf(node);
+          if ($isTableNode(table)) table.setColWidths(shares.map((share) => (share / all) * 100));
+        });
+      };
+      const end = (): void => {
+        window.removeEventListener('pointermove', move);
+        window.removeEventListener('pointerup', end);
+        window.removeEventListener('pointercancel', end);
+      };
+      window.addEventListener('pointermove', move);
+      window.addEventListener('pointerup', end);
+      window.addEventListener('pointercancel', end);
+    };
+    return editor.registerRootListener((root, before) => {
+      before?.removeEventListener('pointermove', onMove);
+      before?.removeEventListener('pointerdown', onDown, true);
+      root?.addEventListener('pointermove', onMove);
+      root?.addEventListener('pointerdown', onDown, true);
+    });
+  }, [editor]);
+}
+
+/** The heading over what stands at the top of the desk. */
+function useHeadingInView(
+  editor: LexicalEditor,
+  desk: RefObject<HTMLDivElement | null>,
+  doc: Doc,
+): string | null {
+  const [current, setCurrent] = useState<string | null>(null);
+  useEffect(() => {
+    const node = desk.current;
+    if (!node) return;
+    const look = (): void => {
+      const root = editor.getRootElement();
+      const line = node.getBoundingClientRect().top + 140;
+      const passed = [...(root?.querySelectorAll<HTMLElement>('[data-line="heading"]') ?? [])];
+      const last = passed.filter((heading) => heading.getBoundingClientRect().top < line).at(-1);
+      setCurrent((last ?? passed[0])?.dataset.docBlock ?? null);
+    };
+    look();
+    node.addEventListener('scroll', look, { passive: true });
+    return () => node.removeEventListener('scroll', look);
+  }, [editor, desk, doc]);
+  return current;
+}
+
+/** Words are only settled on once the button is up; until then the bar would chase the pointer. */
+function useSettled(desk: RefObject<HTMLDivElement | null>): boolean {
+  const [settled, setSettled] = useState(true);
+  useEffect(() => {
+    const down = (event: globalThis.PointerEvent): void => {
+      if (desk.current?.contains(event.target as Node)) setSettled(false);
+    };
+    const up = (): void => setSettled(true);
+    window.addEventListener('pointerdown', down, true);
+    window.addEventListener('pointerup', up, true);
+    window.addEventListener('pointercancel', up, true);
+    return () => {
+      window.removeEventListener('pointerdown', down, true);
+      window.removeEventListener('pointerup', up, true);
+      window.removeEventListener('pointercancel', up, true);
+    };
+  }, [desk]);
+  return settled;
+}
+
+interface DocEditorProps {
+  readonly id: string;
+  readonly sessionId: string;
+}
+export const DocEditor = (props: DocEditorProps): JSX.Element => (
+  <DocComposer>
+    <Editor {...props} />
+  </DocComposer>
+);
+
+function Editor({ id, sessionId }: DocEditorProps): JSX.Element {
+  const { t } = useI18n();
+  const [editor] = useLexicalComposerContext();
+  const { doc, version, changed } = useDocDrafts((state) => state.drafts[id]!);
+  const { isStreaming } = useActivityState();
+  const expanded = useDeckExpanded((state) => state.expanded);
+  const asked = useAskedComments(isStreaming);
+  const can = useHistory(editor);
+  const [now, setNow] = useState<DocNow | null>(null);
+  const [linking, setLinking] = useState(false);
+  const [placing, setPlacing] = useState<DocCommentPlace | null>(null);
+  const [shown, setShown] = useState<string | null>(null);
+  const [data, setData] = useState<string | null>(null);
+  const [card, setCard] = useState<DocCard | null>(null);
+  const [zoom, setZoom] = useState(1);
+  // With the window to itself there is room for the settings.
+  const [tab, setTab] = useState<DocTab | null>(expanded ? 'properties' : null);
+  useEffect(() => setTab(expanded ? 'properties' : null), [expanded]);
+  const root = useRef<HTMLDivElement | null>(null);
+  const desk = useRef<HTMLDivElement | null>(null);
+  const sheet = useRef<HTMLDivElement | null>(null);
+  const askField = useRef<HTMLInputElement | null>(null);
+  const settled = useSettled(desk);
+  useColumnDrag(editor);
+  const heading = useHeadingInView(editor, desk, doc);
+
+  const pending = doc.blocks.filter((block) => block.type === 'pending');
+  const making = isStreaming && !doc.planning && pending.length > 0;
+  const writing = making ? pending[0]!.id : null;
+
+  useEffect(() => setAgentWriting(id, isStreaming), [id, isStreaming]);
+  // The composer and the agent know which document is open and what is marked in it.
+  useEffect(() => {
+    useDocSelection.setState({
+      view: {
+        ...{ sessionId, artifactId: id, version },
+        ...(doc.planning ? { planning: true as const } : {}),
+      },
+    });
+  }, [sessionId, id, version, doc.planning]);
+  useEffect(
+    () => () => {
+      endWriting(id);
+      useDocSelection.setState({ view: null, picked: null });
+    },
+    [id],
+  );
+
+  const report = useCallback((next: DocNow | null) => {
+    setNow(next);
+    if (next?.mode === 'words') setPlacing(null);
+    else setLinking(false);
+    const words = next?.words.trim() ?? '';
+    useDocSelection.setState({
+      picked:
+        next &&
+        (next.mode === 'thing' || ((next.mode === 'words' || next.mode === 'cells') && words))
+          ? { blocks: next.blocks, words }
+          : null,
+    });
+  }, []);
+  const startLink = useCallback(() => setLinking(true), []);
+
+  const change = (changes: readonly DocChange[]): Doc | null => changeDoc(id, changes);
+  const find = useCallback(
+    (query: string, exact: boolean) => findInDoc(doc.blocks, query, exact),
+    [doc.blocks],
+  );
+  const domOf = useCallback(
+    (block: string): HTMLElement | null =>
+      editor.getRootElement()?.querySelector<HTMLElement>(`:scope > [data-doc-block="${block}"]`) ??
+      null,
+    [editor],
+  );
+  const goTo = useCallback(
+    (block: string, where: ScrollLogicalPosition = 'start') =>
+      domOf(block)?.scrollIntoView({ block: where, behavior: 'smooth' }),
+    [domOf],
+  );
+
+  // ---- watching the agent write
+
+  const [following, setFollowing] = useState(true);
+  const wasMaking = useRef(making);
+  useEffect(() => {
+    if (making && !wasMaking.current) setFollowing(true);
+    if (!making && wasMaking.current && pending.length === 0)
+      pushToast(t('docs.made', { count: lengthOf(doc) }), 'success', 5000);
+    wasMaking.current = making;
+  }, [making, pending.length, doc, t]);
+  useEffect(() => {
+    if (writing && following) goTo(writing, 'center');
+  }, [writing, following, goTo]);
+  const stopFollowing = (): void => {
+    if (making) setFollowing(false);
+  };
+  const awaited = useRef(false);
+  const ask = (text: string): void => {
+    awaited.current = true;
+    askAgent(text);
+  };
+  // The answer lands in the conversation, which is out of sight then.
+  useEffect(() => {
+    if (isStreaming || !awaited.current) return;
+    awaited.current = false;
+    const { expanded: wide, setExpanded } = useDeckExpanded.getState();
+    if (wide)
+      pushToast(t('slides.edit.answered'), 'success', 7000, {
+        label: t('slides.edit.seeAnswer'),
+        run: () => setExpanded(false),
+      });
+  }, [isStreaming, t]);
+  const askHere = (): void => {
+    if (expanded) askField.current?.focus();
+    else window.dispatchEvent(new Event('kodax-space.focus-textarea'));
+  };
+
+  // ---- comments
+
+  const startComment = (block?: string): void => {
+    const on = block ?? now?.blocks[0] ?? heading ?? doc.blocks[0]!.id;
+    const words = block === undefined && now?.mode === 'words' ? now.words.trim() : '';
+    // Words over several blocks belong to the first of them.
+    setShown(null);
+    setPlacing({ block: on, quote: words.split('\n')[0]!.slice(0, 400) });
+  };
+  const waiting = (doc.comments ?? []).filter(
+    (comment) => isOpen(comment) && !asked.has(comment.id),
+  );
+  const sendComments = (sent: readonly DocComment[]): void => {
+    useDocSelection.setState({ picked: null });
+    const lines = sent.map(({ quote, block, thread }, at) => {
+      const on = quote || blockWords(doc.blocks.find((item) => item.id === block)!).slice(0, 60);
+      const said = thread.filter((item) => item.by === 'user').at(-1)!.text;
+      return `${at + 1}. ${t('docs.comment.on', { words: on })}: ${said}`;
+    });
+    asked.add(sent.map((comment) => comment.id));
+    void docSaved(id).then(() => askAgent([t('docs.comment.ask'), ...lines].join('\n')));
+  };
+  /** Changes a comment, and hands it over when it is to be answered now. */
+  const say = (changes: readonly DocChange[], comment: string | null, send: boolean): void => {
+    const next = changes.length > 0 ? change(changes) : doc;
+    const said =
+      comment === null
+        ? next?.comments?.at(-1)
+        : next?.comments?.find((item) => item.id === comment);
+    if (!said || !send) return;
+    sendComments([said]);
+    setShown(said.id);
+  };
+
+  // ---- what the agent has changed
+
+  const changes = Object.keys(changed);
+  const nextChange = (): void => {
+    const order = doc.blocks.map((block) => block.id).filter((block) => block in changed);
+    const at = shown ? order.indexOf(shown) : -1;
+    const next = order[(at + 1) % order.length];
+    if (!next) return;
+    goTo(next, 'center');
+    // Once it is in view, so that the card opens where the change is.
+    setTimeout(() => setShown(next), 350);
+  };
+
+  const place = useMemo(
+    () => ({
+      ...{ id, writing },
+      onData: setData,
+      onAbout: (nodeKey: string, about: string) => editor.update(() => $setAbout(nodeKey, about)),
+    }),
+    [id, writing, editor],
+  );
+  const insert = (what: DocInsert): void => insertInto(editor, what, t('slides.edit.newSeries'));
+  const inserts = DOC_INSERTS.filter(
+    ([, , { what }]) => what !== 'table' && what !== 'chart' && what !== 'image',
+  ).map(([name, , what]) => ({ name: t(name), insert: what }));
+  const closeCard = (): void => {
+    setCard(null);
+    editor.focus();
+  };
+
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    const held = event.metaKey || event.ctrlKey;
+    const key = event.key.toLowerCase();
+    if (held && !event.shiftKey && key === 'f') setCard('find');
+    else if (held && key === '/') setCard('keys');
+    else if (held && (key === '=' || key === '+')) setZoom(Math.min(2, zoom + 0.1));
+    else if (held && key === '-') setZoom(Math.max(0.5, zoom - 0.1));
+    else if (held && key === '0' && !event.altKey) setZoom(1);
+    else return;
+    event.preventDefault();
+    // Beside the conversation some of these mean something there too.
+    event.stopPropagation();
+  };
+
+  /** Where looking for words begins: at the caret, or at what is in view. */
+  const from = now?.blocks[0] ?? heading;
+  const chart = data ? doc.blocks.find((block) => block.id === data) : undefined;
+  const wordsBar = now?.mode === 'words' && settled && !placing && card !== 'find';
+  const sections = sectionsOf(doc);
+  const nameOf = (block: DocBlock): string => {
+    const over = doc.blocks.find((item) => item.id === sections.get(block.id));
+    return (over && blockWords(over)) || t('docs.untitled');
+  };
+  const planned = doc.blocks.filter((block) => block.type === 'heading' && block.level > 0).length;
+  const notice = doc.planning
+    ? isStreaming
+      ? { text: t('slides.plan.working') }
+      : {
+          text: t('docs.plan.look', { count: planned }),
+          act: t('docs.plan.start'),
+          run: () => {
+            if (change([{ op: 'start' }]))
+              void docSaved(id).then(() => ask(t('docs.plan.startAsk')));
+          },
+        }
+    : making
+      ? {
+          text: t('docs.making', { heading: nameOf(pending[0]!), count: pending.length }),
+          ...(following ? {} : { act: t('slides.making.follow'), run: () => setFollowing(true) }),
+        }
+      : !isStreaming && pending.length > 0
+        ? {
+            text: t('docs.left', { count: pending.length }),
+            act: t('slides.making.goOn'),
+            run: () => ask(t('docs.goOnAsk')),
+            drop: { label: t('slides.making.enough'), run: () => change([{ op: 'finish' }]) },
+          }
+        : !isStreaming && waiting.length > 0
+          ? {
+              text: t('slides.comment.waiting', { count: waiting.length }),
+              act: t('slides.comment.send'),
+              run: () => sendComments(waiting),
+            }
+          : !isStreaming && changes.length > 0
+            ? {
+                text: t('docs.change.count', { count: changes.length }),
+                act: t('docs.change.next'),
+                run: nextChange,
+                drop: { label: t('docs.change.keepAll'), run: () => acceptChanges(id) },
+              }
+            : null;
+  return (
+    <DocPlaceContext.Provider value={place}>
+      <div
+        ref={root}
+        className="slides-frame"
+        data-inspector={tab !== null}
+        data-testid="doc-view"
+        data-planning={doc.planning === true}
+        onKeyDown={onKeyDown}
+      >
+        <DocRail
+          doc={doc}
+          current={heading}
+          writing={writing}
+          changed={changes}
+          onGo={(block) => {
+            stopFollowing();
+            goTo(block);
+          }}
+        />
+        <div className="slides-desk relative min-h-0 min-w-0 flex-1">
+          <div
+            ref={desk}
+            className="doc-desk"
+            onWheel={stopFollowing}
+            onDragOver={(event) => {
+              if (event.dataTransfer.types.includes('Files')) event.preventDefault();
+            }}
+            onDrop={(event) => {
+              const file = [...event.dataTransfer.files].find((item) =>
+                item.type.startsWith('image/'),
+              );
+              if (!file) return;
+              event.preventDefault();
+              event.stopPropagation();
+              void addAsset(file).then(
+                (asset) => asset && insert({ what: 'image', asset: asset.id }),
+              );
+            }}
+          >
+            <div
+              ref={sheet}
+              className="doc-sheet doc-sheet--open"
+              style={{ ['--doc-u' as string]: `${zoom}px` }}
+            >
+              <DocPaper id={id} onNow={report} onLink={startLink} />
+              <DocHandle sheet={sheet} onAskAgent={askHere} onComment={startComment} />
+              <DocMargin
+                doc={doc}
+                changed={changed}
+                shown={shown}
+                placing={placing}
+                working={isStreaming}
+                isAsked={asked.has}
+                onShow={setShown}
+                onPlaced={() => setPlacing(null)}
+                onWrite={({ block, quote }, text, send) => {
+                  setPlacing(null);
+                  say([{ op: 'comment', block, ...(quote ? { quote } : {}), text }], null, send);
+                }}
+                onReply={(comment, text, send) =>
+                  say(
+                    text === '' ? [] : [{ op: 'reply', comment, text, by: 'user' }],
+                    comment,
+                    send,
+                  )
+                }
+                onRemove={(comment) => change([{ op: 'remove_comment', comment }])}
+                onKeep={(block) => acceptChanges(id, block)}
+                onUndo={(block) => undoChange(id, block)}
+              />
+            </div>
+          </div>
+          <DocViewBar
+            zoom={zoom}
+            words={lengthOf(doc)}
+            tab={tab}
+            onZoom={setZoom}
+            onTab={setTab}
+            onCard={setCard}
+          />
+          {notice && !wordsBar && <SlideNotice {...notice} busy={making} />}
+          {wordsBar && (
+            <DocWordsBar
+              now={now}
+              styleId={doc.style}
+              scroller={desk}
+              linking={linking}
+              onLinking={setLinking}
+              onAskAgent={askHere}
+              onComment={() => startComment()}
+            />
+          )}
+          {now?.table && !wordsBar && settled && !placing && card === null && (
+            <DocTableBar now={now} scroller={desk} />
+          )}
+          {!doc.planning && (
+            <DocToolbar
+              inserts={inserts}
+              canUndo={can.undo}
+              canRedo={can.redo}
+              onInsert={insert}
+              onComment={() => startComment()}
+              {...(expanded
+                ? {
+                    ask: {
+                      field: askField,
+                      working: isStreaming,
+                      onAsk: ask,
+                      placeholder: t(now?.mode === 'words' ? 'docs.ask.words' : 'docs.ask.whole'),
+                    },
+                  }
+                : {})}
+            />
+          )}
+          <DocSlashMenu series={t('slides.edit.newSeries')} />
+          {card === 'find' && (
+            <SlideFindCard
+              within='[data-testid="doc-body"]'
+              drawn={doc.blocks}
+              find={find}
+              isAhead={(hit) => hit.at >= doc.blocks.findIndex(({ id: block }) => block === from)}
+              onShow={(hit) => goTo(hit.block, 'center')}
+              onReplace={(hits, length, by) => change(replaceInDoc(doc.blocks, hits, length, by))}
+              onClose={closeCard}
+            />
+          )}
+          {card === 'keys' && <SlideKeys groups={keys()} onClose={closeCard} />}
+          {chart?.type === 'chart' && (
+            <SlideChartData
+              key={chart.id}
+              pageId="doc"
+              element={{ ...chart, x: 0, y: 0, w: 1, h: 1 }}
+              name={chart.caption ?? t('slides.kind.chart')}
+              near={() => domOf(chart.id)!.getBoundingClientRect()}
+              onChange={([next]) => {
+                if (next?.op !== 'chart') return;
+                const { categories = chart.categories, series = chart.series } = next;
+                editor.update(() =>
+                  $changeBlock(chart.id, (block) => ({
+                    ...(block as typeof chart),
+                    categories,
+                    series,
+                  })),
+                );
+              }}
+              onClose={() => setData(null)}
+            />
+          )}
+        </div>
+        {tab && (
+          <DocInspector
+            doc={doc}
+            now={now}
+            tab={tab}
+            onTab={setTab}
+            onStyle={(style) => change([{ op: 'style', style }])}
+            onHeader={(header) => change([{ op: 'header', header }])}
+            onData={setData}
+          />
+        )}
+      </div>
+    </DocPlaceContext.Provider>
+  );
+}

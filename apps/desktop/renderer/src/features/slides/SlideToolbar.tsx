@@ -37,7 +37,7 @@ export type InspectorTab = 'properties' | 'style' | 'layers';
 export type SlideCardName = 'find' | 'check' | 'keys';
 
 /** Says it to the agent from here, for when the conversation is out of sight. */
-function Ask({
+export function AskField({
   field,
   placeholder,
   working,
@@ -92,7 +92,7 @@ function Ask({
 const [MOST_ROWS, MOST_COLUMNS] = [6, 7];
 
 /** How many rows and columns, by pointing at the last cell. */
-function TableSize({
+export function TableSize({
   onChoose,
 }: {
   readonly onChoose: (rows: number, columns: number) => void;
@@ -147,7 +147,7 @@ export function SlideToolbar({
   readonly onRedo: () => void;
   readonly onAdd: (element: SlideElement) => void;
   readonly onComment: () => void;
-  readonly ask?: Parameters<typeof Ask>[0];
+  readonly ask?: Parameters<typeof AskField>[0];
 }): JSX.Element {
   const { t } = useI18n();
   return (
@@ -234,7 +234,7 @@ export function SlideToolbar({
       {ask && (
         <>
           <Divider />
-          <Ask {...ask} />
+          <AskField {...ask} />
         </>
       )}
     </div>

@@ -87,6 +87,23 @@ async function probeIndependentHistory(space: SpaceInstance, sessionId: string):
   );
 }
 
+const DOC_FIXTURE = {
+  outline: {
+    markdown:
+      '# Quarterly report\n\n{small}Marketing, for the board\n\n> [!INFO] Revenue is 2.2% over target.',
+    style: 'report',
+    outline: [
+      { heading: 'Results', about: 'Revenue by channel' },
+      { heading: 'What went well', about: 'Two things' },
+      { heading: 'Next steps', about: 'Three steps' },
+    ],
+  },
+  sections: [
+    'Revenue came to **27.6 million**, and online is catching up with the stores.\n\n| Channel | Q2 | Q3 |\n| --- | ---: | ---: |\n| Stores | 1302 | 1246 |\n| Online | 842 | 1019 |\n\n```chart\n{"chart":"bar","categories":["Q2","Q3"],"series":[{"name":"Stores","values":[1302,1246]},{"name":"Online","values":[842,1019]}],"caption":"Revenue by channel"}\n```',
+    'New members were up by a third.\n\n- Live shows found their rhythm\n- Returns went down',
+    '1. Move the budget online\n2. Find out why stores fell\n3. Prepare the gift boxes',
+  ],
+};
 const SLIDES_FIXTURE = {
   title: '三季度经营复盘',
   style: 'silk',
@@ -547,6 +564,51 @@ export async function createLocalSdkProvider() {
           },
         },
       ]);
+    if (/^DOC_|<doc_selection>/.test(prompt)) {
+      // The outline first, then one section per answer, each where the last answer said it goes.
+      const start = parsed.messages.findLastIndex((message) => message.role === 'user');
+      const answers = parsed.messages
+        .slice(start)
+        .filter((message) => message.role === 'tool')
+        .map(({ content }) => JSON.stringify(content).replaceAll(/\\+"/g, '"'));
+      const last = answers.at(-1) ?? '';
+      const at = /artifactId=(\S+) version=(\d+) blocks=(\S+)\nwords=("[^\n]*")/.exec(prompt);
+      const version = Number(/ v(\d+)\)/.exec(last)?.[1] ?? /version=(\d+)/.exec(last)?.[1]);
+      const change = (baseVersion: number, changes: readonly unknown[]): void =>
+        script(`doc-change-${answers.length}`, 'update_doc', {
+          ...{ artifactId: at?.[1], baseVersion, changes },
+        });
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      if (prompt.startsWith('DOC_CREATE')) {
+        if (answers.length > 0) return reply(response, 'DOC_OUTLINE');
+        return script('doc-create', 'create_doc', DOC_FIXTURE.outline);
+      }
+      if (prompt.startsWith('The outline is fine')) {
+        if (answers.length === 0) return script('doc-read', 'read_doc', { artifactId: at?.[1] });
+        const block =
+          /Next: (b\w+)/.exec(last)?.[1] ?? /\[(b\w+)\][^[]*\[\[pending/.exec(last)?.[1];
+        const markdown = DOC_FIXTURE.sections[answers.length - 1];
+        if (!block || !markdown) return reply(response, 'DOC_DONE');
+        return change(version, [{ op: 'write', block, markdown }]);
+      }
+      if (answers.length > 0 && !last.includes('unanswered')) return reply(response, 'DOC_CHANGED');
+      if (prompt.startsWith('DOC_SHORTER'))
+        return change(Number(at?.[2]), [
+          {
+            ...{ op: 'text', block: at?.[3]?.split(',')[0], replace: 'Online leads.' },
+            find: JSON.parse(at?.[4] ?? '""') as string,
+          },
+        ]);
+      if (prompt.startsWith('Please go through my comments')) {
+        if (answers.length === 0) return script('doc-read', 'read_doc', { artifactId: at?.[1] });
+        const comment = /comment (c\d+)/.exec(last)?.[1];
+        const block = /\[(b\w+)\] New members/.exec(last)?.[1];
+        return change(version, [
+          { op: 'text', block, find: 'New members', replace: 'New customers' },
+          { op: 'reply', comment, text: 'Called them customers.' },
+        ]);
+      }
+    }
     if (prompt.startsWith('SLIDES_PAGES') || prompt.startsWith('The outline is fine')) {
       // First the outline; once the user has gone over it, one page per answer.
       const { pages, ...deck } = SLIDES_FIXTURE;

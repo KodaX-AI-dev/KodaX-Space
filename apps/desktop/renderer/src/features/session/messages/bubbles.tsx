@@ -48,6 +48,7 @@ import { recoverSessionFromSummary } from '../../../lib/recoverSession.js';
 import { parseFileReferences, type ParsedFileReference } from '../../../lib/fileReferences.js';
 import { useI18n } from '../../../i18n/I18nProvider.js';
 import { slideElementsLabel } from '../../slides/slideLabels.js';
+import type { DocReference } from '../../docs/docSelection.js';
 import type { SlideReference } from '../../slides/slideSelection.js';
 import type { MessageKey } from '../../../i18n/messages.js';
 import { dispatchOpenFileViewer } from '../../artifact/transientArtifact.js';
@@ -641,7 +642,7 @@ export function UserBubble({
   turnActions,
 }: {
   content: string;
-  about?: SlideReference;
+  about?: SlideReference | DocReference;
   template?: string;
   attachments?: readonly UserImageAttachment[];
   videoAttachments?: readonly VideoAttachmentRef[];
@@ -676,10 +677,16 @@ export function UserBubble({
         {about && (
           <div className="mb-1 flex items-center gap-1 text-xs text-fg-muted">
             <MousePointer2 className="h-3 w-3 shrink-0" aria-hidden />
-            {t('slides.about', {
-              page: about.pageNumber,
-              element: slideElementsLabel(t, about.elementIds),
-            })}
+            {'words' in about ? (
+              <span className="max-w-[320px] truncate">
+                {t('docs.about', { words: about.words ? `“${about.words}”` : t('docs.thing') })}
+              </span>
+            ) : (
+              t('slides.about', {
+                page: about.pageNumber,
+                element: slideElementsLabel(t, about.elementIds),
+              })
+            )}
           </div>
         )}
         {template && (

@@ -13,7 +13,7 @@ import { Ellipsis, EyeOff, LayoutGrid, Plus, Sparkles } from 'lucide-react';
 import type { SlideChange, SlideDeck, SlidePage } from '@kodax-space/space-ipc-schema';
 import { useI18n } from '../../i18n/I18nProvider.js';
 import { command } from './SlideKeys.js';
-import { isOpen } from './SlideComments.js';
+import { isOpen } from './CommentTalk.js';
 import { SlideMenu, type MenuAction } from './SlideMenu.js';
 import { SlidePagePicker } from './SlidePagePicker.js';
 import { SlidePageView } from './SlidePageView.js';

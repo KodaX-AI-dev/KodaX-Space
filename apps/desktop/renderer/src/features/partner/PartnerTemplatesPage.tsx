@@ -1,4 +1,4 @@
-// Finished decks to start from, and the user's own logo, pictures and files beside them.
+// Finished decks and documents to start from, and the user's own logo, pictures and files beside them.
 
 import { useMemo, useState } from 'react';
 import {
@@ -8,6 +8,8 @@ import {
   type SlideStyleId,
 } from '@kodax-space/space-ipc-schema';
 import { useI18n } from '../../i18n/I18nProvider.js';
+import { useDocTemplate } from '../docs/docTemplateChoice.js';
+import { DOC_TEMPLATES, type DocTemplateId } from '../docs/templates/index.js';
 import { SLIDE_STYLE_LABELS } from '../slides/slideLabels.js';
 import { SlidePageView } from '../slides/SlidePageView.js';
 import { useSlideTemplate, type SlideTemplateChoice } from '../slides/slideTemplateChoice.js';
@@ -20,6 +22,7 @@ import {
 import { PartnerAssetsPage } from './PartnerAssetsPage.js';
 import { PartnerDeckPages, turnPage } from './PartnerDeckPages.js';
 import { PartnerDialog } from './PartnerDialog.js';
+import { DocTemplateCard, DocTemplateDialog } from './PartnerDocTemplates.js';
 import { PartnerPage, PartnerPageTabs } from './PartnerPage.js';
 
 type Tab = 'templates' | 'assets';
@@ -164,7 +167,9 @@ export function PartnerTemplatesPage({
   const { t } = useI18n();
   const [tab, setTab] = useState<Tab>('templates');
   const [open, setOpen] = useState<SlideTemplateId | null>(null);
+  const [paper, setPaper] = useState<DocTemplateId | null>(null);
   const choose = useSlideTemplate((state) => state.choose);
+  const choosePaper = useDocTemplate((state) => state.choose);
   const heading = (
     <PartnerPageTabs
       label={t('templates.title')}
@@ -180,11 +185,32 @@ export function PartnerTemplatesPage({
   if (tab === 'assets') return <PartnerAssetsPage {...frame} onUsed={onUsed} />;
   return (
     <PartnerPage {...frame} description={t('templates.description')} testId="partner-templates">
-      <div className="mt-7 grid grid-cols-[repeat(auto-fill,minmax(300px,1fr))] gap-x-5 gap-y-9">
+      <h2 className="mt-7 text-[15px] font-semibold text-fg-primary">
+        {t('partner.works.slides')}
+      </h2>
+      <div className="mt-4 grid grid-cols-[repeat(auto-fill,minmax(300px,1fr))] gap-x-5 gap-y-9">
         {SLIDE_TEMPLATES.map(({ id }) => (
           <TemplateCard key={id} id={id} onOpen={() => setOpen(id)} />
         ))}
       </div>
+      <h2 className="mt-12 text-[15px] font-semibold text-fg-primary">
+        {t('partner.works.document')}
+      </h2>
+      <div className="mt-4 grid grid-cols-[repeat(auto-fill,minmax(210px,1fr))] gap-x-6 gap-y-9">
+        {DOC_TEMPLATES.map(({ id, style }) => (
+          <DocTemplateCard key={id} id={id} style={style} onOpen={() => setPaper(id)} />
+        ))}
+      </div>
+      {paper && (
+        <DocTemplateDialog
+          first={paper}
+          onClose={() => setPaper(null)}
+          onUse={(choice) => {
+            onStart();
+            choosePaper(choice);
+          }}
+        />
+      )}
       {open && (
         <TemplatePreview
           key={open}

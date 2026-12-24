@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { parseSlideDeck } from '@kodax-space/space-ipc-schema';
+import { parseDoc, parseSlideDeck } from '@kodax-space/space-ipc-schema';
 import { useI18n } from '../../i18n/I18nProvider.js';
+import { DocThumb } from '../docs/DocView.js';
 import { SlidePageView } from '../slides/SlidePageView.js';
 import { WORK_GROUP_ICONS, WORK_GROUP_LABELS, type PartnerWork } from './partnerWorks.js';
 
 /** Kinds whose stored text is enough for an honest preview; the rest show what they are. */
-const PREVIEWED = new Set(['slides', 'markdown', 'image']);
+const PREVIEWED = new Set(['slides', 'doc', 'markdown', 'image']);
 
 /** Reads the content only once the card is on screen, so a long list stays cheap. */
 function useVisibleContent(work: PartnerWork): {
@@ -56,6 +57,15 @@ function WorkPreview({
   if (kind === 'slides' && content !== null) {
     const deck = parseSlideDeck(content);
     if (deck) return <SlidePageView page={deck.pages[0]!} styleId={deck.style} />;
+  }
+  if (kind === 'doc' && content !== null) {
+    const doc = parseDoc(content);
+    if (doc)
+      return (
+        <div className="mx-auto mt-4 w-[58%] overflow-hidden rounded-t-[3px] shadow-[0_2px_10px_rgb(20_28_40/0.14)]">
+          <DocThumb doc={doc} />
+        </div>
+      );
   }
   if (kind === 'image' && content?.startsWith('data:image/'))
     return <img src={content} alt="" className="h-full w-full object-cover" />;

@@ -8,6 +8,7 @@ import { invokeExtensionHost, useSpaceExtensions } from '../extensions/SpaceExte
 import { isExtensionActive } from '../extensions/extensionViewPolicy.js';
 import { usePartnerExpert } from '../extensions/PartnerExpertProvider.js';
 import { expertContextMatches } from '../extensions/partnerExpertBinding.js';
+import { useDocTemplate } from '../docs/docTemplateChoice.js';
 import { useSlideTemplate } from '../slides/slideTemplateChoice.js';
 import { partnerTaskExpert, type PartnerTaskId } from './partnerOfficeTasks.js';
 import { usePartnerRequest } from './partnerRequest.js';
@@ -66,6 +67,8 @@ export function usePartnerStarter(sessionId: string | null): PartnerStarter {
   const task = usePartnerRequest((state) => state.task);
   const template = useSlideTemplate((state) => state.chosen);
   const chooseTemplate = useSlideTemplate((state) => state.choose);
+  const paper = useDocTemplate((state) => state.chosen);
+  const choosePaper = useDocTemplate((state) => state.choose);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const active = useRef(true);
@@ -117,6 +120,7 @@ export function usePartnerStarter(sessionId: string | null): PartnerStarter {
       ) {
         setTask(next);
         if (next !== 'slides') chooseTemplate(null);
+        if (next !== 'document') choosePaper(null);
       }
     } catch (reason) {
       if (active.current && expertContextMatches(scope, context.binding.getSnapshot().context))
@@ -136,13 +140,14 @@ export function usePartnerStarter(sessionId: string | null): PartnerStarter {
   useEffect(() => {
     if (lost) setTask(null);
   }, [lost]);
-  // A template is picked on a page of its own; the request it is for is one for a deck.
-  const wantsSlides =
-    template !== null && sessionId === null && task !== 'slides' && !blocked && error === null;
+  // A template is picked on a page of its own; the request it is for is one for such a work.
+  const picked = template ? 'slides' : paper ? 'document' : null;
+  const wanted =
+    sessionId === null && picked !== task && !blocked && error === null ? picked : null;
   useEffect(() => {
-    if (wantsSlides) void start('slides');
+    if (wanted) void start(wanted);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once per time it becomes wanted
-  }, [wantsSlides]);
+  }, [wanted]);
 
   return {
     task,

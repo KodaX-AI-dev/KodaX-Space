@@ -76,11 +76,12 @@ function ArtifactViewer({
   const effectiveVersion = version ?? artifact.currentVersion;
   const isTransient = payloadOverrides !== undefined;
   const payloadOverride = payloadOverrides?.get(effectiveVersion);
-  const isSlides = artifact.kind === 'slides';
+  // Decks and documents are edited where they are shown.
+  const isWork = artifact.kind === 'slides' || artifact.kind === 'doc';
   const { payload: loadedPayload, loading } = useArtifactContent(
     isTransient ? null : artifact.id,
     version,
-    isSlides,
+    isWork,
   );
   const payload = payloadOverride ?? loadedPayload;
   const [copied, setCopied] = useState(false);
@@ -92,9 +93,9 @@ function ArtifactViewer({
     if (!payload) return null;
     const mapped = toArtifactContent(artifact.kind, payload, projectRoot, artifact.permissions, {
       id: artifact.id,
-      version: (isSlides ? payload.version : undefined) ?? effectiveVersion,
+      version: (isWork ? payload.version : undefined) ?? effectiveVersion,
     });
-    return mapped?.kind === 'slides'
+    return mapped?.kind === 'slides' || mapped?.kind === 'doc'
       ? {
           ...mapped,
           latest: !isTransient && version === undefined,
@@ -108,7 +109,7 @@ function ArtifactViewer({
     projectRoot,
     artifact.id,
     effectiveVersion,
-    isSlides,
+    isWork,
     isTransient,
     version,
   ]);
@@ -130,7 +131,7 @@ function ArtifactViewer({
   }
 
   async function onSave(): Promise<void> {
-    if (toolbarSlot) await saveWorkAs(artifact.id, isSlides ? version : effectiveVersion);
+    if (toolbarSlot) await saveWorkAs(artifact.id, isWork ? version : effectiveVersion);
     else await saveArtifactAs(artifact.id, effectiveVersion);
   }
 
@@ -146,12 +147,12 @@ function ArtifactViewer({
   // "单独打开"：F059c L3 —— 开独立最大化窗口看这份 artifact（escalation 第三级）。
   // toolbar 恒显示：再改一版对任何 artifact 都可用
   const toolbar =
-    isSlides && toolbarSlot && !isTransient ? (
+    isWork && toolbarSlot && !isTransient ? (
       <SlideActions
         artifact={artifact}
         version={version}
         onVersion={setVersion}
-        onSave={(pdf) => void saveWorkAs(artifact.id, version, pdf)}
+        onSave={(as) => void saveWorkAs(artifact.id, version, as)}
       />
     ) : (
       <div
@@ -259,8 +260,8 @@ function ArtifactViewer({
       {menu && (
         <ArtifactActionsMenu
           id={artifact.id}
-          version={isSlides ? version : effectiveVersion}
-          slides={isSlides}
+          version={isWork ? version : effectiveVersion}
+          work={isWork}
           title={artifact.title}
           path={workspacePath}
           projectRoot={projectRoot}

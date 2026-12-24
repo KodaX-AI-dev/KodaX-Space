@@ -4,7 +4,12 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import JSZip from 'jszip';
-import { ARTIFACT_MAX_VERSIONS, parseSlideDeck } from '@kodax-space/space-ipc-schema';
+import {
+  ARTIFACT_MAX_VERSIONS,
+  layoutSlidePage,
+  parseSlideDeck,
+  type SlideDeck,
+} from '@kodax-space/space-ipc-schema';
 import { ArtifactStore } from '../artifact/store.js';
 import { AssetStore } from '../assets/asset-store.js';
 import { withSessionRunContext } from '../kodax/session-run-context.js';
@@ -442,6 +447,27 @@ test('what is circled is read by name, and a page left out of the show is hidden
   const hidden = async (number: number): Promise<boolean> =>
     / show="0"/.test(await zip.file(`ppt/slides/slide${number}.xml`)!.async('string'));
   assert.deepEqual([await hidden(2), await hidden(3)], [false, true]);
+});
+
+test('the value called out is still there in the second file of a session', async () => {
+  const deck = (title: string): SlideDeck => ({
+    ...{ version: 1, title, style: 'mist' },
+    pages: [
+      layoutSlidePage(
+        'p1',
+        {
+          ...{ layout: 'chart', title, chart: 'line', categories: ['A', 'B'], mark: 'B' },
+          series: [{ name: 'S', values: [1, 2] }],
+        },
+        'mist',
+      ),
+    ],
+  });
+  for (const title of ['one', 'two']) {
+    const zip = await JSZip.loadAsync(await writeDeckPptx(deck(title), async () => null));
+    const name = Object.keys(zip.files).find((file) => /charts\/chart\d+\.xml$/.test(file))!;
+    assert.match(await zip.file(name)!.async('string'), /<c:dLbl><c:idx val="1"\/>/, title);
+  }
 });
 
 test('turned, bordered, see-through and many-cornered elements stay editable in the PPTX', async () => {

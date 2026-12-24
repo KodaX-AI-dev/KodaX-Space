@@ -215,7 +215,7 @@ export function ArtifactWindow({ params }: { params: ArtifactHashParams }): JSX.
         <ArtifactActionsMenu
           id={params.id}
           version={effectiveVersion}
-          slides={ref?.kind === 'slides'}
+          work={ref?.kind === 'slides' || ref?.kind === 'doc'}
           title={displayTitle}
           path={workspacePath}
           projectRoot={params.projectRoot}

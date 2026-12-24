@@ -32,6 +32,10 @@ export * from './slide-marks.js';
 export * from './slide-words.js';
 export * from './slide-table.js';
 export { slideContentSchema, type SlideContent } from './slide-content.js';
+export * from './docs.js';
+export * from './doc-styles.js';
+export * from './doc-markdown.js';
+export * from './doc-changes.js';
 export {
   applySlideChanges,
   copiedLooks,

@@ -2,6 +2,7 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
 import { ArtifactWindow, parseArtifactHash } from './features/artifact/ArtifactWindow';
+import { DocPrint, parseDocPrintHash } from './features/docs/DocPrint';
 import { DeckPrint, parseDeckPrintHash } from './features/slides/SlidesPrint';
 import { I18nProvider } from './i18n/I18nProvider';
 import { installScrollbarAutoHide } from './lib/scrollbarAutoHide';
@@ -47,6 +48,7 @@ if (!rootEl) {
 // 挂载精简的 <ArtifactWindow/>（自读取 artifact，无主窗 store）而非整个 <App/>。
 const artifactParams = parseArtifactHash(window.location.hash);
 const deckToPrint = parseDeckPrintHash(window.location.hash);
+const docToPrint = parseDocPrintHash(window.location.hash);
 
 ReactDOM.createRoot(rootEl).render(
   <React.StrictMode>
@@ -54,6 +56,8 @@ ReactDOM.createRoot(rootEl).render(
       <I18nProvider>
         {deckToPrint ? (
           <DeckPrint {...deckToPrint} />
+        ) : docToPrint ? (
+          <DocPrint {...docToPrint} />
         ) : artifactParams ? (
           <ArtifactWindow params={artifactParams} />
         ) : (

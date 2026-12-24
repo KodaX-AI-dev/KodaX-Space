@@ -28,6 +28,7 @@ import { PartnerRemoteRecords } from '../extensions/PartnerRemoteRecords.js';
 import { PartnerFeishuBaseTaskPanel } from './PartnerFeishuBaseTaskPanel.js';
 import { PartnerCollaborationPanel } from './PartnerCollaborationPanel.js';
 import { PartnerSkillDetails } from './PartnerSkillDetails.js';
+import { DocStarting } from '../docs/DocStarting.js';
 import { SlidesStarting } from '../slides/SlidesStarting.js';
 import { WikiPanel } from '../wiki/WikiPanel.js';
 
@@ -419,7 +420,11 @@ export function PartnerRightSidebar({
           .filter((tab) => tab.deckStart)
           .map((tab) => (
             <DetailTabPanel key={tab.id} tab={tab} active={activeTab?.id === tab.id}>
-              <SlidesStarting title={tab.deckStart!.title} template={tab.deckStart!.template} />
+              {tab.deckStart!.work === 'slides' ? (
+                <SlidesStarting title={tab.deckStart!.title} template={tab.deckStart!.template} />
+              ) : (
+                <DocStarting title={tab.deckStart!.title} template={tab.deckStart!.template} />
+              )}
             </DetailTabPanel>
           ))}
 

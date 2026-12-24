@@ -1,22 +1,20 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { CaseSensitive, ChevronDown, ChevronUp } from 'lucide-react';
-import type { SlideChange, SlideDeck } from '@kodax-space/space-ipc-schema';
 import { useI18n } from '../../i18n/I18nProvider.js';
 import { SlideCard } from './SlideCard.js';
 import { Tool } from './slideControls.js';
-import { findWords, replaceHits, type SlideHit } from './slideFind.js';
 
 const FIELD =
   'h-8 min-w-0 flex-1 rounded-md bg-surface-2 px-2.5 text-[13px] text-fg-primary outline-none placeholder:text-fg-muted focus:ring-1 focus:ring-accent-border';
 
-/** Marks the words on the open page, wherever the browser has put them. */
-function useMarkedWords(query: string, exact: boolean, deck: SlideDeck, page: number): void {
+/** Marks the words wherever the browser has put them inside `within`. */
+function useMarkedWords(query: string, exact: boolean, within: string, drawn: unknown): void {
   useEffect(() => {
-    const stage = document.querySelector('[data-testid="slides-stage"]');
-    if (!stage || query === '') return;
+    const place = document.querySelector(within);
+    if (!place || query === '') return;
     const plain = (text: string): string => (exact ? text : text.toLowerCase());
     const ranges: Range[] = [];
-    const walker = document.createTreeWalker(stage, NodeFilter.SHOW_TEXT);
+    const walker = document.createTreeWalker(place, NodeFilter.SHOW_TEXT);
     while (walker.nextNode()) {
       const text = plain(walker.currentNode.textContent ?? '');
       for (let at = text.indexOf(plain(query)); at >= 0; ) {
@@ -29,22 +27,29 @@ function useMarkedWords(query: string, exact: boolean, deck: SlideDeck, page: nu
     }
     CSS.highlights.set('slide-found', new Highlight(...ranges));
     return () => void CSS.highlights.delete('slide-found');
-  }, [query, exact, deck, page]);
+  }, [query, exact, within, drawn]);
 }
 
-export function SlideFind({
-  deck,
-  index,
+/** Finding and replacing in a deck or a document; `Hit` is one place where the words stand. */
+export function SlideFindCard<Hit>({
+  within,
+  drawn,
+  find,
+  isAhead,
   onShow,
-  onChange,
+  onReplace,
   onClose,
 }: {
-  readonly deck: SlideDeck;
-  /** The page that is open. */
-  readonly index: number;
-  /** Opens the page of a hit and picks what it is in. */
-  readonly onShow: (hit: SlideHit) => void;
-  readonly onChange: (changes: readonly SlideChange[]) => void;
+  /** What the words are marked in, as a selector. */
+  readonly within: string;
+  /** Changes whenever that is drawn anew. */
+  readonly drawn: unknown;
+  readonly find: (query: string, exact: boolean) => readonly Hit[];
+  /** Whether a place comes at or after what is being looked at. */
+  readonly isAhead: (hit: Hit) => boolean;
+  /** Goes to a place and picks what it is in. */
+  readonly onShow: (hit: Hit) => void;
+  readonly onReplace: (hits: readonly Hit[], length: number, by: string) => void;
   readonly onClose: () => void;
 }): JSX.Element {
   const { t } = useI18n();
@@ -52,8 +57,9 @@ export function SlideFind({
   const [by, setBy] = useState('');
   const [exact, setExact] = useState(false);
   const [at, setAt] = useState(0);
-  const hits = useMemo(() => findWords(deck, query, exact), [deck, query, exact]);
-  useMarkedWords(query, exact, deck, index);
+  const words = useRef<HTMLInputElement | null>(null);
+  const hits = useMemo(() => find(query, exact), [find, query, exact]);
+  useMarkedWords(query, exact, within, drawn);
   const current = Math.min(at, Math.max(0, hits.length - 1));
   const show = (next: number, among = hits): void => {
     if (among.length === 0) return;
@@ -61,21 +67,24 @@ export function SlideFind({
     setAt(place);
     onShow(among[place]!);
   };
-  const look = (words: string, withCase: boolean): void => {
-    setQuery(words);
+  const look = (text: string, withCase: boolean): void => {
+    setQuery(text);
     setExact(withCase);
-    const found = findWords(deck, words, withCase);
+    const found = find(text, withCase);
     // From the page that is open onwards, as in any other editor.
-    const first = found.findIndex((hit) => hit.page >= index);
+    const first = found.findIndex(isAhead);
     if (found.length > 0) show(Math.max(0, first), found);
   };
-  const replace = (which: readonly SlideHit[]): void => {
-    if (which.length > 0) onChange(replaceHits(deck, which, query.length, by));
+  const replace = (which: readonly Hit[]): void => {
+    if (which.length > 0) onReplace(which, query.length, by);
+    // A button with nothing left to replace is off, and would drop the keyboard.
+    words.current?.focus();
   };
   return (
     <SlideCard title={t('slides.find.title')} testId="slide-find" onClose={onClose}>
       <div className="flex items-center gap-1">
         <input
+          ref={words}
           autoFocus
           value={query}
           maxLength={200}

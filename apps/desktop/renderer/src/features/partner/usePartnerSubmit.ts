@@ -1,10 +1,11 @@
 // What happens when the line on the home page is sent: an empty one stands for the example shown in
-// it, and a new deck stops to have its look chosen.
+// it, and a new deck or document stops to have its look chosen.
 
 import { useCallback, useState } from 'react';
-import { useSlideTemplate, type SlideTemplateChoice } from '../slides/slideTemplateChoice.js';
-import { useHomeStage, wantsDeck, type HomeExample } from './homeTopic.js';
-import { usePartnerRequest } from './partnerRequest.js';
+import { useDocTemplate } from '../docs/docTemplateChoice.js';
+import { useSlideTemplate } from '../slides/slideTemplateChoice.js';
+import { useHomeStage, wantsDeck, wantsDocument, type HomeExample } from './homeTopic.js';
+import { usePartnerRequest, type WorkStart } from './partnerRequest.js';
 
 const send = (text: string): void => {
   window.dispatchEvent(
@@ -13,11 +14,15 @@ const send = (text: string): void => {
 };
 
 export interface PartnerSubmit {
-  /** The deck whose look is being chosen. */
-  readonly picking: { readonly request: string; readonly example: HomeExample | null } | null;
+  /** The work whose look is being chosen. */
+  readonly picking: {
+    readonly work: WorkStart['work'];
+    readonly request: string;
+    readonly example: HomeExample | null;
+  } | null;
   /** True when the page sends it itself, now or after a choice. */
   readonly submit: (typed: string) => boolean;
-  readonly start: (template: SlideTemplateChoice | null) => void;
+  readonly start: (chosen: WorkStart) => void;
   readonly cancel: () => void;
 }
 
@@ -29,8 +34,13 @@ export function usePartnerSubmit(): PartnerSubmit {
     if (request === '' || request.startsWith('/')) return false;
     const task = usePartnerRequest.getState().task ?? example?.kind ?? null;
     const deck = task === null ? wantsDeck(request) : task === 'slides';
+    const paper = task === null ? wantsDocument(request) : task === 'document';
     if (deck && useSlideTemplate.getState().chosen === null) {
-      setPicking({ request, example });
+      setPicking({ work: 'slides', request, example });
+      return true;
+    }
+    if (paper && useDocTemplate.getState().chosen === null) {
+      setPicking({ work: 'document', request, example });
       return true;
     }
     if (!example) return false;
@@ -38,11 +48,12 @@ export function usePartnerSubmit(): PartnerSubmit {
     send(request);
     return true;
   }, []);
-  const start = (template: SlideTemplateChoice | null): void => {
+  const start = (chosen: WorkStart): void => {
     if (!picking) return;
     setPicking(null);
-    usePartnerRequest.setState({ task: 'slides' });
-    useSlideTemplate.getState().choose(template);
+    usePartnerRequest.setState({ task: chosen.work });
+    if (chosen.work === 'slides') useSlideTemplate.getState().choose(chosen.template);
+    else useDocTemplate.getState().choose(chosen.template);
     send(picking.request);
   };
   return { picking, submit, start, cancel: () => setPicking(null) };

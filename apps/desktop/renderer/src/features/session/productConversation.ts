@@ -2,6 +2,8 @@ import { productItemBodyLength } from '../../lib/productItemContent.js';
 import type { SessionProductItem } from '@kodax-space/space-ipc-schema';
 import type { UserMessage, QueuedUserMessage } from '../../store/transcriptTypes.js';
 import type { ConversationMessage } from './conversationMessage.js';
+import { splitDocSelection } from '../docs/docSelection.js';
+import { splitDocTemplate } from '../docs/docTemplateChoice.js';
 import { splitSlideSelection } from '../slides/slideSelection.js';
 import { splitSlideTemplate } from '../slides/slideTemplateChoice.js';
 import { withoutTaskPrompt } from '../partner/partnerRequest.js';
@@ -124,8 +126,13 @@ function displayItem(
         ...(mediaType !== undefined ? { mediaType } : {}),
       })) ?? [];
   if (item.type === 'user') {
-    const { text: words, about } = splitSlideSelection(withoutTaskPrompt(item.text));
-    const { text, template } = splitSlideTemplate(words);
+    const slides = splitSlideSelection(withoutTaskPrompt(item.text));
+    const doc = splitDocSelection(slides.text);
+    const about = slides.about ?? doc.about;
+    const deck = splitSlideTemplate(doc.text);
+    const paper = splitDocTemplate(deck.text);
+    const { text } = paper;
+    const template = deck.template ?? paper.template;
     return {
       kind: 'user',
       ...body,

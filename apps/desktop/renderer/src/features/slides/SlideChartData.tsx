@@ -27,12 +27,15 @@ export function SlideChartData({
   pageId,
   element,
   name,
+  near,
   onChange,
   onClose,
 }: {
   readonly pageId: string;
   readonly element: Extract<DataElement, { type: 'chart' }>;
   readonly name: string;
+  /** Where the chart is, when it is not on a slide. */
+  readonly near?: () => DOMRect;
   readonly onChange: (changes: readonly SlideChange[]) => void;
   readonly onClose: () => void;
 }): JSX.Element {
@@ -51,10 +54,12 @@ export function SlideChartData({
   const columns = grid[0]!.length;
   return (
     <FloatingPanel
-      near={() =>
-        document
-          .querySelector(`[data-testid="slides-stage"] [data-slide-element="${element.id}"]`)!
-          .getBoundingClientRect()
+      near={
+        near ??
+        (() =>
+          document
+            .querySelector(`[data-testid="slides-stage"] [data-slide-element="${element.id}"]`)!
+            .getBoundingClientRect())
       }
       side="right"
       onClose={onClose}

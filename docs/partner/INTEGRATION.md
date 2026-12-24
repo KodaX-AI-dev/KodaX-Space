@@ -116,19 +116,20 @@ F146 <- PF001, PF002, PF003
 - PF001–PF003 都是 F146 的 Partner 内部切片；在上游接受前不复制成三个 Space Feature。
 - Partner `v0.1.0` 与 library `0.1.0` 是独立版本轴，不覆盖 Space `v0.1.46-alpha.5` 或 KodaX `0.7.96-beta.1`。
 
-### 2026-12-23：Partner 办公重构（PF015、PF016，`Local`）
+### 2026-12-23：Partner 办公重构（PF015、PF016、PF017，`Local`）
 
 基线为 `origin/main@cff22aa0`（Space `0.2.0-alpha.5`，KodaX `0.8.0-alpha.5`），已并入统一分支 `feature/partner-maintenance-20260917` 的本地版本，未推送、未合入 Space。
 
-只对 Partner 生效：首页、作品、模版、插件与会话页；`partner.css`；做 PPT 的四个工具（`list_assets`、`create_slides`、`read_slides`、`update_slides`）登记在 `partner-host-tools.ts`，Coder 会话不借出；左侧栏、标题栏、对话和输入框的不同写法按 `surface === 'partner'` 区分。
+只对 Partner 生效：首页、作品、模版、插件与会话页；`partner.css`；做 PPT 和文档的七个工具（`list_assets`、`create_slides`、`read_slides`、`update_slides`、`create_doc`、`read_doc`、`update_doc`）登记在 `partner-host-tools.ts`，Coder 会话不借出；左侧栏、标题栏、对话和输入框的不同写法按 `surface === 'partner'` 区分。
 
 Coder 的界面、工具和对话行为不变。共享文件里只加了按 Partner 区分的分支：左侧栏（`PartnerSidebarNav.tsx`）、窗口外框、输入框和对话流；另存为后“打开”（`saveWork.ts`、`partner.openSaved`）、PPT 打印窗口（`deck-pdf.ts`）都在 Partner 自己的文件里。
 
-共享契约只增加、不改旧字段：Artifact 类型 `slides`；`artifact.create` 的 `baseVersion` / `amend` / `outdated`；`artifact.export` 的 `pdf`；`partner.assets.*` 与 `partner.openSaved` 通道。旧版 Space 遇到 `slides` 会跳过并记录警告，不影响其他 Artifact，文件不删除。
+共享契约只增加、不改旧字段：Artifact 类型 `slides`、`doc`；`artifact.create` 的 `baseVersion` / `amend` / `outdated`；`artifact.export` 的 `pdf`、`markdown`；`partner.assets.*` 与 `partner.openSaved` 通道。旧版 Space 遇到 `slides`、`doc` 会跳过并记录警告，不影响其他 Artifact，文件不删除。
 
 需要与 Space 协调：
 
 - F129（可编辑 PPTX）、F137（文档能力）：PF016 已有自己的页面模型和 PPTX 写出（`pptxgenjs`），F129 / F137 计划只保留一个 PPTX 服务并同时供 Coder 使用。2026-12-23 用户决定：Partner 内的 PPT 以 PF016 为准；Coder 是否接入由 Space 决定，接入前 PPT 工具只登记给 Partner 会话。F129 / F137 的范围需据此调整，尚未与 Space 沟通。
+- F137（文档能力）与 PF017：PF017 只管在 Space 里写和改自己的文档并写出 Word；读取和修改已有的 Word、公司母版仍归 F137。文档编辑新增依赖 `@lexical/link`、`@lexical/selection`、`@lexical/table`、`@lexical/utils`（与项目已有的 Lexical 同为 0.53.0，原本就随它安装）。
 - F157（可换首页与任务卡片）：设计以 `PartnerStarterTasks.tsx` 为内置推荐来源，本次已移除，改为 `partnerOfficeTasks.ts`；接入点需重新确认。
 - F153（共享专家、连接器与输出文件）：作品页和插件页读取的仍是现有存储与通道，没有新建副本；合并时需一起迁移。
 - F154（知识库）、F097（自动化）：按产品决定不在 Partner 页面设入口，功能与数据不变，在 Coder 中管理。

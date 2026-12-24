@@ -1,12 +1,25 @@
-// What belongs to the deck as a whole, beside its tab: its history, the whole window for it, and
-// taking it away as a file.
+// What belongs to a deck or a document as a whole, beside its tab: its history, the whole window
+// for it, and taking it away as a file.
 
 import { Check, ChevronDown, Download, History, Maximize2, Minimize2 } from 'lucide-react';
 import { SLIDES_IN_THE_MAKING, type ArtifactRefT } from '@kodax-space/space-ipc-schema';
 import { useI18n } from '../../i18n/I18nProvider.js';
+import type { MessageKey } from '../../i18n/messages.js';
+import { useDocDrafts } from '../docs/docDrafts.js';
 import { HAND_EDIT, useDeckDrafts } from './deckDrafts.js';
 import { useDeckExpanded } from './deckExpanded.js';
 import { SlidePopover } from './SlidePopover.js';
+
+type File = readonly [as: 'pdf' | 'markdown' | undefined, label: MessageKey, hint: MessageKey];
+const DECK_FILES: readonly File[] = [
+  [undefined, 'slides.export.pptx', 'slides.export.pptxHint'],
+  ['pdf', 'slides.export.pdf', 'slides.export.pdfHint'],
+];
+const DOC_FILES: readonly File[] = [
+  [undefined, 'docs.export.docx', 'docs.export.docxHint'],
+  ['pdf', 'slides.export.pdf', 'docs.export.pdfHint'],
+  ['markdown', 'docs.export.md', 'docs.export.mdHint'],
+];
 
 export function SlideActions({
   artifact,
@@ -18,11 +31,14 @@ export function SlideActions({
   /** Undefined while the newest is followed. */
   readonly version: number | undefined;
   readonly onVersion: (version: number | undefined) => void;
-  readonly onSave: (pdf: boolean) => void;
+  /** Without a word for it, as the file it is edited further in: PPTX or Word. */
+  readonly onSave: (as?: 'pdf' | 'markdown') => void;
 }): JSX.Element {
   const { t, effectiveLocale } = useI18n();
   const { expanded, setExpanded } = useDeckExpanded();
-  const planning = useDeckDrafts((state) => state.drafts[artifact.id]?.deck.planning);
+  const deckPlanned = useDeckDrafts((state) => state.drafts[artifact.id]?.deck.planning);
+  const docPlanned = useDocDrafts((state) => state.drafts[artifact.id]?.doc.planning);
+  const isDoc = artifact.kind === 'doc';
   const shown = version ?? artifact.currentVersion;
   const time = new Intl.DateTimeFormat(effectiveLocale, {
     month: 'numeric',
@@ -37,7 +53,7 @@ export function SlideActions({
   const numberOf = (v: number): number => versions.filter((item) => item.v <= v).length || 1;
   const Expand = expanded ? Minimize2 : Maximize2;
   // An outline is not a file to take away yet.
-  if (planning) return <></>;
+  if (deckPlanned || docPlanned) return <></>;
   return (
     <div className="flex items-center gap-1">
       <SlidePopover
@@ -98,7 +114,7 @@ export function SlideActions({
         onClick={() => setExpanded(!expanded)}
         aria-pressed={expanded}
         className="slide-tool"
-        title={t(expanded ? 'slides.collapse' : 'slides.expandHint')}
+        title={t(expanded ? 'slides.collapse' : isDoc ? 'docs.expandHint' : 'slides.expandHint')}
         aria-label={t(expanded ? 'slides.collapse' : 'slides.expand')}
         data-testid="slide-expand"
       >
@@ -119,18 +135,13 @@ export function SlideActions({
         }
       >
         {(close) =>
-          (
-            [
-              [false, 'slides.export.pptx', 'slides.export.pptxHint'],
-              [true, 'slides.export.pdf', 'slides.export.pdfHint'],
-            ] as const
-          ).map(([pdf, label, hint]) => (
+          (isDoc ? DOC_FILES : DECK_FILES).map(([as, label, hint]) => (
             <button
               key={label}
               type="button"
               onClick={() => {
                 close();
-                onSave(pdf);
+                onSave(as);
               }}
               className="block w-full rounded-md px-2.5 py-1.5 text-left hover:bg-hover-bg"
             >

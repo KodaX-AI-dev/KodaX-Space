@@ -10,6 +10,7 @@ import { ConversationStreamV2 } from '../../shell/ConversationStreamV2.js';
 import { BottomBar } from '../../shell/BottomBar.js';
 import { PartnerHomeSections, PartnerHomeTitle, PartnerKindTabs } from './PartnerHome.js';
 import { showHomeDraft, useHomeStage } from './homeTopic.js';
+import { DocTemplateDialog } from './PartnerDocTemplates.js';
 import { PartnerTemplatePicker } from './PartnerTemplatePicker.js';
 import { usePartnerStarter } from './usePartnerStarter.js';
 import { usePartnerSubmit } from './usePartnerSubmit.js';
@@ -37,11 +38,18 @@ export function PartnerConversation(): JSX.Element {
         </div>
         {home && <PartnerHomeSections starter={starter} />}
       </div>
-      {home && picking && (
+      {home && picking?.work === 'slides' && (
         <PartnerTemplatePicker
           request={picking.request}
           first={picking.example?.deck}
-          onStart={start}
+          onStart={(template) => start({ work: 'slides', template })}
+          onClose={cancel}
+        />
+      )}
+      {home && picking?.work === 'document' && (
+        <DocTemplateDialog
+          request={picking.request}
+          onUse={(template) => start({ work: 'document', template })}
           onClose={cancel}
         />
       )}

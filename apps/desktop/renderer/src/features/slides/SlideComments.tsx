@@ -3,7 +3,7 @@
 // there tomorrow and never exported.
 
 import { useRef, useState } from 'react';
-import { ArrowUp, Check, LoaderCircle, Trash2 } from 'lucide-react';
+import { Check, LoaderCircle } from 'lucide-react';
 import {
   SLIDE_HEIGHT,
   SLIDE_WIDTH,
@@ -15,6 +15,7 @@ import {
   type SlideStroke,
 } from '@kodax-space/space-ipc-schema';
 import { useI18n } from '../../i18n/I18nProvider.js';
+import { CommentTalk, CommentWrite, isOpen } from './CommentTalk.js';
 import { FloatingPanel } from './SlidePopover.js';
 import { SlideMarksLayer, type MarkTool } from './SlideMarks.js';
 import { slideUnit } from './SlidePageView.js';
@@ -34,9 +35,6 @@ export function placeOfMarks(marks: readonly SlideStroke[]): CommentPlace | null
   return { x: x + w, y, marks };
 }
 
-/** Waiting for the agent: the last word is the user's. */
-export const isOpen = (comment: SlideComment): boolean => comment.thread.at(-1)!.by === 'user';
-
 export const openComments = (
   deck: SlideDeck,
 ): readonly { readonly page: SlidePage; readonly comment: SlideComment }[] =>
@@ -55,70 +53,6 @@ function pinAt(place: CommentPlace, page: SlidePage): { left: string; top: strin
     left: slideUnit(Math.min(SLIDE_WIDTH - 24, Math.max(24, x))),
     top: slideUnit(Math.min(SLIDE_HEIGHT - 24, Math.max(24, y))),
   };
-}
-
-/** Return sends it to the agent; while that is busy, it is kept until the agent is free. */
-function Write({
-  label,
-  working,
-  canSendAlone = false,
-  onWrite,
-}: {
-  readonly label: string;
-  readonly working: boolean;
-  /** There is something to send already, without another word. */
-  readonly canSendAlone?: boolean;
-  readonly onWrite: (text: string, send: boolean) => void;
-}): JSX.Element {
-  const { t } = useI18n();
-  const [text, setText] = useState('');
-  const empty = text.trim() === '';
-  const write = (send: boolean): void => {
-    if (empty && !(send && canSendAlone)) return;
-    onWrite(text.trim(), send);
-    setText('');
-  };
-  return (
-    <>
-      <textarea
-        value={text}
-        rows={2}
-        maxLength={1000}
-        placeholder={label}
-        aria-label={label}
-        data-testid="slide-comment-text"
-        onChange={(event) => setText(event.target.value)}
-        onKeyDown={(event) => {
-          event.stopPropagation();
-          if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
-          event.preventDefault();
-          write(!working);
-        }}
-        className="block w-full resize-none rounded-lg bg-surface-2 px-2.5 py-1.5 text-[13px] leading-5 text-fg-primary outline-none placeholder:text-fg-muted"
-      />
-      <div className="mt-2 flex items-center justify-end gap-1.5">
-        <button
-          type="button"
-          disabled={empty}
-          onClick={() => write(false)}
-          title={t('slides.comment.keepHint')}
-          className="slide-tool !px-2"
-        >
-          {t('slides.comment.keep')}
-        </button>
-        <button
-          type="button"
-          disabled={working || (empty && !canSendAlone)}
-          onClick={() => write(true)}
-          title={working ? t('slides.comment.busy') : undefined}
-          className="btn-accent inline-flex h-7 items-center gap-1 rounded-md px-2.5 text-xs disabled:opacity-40"
-        >
-          {t('slides.comment.send')}
-          <ArrowUp className="h-3.5 w-3.5" aria-hidden />
-        </button>
-      </div>
-    </>
-  );
 }
 
 const PIN =
@@ -157,7 +91,6 @@ function Pin({
   const pin = useRef<HTMLButtonElement | null>(null);
   const waiting = isOpen(comment);
   const asked = waiting && isAsked(comment.id);
-  const remove = t(waiting ? 'common.delete' : 'slides.comment.done');
   return (
     <>
       <button
@@ -193,48 +126,16 @@ function Pin({
           testId="slide-comment"
           className="w-[284px]"
         >
-          <div className="mb-1.5 flex h-6 items-center text-xs text-fg-muted">
-            {t('slides.comment.number', { number })}
-            <button
-              type="button"
-              title={remove}
-              aria-label={remove}
-              onClick={() => {
-                onShow(false);
-                onRemove(comment.id);
-              }}
-              className="slide-tool -mr-1 ml-auto"
-            >
-              {waiting ? (
-                <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden />
-              ) : (
-                <Check className="h-4 w-4" strokeWidth={2} aria-hidden />
-              )}
-            </button>
-          </div>
-          <ol className="mb-2.5 max-h-[260px] space-y-2.5 overflow-y-auto">
-            {comment.thread.map(({ by, text }, place) => (
-              <li key={place} className="text-[13px] leading-5">
-                <span
-                  className={`block text-xs ${by === 'agent' ? 'text-[#2e9e6b]' : 'text-fg-muted'}`}
-                >
-                  {t(by === 'agent' ? 'slides.comment.agent' : 'slides.comment.me')}
-                </span>
-                <span className="whitespace-pre-wrap text-fg-primary">{text}</span>
-              </li>
-            ))}
-            {asked && (
-              <li className="flex items-center gap-1.5 text-xs text-[#2f6fd6]" role="status">
-                <LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden />
-                {t('slides.edit.asking')}
-              </li>
-            )}
-          </ol>
-          <Write
-            label={t('slides.comment.more')}
+          <CommentTalk
+            comment={comment}
+            number={number}
+            asked={asked}
             working={working}
-            canSendAlone={waiting}
-            onWrite={(text, send) => onReply(comment.id, text, send)}
+            onReply={(text, send) => onReply(comment.id, text, send)}
+            onRemove={() => {
+              onShow(false);
+              onRemove(comment.id);
+            }}
           />
         </FloatingPanel>
       )}
@@ -305,7 +206,7 @@ export function SlideComments({
             testId="slide-comment-new"
             className="w-[284px]"
           >
-            <Write
+            <CommentWrite
               label={t('slides.comment.placeholder')}
               working={actions.working}
               onWrite={(text, send) => {

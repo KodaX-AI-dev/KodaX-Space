@@ -18,7 +18,7 @@
 - Upstream Baseline: `origin/main`（只读取和吸收上游改动，不修改主线）
 - Development / Upload Branch: `feature/partner-maintenance-20260917`（代码、修复和文档统一上传；不向 main 提 PR 或合并，见 [Development](DEVELOPMENT.md)）
 - Historical Integration Git Snapshot: main merge `a2f7a1b0` via [PR #5](https://github.com/KodaX-AI-dev/KodaX-Space/pull/5); source `f8daed67` preserved; beta.3 status: [release readiness](../releases/v0.1.46-beta.3-release-readiness.md)
-- Last Updated: 2026-12-22（新增 PF015、PF016；吸收 `origin/main` 至 Space `0.2.0-alpha.2`）
+- Last Updated: 2026-12-23（新增 PF017；吸收 `origin/main` 至 Space `0.2.0-alpha.5`）
 
 Integration evidence: PF001–PF013 existing implementations entered `main` in [PR #5](https://github.com/KodaX-AI-dev/KodaX-Space/pull/5) at `a2f7a1b0` and originally shipped in Space beta.3, whose GitHub release was subsequently withdrawn. Integration history is retained in the beta.4 candidate; this does not complete the remaining development or real-account acceptance for PF001–PF003. Existing F146 mappings are retained; no new Space F-ID is assigned.
 
@@ -42,6 +42,7 @@ Integration evidence: PF001–PF013 existing implementations entered `main` in [
 | PF014 | Partner SDK History Turns for Fork & Rewind          | Enhancement | High     | `v0.1.0`       | Completed  | Integrated  | —             | [PF014 design](features/v0.1.0.md#feature-pf014)      |
 | PF015 | Office Task Home & Slide Style Picker                | Enhancement | High     | `v0.1.0`       | InProgress | Local       | —             | [PF015](#pf015--office-task-home--slide-style-picker) |
 | PF016 | Editable Slides                                      | New         | High     | `v0.1.0`       | InProgress | Local       | —             | [PF016](#pf016--editable-slides)                      |
+| PF017 | Editable Documents                                   | New         | High     | `v0.1.0`       | InProgress | Local       | —             | [PF017](#pf017--editable-documents)                   |
 
 ## Feature Details
 
@@ -283,11 +284,31 @@ Integration evidence: PF001–PF013 existing implementations entered `main` in [
 - Not yet: 逐个元素设置动画、演讲者双屏、把圈出的画面作为图片发给模型、把用户自己的 PPTX 变成模版；组合和锁定不写进导出的文件；打开别人的 PPTX（计划只改文字和位置）；文档与表格的模版。
 - Created: 2026-12-22
 - Updated: 2026-12-23
-- Evidence: `packages/space-ipc-schema/src/{slides,slide-table}.test.ts`、`features/slides/templates/templates.test.ts`、`electron/slides/slides-tools.test.ts`、`features/slides/**/*.test.ts`、`tests/e2e/{partner-slides,partner-slides-edit,partner-slides-agent,partner-slides-tools,partner-slides-table,partner-slides-pages,partner-assets}.spec.ts`（真实 Electron 窗口，模型调用为脚本）。导出的 PPTX 用 macOS 系统预览渲染核对过版式（系统预览不显示任何图表）；在 macOS 的 WPS 中打开过文字样式、形状、图片和表格（含合并单元格）并据此修正了表格行线，图表页尚未在 WPS 中核对。尚未在 PowerPoint 中打开，尚未用真实模型验收内容质量。
+- Evidence: `packages/space-ipc-schema/src/{slides,slide-table}.test.ts`、`features/slides/templates/templates.test.ts`、`electron/slides/slides-tools.test.ts`、`features/slides/**/*.test.ts`、`tests/e2e/{partner-slides,partner-slides-edit,partner-slides-agent,partner-slides-tools,partner-slides-table,partner-slides-pages,partner-assets}.spec.ts`（真实 Electron 窗口，模型调用为脚本）。导出的 PPTX 用 macOS 系统预览渲染核对过版式（系统预览不显示任何图表）；在 macOS 的 WPS 中打开过文字样式、形状、图片和表格（含合并单元格）并据此修正了表格行线，图表随文档在 WPS 中核对过，并修正了整数后多一个点的数字格式。尚未在 PowerPoint 中打开，尚未用真实模型验收内容质量。
+
+### PF017 — Editable Documents
+
+- Description: 从模版或一句需求开始，Agent 先交提纲、用户改定后一节一节写；用户直接在页面上写和改，也可以选中几个字或写批注让 Agent 改，改动有前后对比、能逐处恢复；另存为原生可编辑的 Word，或 PDF、Markdown。
+- Category: New
+- Priority: High
+- Partner Target: `v0.1.0`
+- Dev Status: InProgress
+- Integration Status: Local
+- Space Feature: —
+- Design: 文档是一串带编号的段落（`packages/space-ipc-schema/src/docs.ts`：标题、正文、列表、引用、提示框、表格、图表、图片、分隔线、分页、目录、未写的一节），保存为 `doc` 类型 Artifact，沿用现有版本、右侧面板和另存为。两者都在共享包中，主进程与渲染进程使用同一份。
+  - Agent 的写法：`create_doc` / `read_doc` / `update_doc`（`electron/docs/docs-tools.ts`）。内容用 Markdown 交流（`doc-markdown.ts`，一行一段，另有目录、分页、图表、提示框的写法），修改用按编号的改法（`doc-changes.ts`），全部成功或全部不改，手动编辑也用同一套。提纲里未写的节是 `pending`；用户确认前 Agent 不能写内容。
+  - 同时修改：用户在一段里打字时，Agent 仍可以改别的段落——工具比较它要改的几段从它读过的版本到现在有没有变，没变就直接改上去，变了才要求重新读取。反过来，手动修改会加在 Agent 的新版本之上（`docDrafts.ts`）。Agent 改过的段落记下改之前的样子，供对比和恢复；第一次写成的内容不算修改。
+  - 编辑器：文字编辑用项目里已有的 Lexical（`docNodes.tsx`、`DocSurface.tsx`、`docCommands.ts`），每段是一个带编号的节点；`DocEditor.tsx` 组装目录、页面、选字工具条、表格工具条、插入菜单、段落手柄、批注与对比（`DocMargin.tsx`）和设置面板。查找替换、图表数据、批注卡片、弹出面板与 PPT 共用同一组件。编辑器出错时只关掉文档这一块，内容在编辑器之外保存，可以重新打开（`DocGuard.tsx`）。
+  - 样子：`doc-styles.ts` 六种（简洁、报告、书卷、公文、合同、清新），决定字体、字号、标题编排、缩进和图表颜色；页面、Word 和 PDF 用同一份。模版在 `features/docs/templates/`，是示例内容加样子，不是另一种格式；选中后只把结构写进 `<doc_template>` 送出，不带示例数字。
+  - 导出：`electron/docs/docs-docx.ts` 写原生 Word（标题样式、目录域、列表编号、表格、图表、链接、页眉和页码），图表与 PPT 共用 `writeCharts`；PDF 与 PPT 共用不显示的打印窗口，按 A4 分页；Markdown 只留通用写法。
+- Not yet: 多人同时编辑、一份文档多个标签页、把自己打的字记为修订、脚注与公式、合并单元格、导入别人的 Word（由 Space 的文档能力负责，之后接入）、把用户自己的 Word 变成模版。
+- Created: 2026-12-23
+- Updated: 2026-12-23
+- Evidence: `packages/space-ipc-schema/src/docs.test.ts`、`electron/docs/docs-tools.test.ts`、`features/docs/*.test.ts`、`tests/e2e/partner-docs.spec.ts`（真实 Electron 窗口，模型调用为脚本，含三种导出文件的内容检查）。六种样子的 Word 文件都通过了公开的 Office 文件格式校验，并在 macOS 的 WPS 中打开核对过标题大纲、目录、页眉、表格、图表和公文排版。尚未在 Microsoft Word 中打开，尚未用真实模型验收内容质量，未在 Windows 上试过。
 
 ## Summary
 
-- Total: 16
+- Total: 17
 - Planned: 0
 - InProgress: 5
 - Completed: 11

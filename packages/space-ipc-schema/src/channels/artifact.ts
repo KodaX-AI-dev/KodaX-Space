@@ -31,6 +31,7 @@ export const artifactKindSchema = z.enum([
   'file',
   'chart',
   'slides',
+  'doc',
   'react',
 ]);
 export type ArtifactKindT = z.infer<typeof artifactKindSchema>;
@@ -338,6 +339,8 @@ export const artifactExportChannel = {
     version: z.number().int().positive().optional(),
     /** Slides only: a PDF instead of the editable PPTX. */
     pdf: z.boolean().optional(),
+    /** A document as Markdown. */
+    markdown: z.boolean().optional(),
   }),
   output: z.object({
     ok: z.boolean(),

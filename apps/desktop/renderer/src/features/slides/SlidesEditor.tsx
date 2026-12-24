@@ -3,6 +3,7 @@
 // and takes requests for the agent itself.
 
 import {
+  useCallback,
   useEffect,
   useRef,
   useState,
@@ -40,7 +41,8 @@ import { SlideChartData } from './SlideChartData.js';
 import { SlideCheck } from './SlideCheck.js';
 import { openComments, placeOfMarks, SlideComments, type CommentPlace } from './SlideComments.js';
 import { copyLooks, pasteLooks, SlideEditorMenu, type EditorCommands } from './SlideEditorMenu.js';
-import { SlideFind } from './SlideFindCard.js';
+import { SlideFindCard } from './SlideFindCard.js';
+import { findWords, replaceHits } from './slideFind.js';
 import { carriedBy, groupOf, touches } from './slideGeometry.js';
 import { editsFor } from './slideEdits.js';
 import { SlideFloatBar } from './SlideFloatBar.js';
@@ -194,6 +196,10 @@ export function SlidesEditor({
     setCard(null);
     root.current?.focus();
   };
+  const find = useCallback(
+    (query: string, exact: boolean) => findWords(deck, query, exact),
+    [deck],
+  );
   const change = (changes: readonly SlideChange[]): SlideDeck | null => changeDeck(id, changes);
   const changePages: ChangePages = (changes, next) => {
     choose([]);
@@ -530,11 +536,13 @@ export function SlidesEditor({
                 onCard={setCard}
               />
               {card === 'find' && (
-                <SlideFind
-                  deck={deck}
-                  index={index}
+                <SlideFindCard
+                  within='[data-testid="slides-stage"]'
+                  drawn={page}
+                  find={find}
+                  isAhead={(hit) => hit.page >= index}
                   onShow={(hit) => reveal(hit.page, hit.element)}
-                  onChange={change}
+                  onReplace={(hits, length, by) => change(replaceHits(deck, hits, length, by))}
                   onClose={closeCard}
                 />
               )}

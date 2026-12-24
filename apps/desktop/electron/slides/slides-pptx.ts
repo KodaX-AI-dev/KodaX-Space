@@ -401,7 +401,7 @@ function addChart(
       showValue: labels,
       dataLabelColor: ink,
       dataLabelFontSize: 11,
-      dataLabelFormatCode: '#,##0.##',
+      dataLabelFormatCode: numberFormat(series.flatMap((item) => item.values)),
       catAxisLabelColor: muted,
       catAxisLabelFontSize: 12,
       catAxisLabelFontFace: face,
@@ -423,11 +423,19 @@ function addChart(
   );
 }
 
+/** As many decimals as the numbers need, for all alike: an optional one leaves "412." behind. */
+function numberFormat(values: readonly number[]): string {
+  const places = values.map((value) => String(value).split('.')[1]?.length ?? 0);
+  const most = Math.min(3, Math.max(0, ...places));
+  return most === 0 ? '#,##0' : `#,##0.${'0'.repeat(most)}`;
+}
+
 /** The label of the one value that is called out: light on a dark flag. */
 function flag(xml: string, at: number, style: SlideStyle): string {
+  const format = /<c:dLbls>\s*<c:numFmt formatCode="([^"]+)"/.exec(xml)?.[1] ?? '#,##0';
   const text = `<a:defRPr sz="1300" b="1"><a:solidFill><a:srgbClr val="${hex(style.background)}"/></a:solidFill></a:defRPr>`;
   const label =
-    `<c:dLbls><c:dLbl><c:idx val="${at}"/><c:numFmt formatCode="#,##0.##" sourceLinked="0"/>` +
+    `<c:dLbls><c:dLbl><c:idx val="${at}"/><c:numFmt formatCode="${format}" sourceLinked="0"/>` +
     `<c:spPr><a:solidFill><a:srgbClr val="${hex(style.ink)}"/></a:solidFill></c:spPr>` +
     `<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr>${text}</a:pPr><a:endParaRPr lang="zh-CN"/></a:p></c:txPr>` +
     '<c:showLegendKey val="0"/><c:showVal val="1"/><c:showCatName val="0"/><c:showSerName val="0"/><c:showPercent val="0"/><c:showBubbleSize val="0"/></c:dLbl>' +
@@ -471,16 +479,26 @@ interface Finish {
  * also stores every category axis as a multi-level one, whose labels several readers leave out;
  * ours always has a single level. The one called-out value is put in here.
  */
+/** The writer goes on counting from one file to the next, so the first chart may be `chart7`. */
+const chartNumbers = (zip: JSZip): readonly number[] =>
+  Object.keys(zip.files)
+    .flatMap((name) => /^ppt\/charts\/chart(\d+)\.xml$/.exec(name)?.[1] ?? [])
+    .map(Number)
+    .sort((a, b) => a - b);
+
 async function finished(data: Buffer, { lines, charts, cuts }: Finish): Promise<Buffer> {
   const zip = await JSZip.loadAsync(data);
+  const numbers = chartNumbers(zip);
   for (const name of Object.keys(zip.files)) {
     const chart = /^ppt\/charts\/chart(\d+)\.xml$/.exec(name);
     if (chart) {
       const xml = await zip.file(name)!.async('string');
       const single = xml
         .replace(/<\/?c:lvl>/g, '')
-        .replace(/(<\/?c:)multiLvlStr(Ref|Cache)>/g, '$1str$2>');
-      const { mark, style } = charts[Number(chart[1]) - 1] ?? {};
+        .replace(/(<\/?c:)multiLvlStr(Ref|Cache)>/g, '$1str$2>')
+        // A flat chart has two axes; the third one named is for charts in three dimensions.
+        .replace(/((?:<c:axId [^>]*\/>\s*){2})<c:axId [^>]*\/>/g, '$1');
+      const { mark, style } = charts[numbers.indexOf(Number(chart[1]))] ?? {};
       zip.file(name, mark !== undefined && mark >= 0 ? flag(single, mark, style!) : single);
     }
     const slide = /^ppt\/slides\/slide(\d+)\.xml$/.exec(name);
@@ -520,6 +538,41 @@ async function finished(data: Buffer, { lines, charts, cuts }: Finish): Promise<
     );
   }
   return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+}
+
+export interface WrittenChart {
+  readonly xml: string;
+  /** The workbook behind it, with the numbers to change them in. */
+  readonly workbook: Buffer;
+}
+/** Charts on their own, as Office keeps them in any kind of file. */
+export async function writeCharts(
+  charts: readonly { readonly element: ChartElement; readonly style: SlideStyle }[],
+): Promise<readonly WrittenChart[]> {
+  if (charts.length === 0) return [];
+  const pres = new Writer();
+  for (const { element, style } of charts)
+    addChart(pres, pres.addSlide(), element, style, {
+      ...{ x: 0, y: 0, w: inches(element.w), h: inches(element.h), objectName: element.id },
+    });
+  const data = await pres.write({ outputType: 'nodebuffer' });
+  if (!Buffer.isBuffer(data)) throw new Error('PPTX writer did not return bytes');
+  const marks = charts.map(({ element: { mark, categories }, style }) => ({
+    ...(mark === undefined ? {} : { mark: categories.indexOf(mark) }),
+    style,
+  }));
+  const zip = await JSZip.loadAsync(await finished(data, { lines: [], cuts: [], charts: marks }));
+  return Promise.all(
+    chartNumbers(zip).map(async (number) => {
+      const name = `chart${number}.xml`;
+      const rels = await zip.file(`ppt/charts/_rels/${name}.rels`)!.async('string');
+      const book = /Target="\.\.\/embeddings\/([^"]+)"/.exec(rels)![1]!;
+      return {
+        xml: await zip.file(`ppt/charts/${name}`)!.async('string'),
+        workbook: await zip.file(`ppt/embeddings/${book}`)!.async('nodebuffer'),
+      };
+    }),
+  );
 }
 
 export async function writeDeckPptx(deck: SlideDeck, readPicture: ReadPicture): Promise<Buffer> {

@@ -8,7 +8,7 @@ import type {
 } from '@kodax-space/space-ipc-schema';
 import { partnerDeliveryPreviewVersion } from '../../lib/generatedResourceRef.js';
 import { normalizeWebPreviewUrl } from '@kodax-space/space-ipc-schema';
-import type { SlideTemplateChoice } from '../slides/slideTemplateChoice.js';
+import type { WorkStart } from './partnerRequest.js';
 
 export function partnerDetailTargetForWebPage(
   url: string,
@@ -66,11 +66,10 @@ export interface PartnerDetailWorkspaceState {
   readonly activeId: string | null;
 }
 
-interface DeckStartTarget {
+type DeckStartTarget = WorkStart & {
   readonly kind: 'deckStart';
   readonly title: string | null;
-  readonly template: SlideTemplateChoice | null;
-}
+};
 
 export type PartnerDetailOpenTarget =
   | DeckStartTarget

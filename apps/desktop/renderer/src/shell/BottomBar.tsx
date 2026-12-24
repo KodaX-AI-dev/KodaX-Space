@@ -27,6 +27,9 @@ import { readProductItemText } from '../lib/productItemContent.js';
 import { useSurfaceStore } from '../store/surface.js';
 import { rememberAutomaticTitle } from '../lib/autoTitle.js';
 import { ChipBar } from './ChipBar.js';
+import { DocSelectionChip, DocTemplateChip } from '../features/docs/DocChips.js';
+import { docContext, docContextPrompt, useDocSelection } from '../features/docs/docSelection.js';
+import { docTemplatePrompt, useDocTemplate } from '../features/docs/docTemplateChoice.js';
 import { SlideSelectionChip } from '../features/slides/SlideSelectionChip.js';
 import {
   slideContext,
@@ -2194,16 +2197,25 @@ export function BottomBar({
       // What the user pointed at goes to the agent beside their words, never as their words: text on
       // a slide must not read as something they typed, nor grant access to a path it mentions.
       const slides = currentSurface === 'partner' && trimmed !== '' ? slideContext(sid) : null;
+      const paper = currentSurface === 'partner' && trimmed !== '' ? docContext(sid) : null;
       // A template belongs to the request that starts a conversation.
       const template =
         currentSurface === 'partner' && trimmed !== '' && currentSessionId === null
           ? useSlideTemplate.getState().chosen
           : null;
+      const paperTemplate =
+        currentSurface === 'partner' && trimmed !== '' && currentSessionId === null
+          ? useDocTemplate.getState().chosen
+          : null;
       const beside = slides
         ? slideContextPrompt(slides)
-        : template
-          ? slideTemplatePrompt(template, effectiveLocale)
-          : partnerTaskPrompt(firstTask);
+        : paper
+          ? docContextPrompt(paper)
+          : template
+            ? slideTemplatePrompt(template, effectiveLocale)
+            : paperTemplate
+              ? docTemplatePrompt(paperTemplate, effectiveLocale)
+              : partnerTaskPrompt(firstTask);
       const promptForAI = effectivePrompt;
       const imagesAtSend = pendingImages;
       const videosAtSend = pendingVideos;
@@ -2242,7 +2254,9 @@ export function BottomBar({
       setPendingVideos([]);
       setPendingFileRefs([]);
       if (slides) useSlideSelection.getState().pick([]);
+      if (paper) useDocSelection.setState({ picked: null });
       if (template) useSlideTemplate.getState().choose(null);
+      if (paperTemplate) useDocTemplate.getState().choose(null);
       setImageErr(null);
       // Set an initial title only for untitled sessions.
       const sessNow = useAppStore.getState().sessions.find((s) => s.sessionId === sid);
@@ -2269,7 +2283,16 @@ export function BottomBar({
         throw new Error('setPendingSend(true) did not allocate a request generation');
       }
       if (template || firstTask === 'slides')
-        usePartnerRequest.setState({ deckStart: { sessionId: sid, request: trimmed, template } });
+        usePartnerRequest.setState({
+          deckStart: { work: 'slides', sessionId: sid, request: trimmed, template },
+        });
+      else if (paperTemplate || firstTask === 'document')
+        usePartnerRequest.setState({
+          deckStart: {
+            ...{ work: 'document', sessionId: sid, request: trimmed },
+            template: paperTemplate,
+          },
+        });
       const sendPayloadWithoutOperation = buildComposerSessionSendPayload({
         sessionId: sid,
         rawPrompt: promptForAI,
@@ -2372,6 +2395,8 @@ export function BottomBar({
             if (template && !useSlideTemplate.getState().chosen) {
               useSlideTemplate.getState().choose(template);
             }
+            if (paper?.picked) useDocSelection.setState({ picked: paper.picked });
+            if (paperTemplate) useDocTemplate.getState().choose(paperTemplate);
             setErr(message);
           },
           () => {
@@ -2847,6 +2872,8 @@ export function BottomBar({
               <ChipBar />
               {currentSurface === 'partner' && <SlideSelectionChip sessionId={currentSessionId} />}
               {currentSurface === 'partner' && currentSessionId === null && <SlideTemplateChip />}
+              {currentSurface === 'partner' && <DocSelectionChip sessionId={currentSessionId} />}
+              {currentSurface === 'partner' && currentSessionId === null && <DocTemplateChip />}
               {currentSurface === 'partner' && <PartnerConnectorChips />}
               {currentSurface === 'partner' && <PartnerExpertChip running={isStreaming} />}
             </div>
