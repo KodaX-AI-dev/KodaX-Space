@@ -1,14 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronRight, Clock, Loader2, Square, Terminal, Trash2 } from 'lucide-react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ChevronRight, Clock, Loader2, Square, Terminal, Trash2, X } from 'lucide-react';
 import type {
   SessionScheduleItemT,
   SpaceRuntimeBackgroundShellT,
   SpaceRuntimeWakeStateT,
+  ChannelOutput,
 } from '@kodax-space/space-ipc-schema';
 import { useAppStore } from '../store/appStore.js';
 import { useI18n } from '../i18n/I18nProvider.js';
 import type { MessageKey } from '../i18n/messages.js';
-import { openFileInViewer } from '../lib/openPath.js';
 import { Caret } from '../components/Caret.js';
 import type { TaskDockFocusState } from './taskDockControl.js';
 
@@ -66,6 +66,7 @@ export function BackgroundTasksSection({
   const [schedules, setSchedules] = useState<readonly SessionScheduleItemT[]>([]);
   const [open, setOpen] = useState(true);
   const [showEnded, setShowEnded] = useState(false);
+  const [logSelection, setLogSelection] = useState<{ sessionId: string; shellId: string }>();
   const [stoppingId, setStoppingId] = useState<string | null>(null);
   const [stoppingAll, setStoppingAll] = useState(false);
   const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
@@ -109,7 +110,12 @@ export function BackgroundTasksSection({
     [shells],
   );
   const endedShells = useMemo(
-    () => shells.filter((shell) => shell.status !== 'running'),
+    () =>
+      shells
+        .filter((shell) => shell.status !== 'running')
+        .sort(
+          (left, right) => (right.endedAt ?? right.startedAt) - (left.endedAt ?? left.startedAt),
+        ),
     [shells],
   );
 
@@ -164,7 +170,31 @@ export function BackgroundTasksSection({
 
   const nowMs = runningShells.length > 0 ? Date.now() : 0;
   const foldEndedByDefault = endedShells.length > FOLD_ENDED_THRESHOLD;
-  const endedVisible = !foldEndedByDefault || showEnded;
+  const visibleEnded = showEnded ? endedShells : endedShells.slice(0, FOLD_ENDED_THRESHOLD);
+  const selectedLog =
+    logSelection?.sessionId === currentSessionId
+      ? shells.find(({ id }) => id === logSelection.shellId)
+      : undefined;
+  const renderLogButton = (shell: SpaceRuntimeBackgroundShellT): JSX.Element | null =>
+    shell.outputFile ? (
+      <button
+        type="button"
+        aria-expanded={selectedLog?.id === shell.id}
+        onClick={() =>
+          setLogSelection(
+            selectedLog?.id === shell.id
+              ? undefined
+              : {
+                  sessionId: currentSessionId,
+                  shellId: shell.id,
+                },
+          )
+        }
+        className="shrink-0 rounded border border-border-strong bg-surface px-1.5 py-0.5 text-fg-secondary hover:bg-hover-bg"
+      >
+        {t('right.backgroundViewLog')}
+      </button>
+    ) : null;
 
   return (
     <section
@@ -274,15 +304,7 @@ export function BackgroundTasksSection({
                         )}
                       </div>
                       <div className="flex items-center gap-1.5">
-                        {shell.outputFile && (
-                          <button
-                            type="button"
-                            onClick={() => void openFileInViewer(shell.outputFile!)}
-                            className="rounded border border-border-strong bg-surface px-1.5 py-0.5 text-fg-secondary hover:bg-hover-bg"
-                          >
-                            {t('right.backgroundViewLog')}
-                          </button>
-                        )}
+                        {renderLogButton(shell)}
                         <button
                           type="button"
                           data-testid={`background-stop-${shell.id}`}
@@ -305,6 +327,7 @@ export function BackgroundTasksSection({
                     <button
                       type="button"
                       onClick={() => setShowEnded((value) => !value)}
+                      aria-expanded={showEnded}
                       className="flex w-full items-center justify-between rounded px-1 py-1 text-[11px] text-fg-muted hover:bg-hover-bg"
                     >
                       <span className="inline-flex items-center gap-1">
@@ -312,40 +335,49 @@ export function BackgroundTasksSection({
                           className={`h-3 w-3 transition-transform motion-reduce:transition-none ${showEnded ? 'rotate-90' : ''}`}
                           aria-hidden
                         />
-                        {t('right.backgroundEnded', { count: endedShells.length })}
+                        {t('right.backgroundEarlierEnded', {
+                          count: endedShells.length - FOLD_ENDED_THRESHOLD,
+                        })}
                       </span>
                     </button>
                   )}
-                  {endedVisible && (
-                    <div className="mt-1 space-y-1">
-                      {endedShells.map((shell) => (
-                        <div
-                          key={shell.id}
-                          className="flex items-center justify-between gap-2 rounded border border-border-default/70 bg-surface-2/50 px-2 py-1 text-[11px]"
+                  <div className="mt-1 space-y-1">
+                    {visibleEnded.map((shell) => (
+                      <div
+                        key={shell.id}
+                        className="flex items-center justify-between gap-2 rounded border border-border-default/70 bg-surface-2/50 px-2 py-1 text-[11px]"
+                      >
+                        <code
+                          className="min-w-0 flex-1 truncate font-mono text-fg-secondary"
+                          title={shell.command}
                         >
-                          <code
-                            className="min-w-0 flex-1 truncate font-mono text-fg-secondary"
-                            title={shell.command}
-                          >
-                            {shell.command}
-                          </code>
-                          <span
-                            className={`shrink-0 font-mono ${
-                              shell.status === 'done'
-                                ? 'text-ok'
-                                : shell.status === 'failed'
-                                  ? 'text-danger'
-                                  : 'text-fg-muted'
-                            }`}
-                          >
-                            {shell.status}
-                            {shell.exitCode !== undefined ? ` (${shell.exitCode})` : ''}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
+                          {shell.command}
+                        </code>
+                        <span
+                          className={`shrink-0 font-mono ${
+                            shell.status === 'done'
+                              ? 'text-ok'
+                              : shell.status === 'failed'
+                                ? 'text-danger'
+                                : 'text-fg-muted'
+                          }`}
+                        >
+                          {shell.status}
+                          {shell.exitCode !== undefined ? ` (${shell.exitCode})` : ''}
+                        </span>
+                        {renderLogButton(shell)}
+                      </div>
+                    ))}
+                  </div>
                 </div>
+              )}
+              {selectedLog && (
+                <BackgroundLog
+                  key={`${currentSessionId}:${selectedLog.id}`}
+                  sessionId={currentSessionId}
+                  shell={selectedLog}
+                  onClose={() => setLogSelection(undefined)}
+                />
               )}
             </div>
           )}
@@ -375,7 +407,9 @@ export function BackgroundTasksSection({
                             {schedule.cron}
                           </code>
                         )}
-                        <span>{t('right.schedulesNext', { time: formatScheduleTime(schedule.next) })}</span>
+                        <span>
+                          {t('right.schedulesNext', { time: formatScheduleTime(schedule.next) })}
+                        </span>
                       </div>
                       {confirming ? (
                         <div className="flex items-center gap-1">
@@ -423,5 +457,97 @@ export function BackgroundTasksSection({
         </div>
       )}
     </section>
+  );
+}
+
+function BackgroundLog({
+  sessionId,
+  shell,
+  onClose,
+}: {
+  readonly sessionId: string;
+  readonly shell: SpaceRuntimeBackgroundShellT;
+  readonly onClose: () => void;
+}): JSX.Element {
+  const { t } = useI18n();
+  const [output, setOutput] = useState<ChannelOutput<'session.readBackgroundLog'>>();
+  const [failed, setFailed] = useState(false);
+  const viewport = useRef<HTMLPreElement>(null);
+  const following = useRef(true);
+  const { id, status } = shell;
+
+  useEffect(() => viewport.current?.scrollIntoView({ block: 'nearest' }), []);
+
+  useEffect(() => {
+    let closed = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const read = async (): Promise<void> => {
+      try {
+        const result = await window.kodaxSpace?.invoke('session.readBackgroundLog', {
+          sessionId,
+          shellId: id,
+        });
+        if (closed) return;
+        setFailed(!result?.ok);
+        if (result?.ok)
+          setOutput((previous) =>
+            previous?.text === result.data.text && previous.truncated === result.data.truncated
+              ? previous
+              : result.data,
+          );
+      } catch {
+        if (!closed) setFailed(true);
+      }
+      if (!closed && status === 'running') timer = setTimeout(() => void read(), 1_000);
+    };
+    void read();
+    return () => {
+      closed = true;
+      clearTimeout(timer);
+    };
+  }, [sessionId, id, status]);
+
+  useLayoutEffect(() => {
+    const el = viewport.current;
+    if (el && following.current) el.scrollTop = el.scrollHeight;
+  }, [output]);
+
+  return (
+    <div
+      className="rounded border border-border-default bg-surface-2 p-2 text-xs"
+      data-testid="background-shell-log"
+    >
+      <div className="mb-1 flex items-center gap-2 text-fg-secondary">
+        <span className="min-w-0 flex-1 truncate" title={shell.command}>
+          {shell.command}
+        </span>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label={t('common.close')}
+          className="shrink-0 rounded p-1 hover:bg-hover-bg"
+        >
+          <X className="h-3 w-3" aria-hidden />
+        </button>
+      </div>
+      {failed && (
+        <div role="status" className="text-warn">
+          {t('right.backgroundLogUnavailable')}
+        </div>
+      )}
+      {output?.truncated && (
+        <div className="text-fg-muted">{t('right.backgroundLogTruncated')}</div>
+      )}
+      <pre
+        ref={viewport}
+        tabIndex={0}
+        className="max-h-64 overflow-auto whitespace-pre-wrap break-words font-mono"
+        onScroll={({ currentTarget: el }) => {
+          following.current = el.scrollHeight - el.clientHeight - el.scrollTop < 2;
+        }}
+      >
+        {output?.text || t(failed || output ? 'right.backgroundLogEmpty' : 'common.loading')}
+      </pre>
+    </div>
   );
 }

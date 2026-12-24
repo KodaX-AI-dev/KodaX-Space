@@ -12,7 +12,7 @@
 //     provider default → 200k hard fallback），UI 用同一函数 = single source of truth
 //   - 历史 fallback: 查询期间 / IPC 失败时仍用 modelContextCaps 硬编码表兜底，避免空窗显示
 
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type JSX } from 'react';
 import { LoaderCircle } from 'lucide-react';
 import { useI18n } from '../i18n/I18nProvider.js';
 import { useAppStore } from '../store/appStore.js';
@@ -285,9 +285,9 @@ export function ContextWindowIndicator({
 
   const gaugeTone = compacting
     ? 'neutral'
-    : remainingPercent <= 20
+    : autoCompactPercent >= 90
       ? 'danger'
-      : remainingPercent <= 40
+      : autoCompactPercent >= 70
         ? 'warn'
         : 'ok';
   const toneClass =

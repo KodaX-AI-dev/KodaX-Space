@@ -41,7 +41,3 @@ export function summarizeTodoProgress(todos: readonly LiveTodoItem[]): TodoProgr
 export function isSettledTodoStatus(status: LiveTodoStatus): boolean {
   return status === 'completed' || status === 'skipped' || status === 'cancelled';
 }
-
-export function isOpenTodoStatus(status: LiveTodoStatus): boolean {
-  return status === 'pending' || status === 'in_progress' || status === 'failed';
-}

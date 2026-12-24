@@ -20,16 +20,15 @@ const POPOUT_PROMPT = 'seed right sidebar popout e2e session';
 const POPOUT_PLAN_PROMPT = 'plan the right sidebar popout checks';
 const WORKFLOW_FILE = 'right-sidebar';
 
-/** Seven plan steps, the first already in progress. */
+/** Five completed steps followed by one active step and one pending step. */
 const planPlans: ContractPlans = {
   [PLAN_PROMPT]: [
-    ...Array.from({ length: 7 }, (_, index) => ({
-      name: 'todo_create',
-      input: {
-        subject: `Plan step ${index + 1}`,
-        ...(index === 0 ? { status: 'in_progress' } : {}),
-      },
-    })),
+    ...Array.from({ length: 5 }, (_, index) => [
+      { name: 'todo_create', input: { subject: `Plan step ${index + 1}`, status: 'in_progress' } },
+      { name: 'todo_update', input: { id: `todo_${index + 1}`, status: 'completed' } },
+    ]).flat(),
+    { name: 'todo_create', input: { subject: 'Plan step 6', status: 'in_progress' } },
+    { name: 'todo_create', input: { subject: 'Plan step 7' } },
     { text: 'Plan seeded.' },
   ],
 };
@@ -185,7 +184,7 @@ test('Changes expands a fully untracked directory into reviewable file rows', as
   }
 });
 
-test('right sidebar reveals every plan step from the more-items row', async () => {
+test('right sidebar folds only earlier completed plan steps', async () => {
   const testId = `right-sidebar-plan-more-${Date.now()}`;
   const { space, projectDir, provider } = await launchSeededSpace(testId, planPlans);
   try {
@@ -198,16 +197,24 @@ test('right sidebar reveals every plan step from the more-items row', async () =
 
     const plan = section(page.getByTestId('right-sidebar'), /^Plan\b/);
     await expect(plan).toBeVisible({ timeout: 5_000 });
-    const showMore = plan.getByTestId('right-sidebar-plan-show-more');
-    await expect(showMore).toHaveAccessibleName('Show 3 more plan items');
-    await expect(plan.getByText('Plan step 7')).toBeHidden();
+    const earlier = plan.getByTestId('right-sidebar-plan-show-more');
+    await expect(earlier).toHaveAccessibleName('Show earlier completed items (2)');
+    for (let index = 1; index <= 2; index += 1) {
+      await expect(plan.getByText(`Plan step ${index}`, { exact: true })).toBeHidden();
+    }
+    for (let index = 3; index <= 7; index += 1) {
+      await expect(plan.getByText(`Plan step ${index}`, { exact: true })).toBeVisible();
+    }
 
-    await showMore.click();
+    await earlier.click();
 
     for (let index = 1; index <= 7; index += 1) {
       await expect(plan.getByText(`Plan step ${index}`, { exact: true })).toBeVisible();
     }
-    await expect(showMore).toHaveCount(0);
+    await expect(earlier).toHaveAccessibleName('Hide earlier completed items (2)');
+    await earlier.click();
+    await expect(plan.getByText('Plan step 1', { exact: true })).toBeHidden();
+    await expect(plan.getByText('Plan step 7', { exact: true })).toBeVisible();
   } finally {
     await provider.close();
     await space.close();

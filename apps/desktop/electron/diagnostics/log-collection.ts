@@ -85,8 +85,8 @@ async function logSources(options: DiagnosticLogOptions, notices: string[]): Pro
   ];
 }
 
-async function readLogTail(
-  source: LogSource,
+export async function readLogTail(
+  source: Pick<LogSource, 'root' | 'relativePath'>,
   maxBytes: number,
 ): Promise<{ text: string; truncated: boolean }> {
   const file = path.join(source.root, source.relativePath);
@@ -105,7 +105,10 @@ async function readLogTail(
   ) {
     throw new Error('Log is not a standalone file within its log directory.');
   }
-  const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  const handle = await open(
+    file,
+    constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
+  );
   try {
     const [info, after] = await Promise.all([handle.stat(), lstat(file)]);
     if (
@@ -127,10 +130,7 @@ async function readLogTail(
       if (result.bytesRead === 0) break;
       offset += result.bytesRead;
     }
-    let text = buffer.subarray(0, offset).toString('utf8');
-    const truncated = info.size > take;
-    if (truncated) text = text.includes('\n') ? text.slice(text.indexOf('\n') + 1) : '';
-    return { text, truncated };
+    return { text: buffer.subarray(0, offset).toString('utf8'), truncated: info.size > take };
   } finally {
     await handle.close();
   }
@@ -211,7 +211,9 @@ export async function collectDiagnosticLogs(options: DiagnosticLogOptions) {
     try {
       const limit = Math.min(maxFileBytes, remaining);
       const tail = await readLogTail(source, limit);
-      const sanitized = sanitizeTail(tail.text, options, limit, source.path.endsWith('.jsonl'));
+      let text = tail.text;
+      if (tail.truncated) text = text.includes('\n') ? text.slice(text.indexOf('\n') + 1) : '';
+      const sanitized = sanitizeTail(text, options, limit, source.path.endsWith('.jsonl'));
       const truncated = tail.truncated || sanitized.truncated;
       files.push({ path: source.path, content: sanitized.content });
       sources.push({

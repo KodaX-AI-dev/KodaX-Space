@@ -62,6 +62,22 @@ export interface AgentStatusViewModel {
   readonly trace?: readonly AgentTraceViewModel[];
 }
 
+export function partitionTaskDockAgents(agents: readonly AgentStatusViewModel[]): {
+  readonly visible: readonly AgentStatusViewModel[];
+  readonly overflow: readonly AgentStatusViewModel[];
+} {
+  const visible: AgentStatusViewModel[] = [];
+  const overflow: AgentStatusViewModel[] = [];
+  let finished = 0;
+  for (const agent of agents) {
+    const finishedChild = agent.id.startsWith('/root/') &&
+      (agent.state === 'completed' || agent.state === 'interrupted' || agent.state === 'error');
+    if (finishedChild && ++finished > 3) overflow.push(agent);
+    else visible.push(agent);
+  }
+  return { visible, overflow };
+}
+
 export function buildAgentStatuses(
   status: ManagedTaskStatus | undefined,
   t: Translate = DEFAULT_TRANSLATE,

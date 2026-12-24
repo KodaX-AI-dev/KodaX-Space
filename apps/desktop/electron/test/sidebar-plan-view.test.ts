@@ -29,47 +29,29 @@ test('sidebar plan shows all items when the plan is already compact', () => {
   assert.deepEqual(visibleItemIds(vm), ['a', 'b', 'c']);
 });
 
-test('sidebar plan windows a long plan around the active item', () => {
+test('sidebar plan keeps the latest three completions and all current work visible', () => {
   const vm = buildSidebarPlanView([
     todo('a', 'completed'),
     todo('b', 'completed'),
     todo('c', 'completed'),
     todo('d', 'in_progress'),
     todo('e', 'pending'),
-    todo('f', 'pending'),
+    todo('f', 'completed'),
     todo('g', 'pending'),
-    todo('h', 'pending'),
+    todo('h', 'failed'),
+    todo('i', 'pending'),
   ]);
 
-  assert.equal(vm.rows.length, 6);
-  assert.equal(vm.rows[0]?.kind, 'done-summary');
-  assert.deepEqual(visibleItemIds(vm), ['c', 'd', 'e', 'f']);
-  assert.equal(vm.rows.at(-1)?.kind, 'more-summary');
-});
-
-test('sidebar plan promotes a failed item into the compact window', () => {
-  const vm = buildSidebarPlanView([
-    todo('a', 'completed'),
-    todo('b', 'completed'),
-    todo('c', 'in_progress'),
-    todo('d', 'pending'),
-    todo('e', 'pending'),
-    todo('f', 'pending'),
-    todo('g', 'failed'),
-    todo('h', 'pending'),
-  ]);
-
-  assert.deepEqual(visibleItemIds(vm), ['b', 'c', 'd', 'g']);
-  assert.ok(vm.rows.some((row) => row.kind === 'done-summary' && row.count === 1));
-  assert.ok(vm.rows.some((row) => row.kind === 'more-summary' && row.count === 3));
+  assert.deepEqual(vm.rows[0], { kind: 'done-summary', count: 1 });
+  assert.deepEqual(visibleItemIds(vm), ['b', 'c', 'd', 'e', 'f', 'g', 'h', 'i']);
 });
 
 test('sidebar plan shows every item after the compact summary is expanded', () => {
   const todos = [
     todo('a', 'completed'),
     todo('b', 'completed'),
-    todo('c', 'in_progress'),
-    todo('d', 'pending'),
+    todo('c', 'completed'),
+    todo('d', 'completed'),
     todo('e', 'pending'),
     todo('f', 'pending'),
     todo('g', 'pending'),
@@ -82,5 +64,5 @@ test('sidebar plan shows every item after the compact summary is expanded', () =
     visibleItemIds(vm),
     todos.map((item) => item.id),
   );
-  assert.ok(vm.rows.every((row) => row.kind === 'item'));
+  assert.deepEqual(vm.rows[0], { kind: 'done-summary', count: 1 });
 });

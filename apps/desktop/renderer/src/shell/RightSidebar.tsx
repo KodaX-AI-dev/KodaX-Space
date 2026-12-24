@@ -79,6 +79,7 @@ import {
 import {
   AGENT_TURN_TOOLS,
   buildAgentStatuses,
+  partitionTaskDockAgents,
   scopeAgentActorSnapshotToCurrentTurn,
   type AgentStatusViewModel,
 } from './agentStatusProjection.js';
@@ -609,8 +610,8 @@ function PlanSection({
     currentSessionId ? s.liveProjectionBySession[currentSessionId]?.todos : undefined,
   );
   const showAll = currentSessionId !== null && expandedPlanSessionId === currentSessionId;
-  const showAllPlanItems = useCallback(() => {
-    if (currentSessionId) setExpandedPlanSessionId(currentSessionId);
+  const toggleEarlierPlanItems = useCallback(() => {
+    setExpandedPlanSessionId((id) => (id === currentSessionId ? null : currentSessionId));
   }, [currentSessionId]);
 
   if (!todos || todos.length === 0) return null;
@@ -631,7 +632,7 @@ function PlanSection({
       )}
       <ul className="space-y-1 text-sm">
         {plan.rows.map((row) => (
-          <PlanRow key={planRowKey(row)} row={row} onShowAll={showAllPlanItems} />
+          <PlanRow key={planRowKey(row)} row={row} expanded={showAll} onToggle={toggleEarlierPlanItems} />
         ))}
       </ul>
     </Section>
@@ -640,40 +641,27 @@ function PlanSection({
 
 function planRowKey(row: SidebarPlanRow): string {
   if (row.kind === 'item') return row.item.id;
-  return `${row.kind}:${row.count}`;
+  return row.kind;
 }
 
-function PlanRow({ row, onShowAll }: { row: SidebarPlanRow; onShowAll: () => void }): JSX.Element {
+function PlanRow({ row, expanded, onToggle }: {
+  readonly row: SidebarPlanRow;
+  readonly expanded: boolean;
+  readonly onToggle: () => void;
+}): JSX.Element {
   const { t } = useI18n();
   if (row.kind === 'done-summary') {
-    return (
-      <li className="flex items-center gap-2 px-1.5 py-0.5 text-[12px] font-mono text-fg-faint">
-        <span className="w-3 text-center text-ok" aria-hidden>
-          <Check className="inline h-2.5 w-2.5" strokeWidth={3} />
-        </span>
-        <span>{t('right.doneCount', { count: row.count })}</span>
-      </li>
-    );
-  }
-
-  if (row.kind === 'more-summary') {
-    const label = t('right.showMorePlanItems', { count: row.count });
     return (
       <li>
         <button
           type="button"
-          onClick={onShowAll}
+          onClick={onToggle}
+          aria-expanded={expanded}
           className="group flex w-full items-center gap-2 rounded px-1.5 py-0.5 text-left font-mono text-[12px] text-fg-faint hover:bg-hover-bg hover:text-fg-secondary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent-ink"
-          aria-label={label}
-          title={label}
           data-testid="right-sidebar-plan-show-more"
         >
-          <span className="w-3 text-center" aria-hidden>
-            +
-          </span>
-          <span className="underline-offset-2 group-hover:underline">
-            {t('right.moreCount', { count: row.count })}
-          </span>
+          <Caret open={expanded} />
+          {t(expanded ? 'right.hideEarlierPlanItems' : 'right.showEarlierPlanItems', { count: row.count })}
         </button>
       </li>
     );
@@ -860,7 +848,7 @@ function AgentSection({
           <div className="text-sm text-fg-muted">{t('right.noDelegatedAgents')}</div>
         )
       ) : (
-        <AgentInlineList agents={agents} />
+        <AgentInlineList key={currentSessionId} agents={agents} />
       )}
     </Section>
   );
@@ -1452,11 +1440,25 @@ function AgentInlineList({
 }: {
   readonly agents: readonly AgentStatusViewModel[];
 }): JSX.Element {
+  const { t } = useI18n();
+  const { visible, overflow } = partitionTaskDockAgents(agents);
   return (
     <ul className="space-y-1.5">
-      {agents.map((agent) => (
+      {visible.map((agent) => (
         <AgentStatusCard key={agent.id} agent={agent} compact />
       ))}
+      {overflow.length > 0 && (
+        <li>
+          <details>
+            <summary className="cursor-pointer rounded px-2 py-1 text-xs text-fg-muted hover:bg-hover-bg hover:text-fg-primary">
+              {t('right.finishedAgentOverflow', { count: overflow.length })}
+            </summary>
+            <ul className="mt-1.5 space-y-1.5">
+              {overflow.map((agent) => <AgentStatusCard key={agent.id} agent={agent} compact />)}
+            </ul>
+          </details>
+        </li>
+      )}
     </ul>
   );
 }
