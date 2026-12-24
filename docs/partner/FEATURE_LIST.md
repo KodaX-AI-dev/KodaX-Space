@@ -321,17 +321,17 @@ Integration evidence: PF001–PF013 existing implementations entered `main` in [
 - Integration Status: Local
 - Space Feature: —
 - Design: 一份工作簿由若干张表组成（`packages/space-ipc-schema/src/sheets.ts`），保存为 `sheet` 类型 Artifact，沿用现有版本、右侧面板和另存为。格子只存输入的值或公式，结果随时算出，不存；格子的样子在工作簿里只存一份，格子记编号。存盘时按行存值、按列存成段的样子，因为单个 Artifact 上限是 1 MB：5000 行 10 列带公式约 0.4 MB。上限为 10 万格、2 万行、200 列、40 张表。
-  - 公式（自己写的，没有引入第三方库）：`sheet-formula.ts` 读公式、在增删行列、复制、移动和改表名时改写引用；`sheet-calc.ts` 用到哪格算哪格，长链（如逐行余额）分段算，自我引用报 `#CIRC!`；`sheet-functions.ts` 有 130 多个函数，结果与 Excel 一致；`sheet-format.ts` 是数字格式和输入识别（编号开头的 0、超过 15 位的号码保留为文字）。中文输入法打出的全角符号会自动换成公式能用的。
-  - 改法只有一套（`sheet-changes.ts`）：Agent 和手工编辑都是同样的操作，全部成功或全部不改。每张表记着行列变动过几次（`shape`），行列动过后，旧地址不再可用，避免改到别的格子上。
+  - 公式（自己写的，没有引入第三方库）：`sheet-formula.ts` 读公式、在增删行列、复制、移动和改表名时改写引用；`sheet-calc.ts` 用到哪格算哪格，长链（如逐行余额）分段算，自我引用报 `#CIRC!`，同一区域被反复查找时留一份索引（5000 行 COUNTIF 约 20 毫秒）；`sheet-functions.ts` 有 130 多个函数，结果与 Excel 一致；`sheet-format.ts` 是数字格式和输入识别（编号开头的 0、超过 15 位的号码保留为文字）。中文输入法打出的全角符号会自动换成公式能用的。
+  - 改法只有一套（`sheet-changes.ts`）：Agent 和手工编辑都是同样的操作，全部成功或全部不改。每张表记着行列变动过几次（`shape`），行列动过后，旧地址不再可用，避免改到别的格子上。`sheet-table.ts` 认出一张表的表头、行和合计，加在末尾的行因此会被合计、汇总、图表、规则和筛选算进去。
   - Agent 工具：`create_sheet` / `read_sheet` / `update_sheet`（`electron/sheets/sheets-tools.ts`）。`create_sheet` 可以带 `file`，把 Excel 或 CSV 读成一份新工作簿，原文件不动；只能读当前文件夹里的，或用户自己加到对话里的文件（`given-files.ts`，由 `session.send` 的附件登记，只登记 Partner 会话）。`read_sheet` 同时给出公式和结果，长表给前几十行和每列的概况；写入后如有公式报错，会直接告诉 Agent。用户改过同一格时拒绝覆盖，改的是别处则直接合并。
-  - 编辑器（`features/sheets/`）：`SheetGrid.tsx` 只画看得见的格子，冻结的行列是四块独立的区域；`SheetEditor.tsx` 组装编辑栏、网格、底部工具条和表标签。格子里一直有一个看不见的输入框，中文输入法的第一个字母不会丢。`sheetDrafts.ts` 管保存、撤销和合并，Agent 的改动也能撤销。
+  - 编辑器（`features/sheets/`）：`SheetGrid.tsx` 只画看得见的格子，冻结的行列是四块独立的区域；`SheetEditor.tsx` 组装编辑栏、网格、底部工具条和表标签。格子里一直有一个看不见的输入框，中文输入法的第一个字母不会丢。`sheetDrafts.ts` 管保存、撤销和合并，Agent 的改动也能撤销；撤销只带走自己改的，没存上的会自动重试。筛选藏起来的行，删除、填充、粘贴都跳过（`exceptRows`）。
   - 图表画在格子上、数据取自格子，隐藏的行不画；屏幕上的画法在 `SheetChartDraw.tsx`，与导出的原生图表同一套配色。条件格式和筛选的判断在 `sheet-rules.ts`，屏幕和导出共用。
   - 模版在 `features/sheets/templates/`，8 份，中英文同一套结构（英文由词表换词得到，公式不会走样）；选中后只把表、列、公式和规则写进 `<sheet_template>` 送出，不带示例数字。
-  - 导出：`electron/sheets/sheets-xlsx.ts` 直接生成原生文件，公式、下拉、条件格式、筛选、冻结、合并、图表都是 Excel 自己的，打印时按页宽缩放、每页重复表头。读入在 `sheets-read.ts`：值、公式、数字格式、字体颜色、底色、框线、列宽、合并、冻结和筛选；这里算不了的公式保留当时的结果，图表不带过来，两者都会告诉用户。CSV 先按 UTF-8、再按国标编码读。
-- Not yet: 透视表、宏、多人同时编辑、自定义名称、会自动铺开的动态数组函数（FILTER、UNIQUE 等）、把图片放进格子、PDF（可在 Excel 或 WPS 里打印）、直接修改用户的原文件（由 Space 的文档能力负责）、把用户自己的 Excel 变成模版。勾选框在 Excel 和 WPS 里显示为 TRUE / FALSE。
+  - 导出：`electron/sheets/sheets-xlsx.ts` 直接生成原生文件，公式、下拉、条件格式、筛选、冻结、合并、图表都是 Excel 自己的，打印时按页宽缩放、每页重复表头。读入在 `sheets-read.ts`：值、公式、数字格式（含中文 Excel 只记编号的日期格式）、字体颜色、底色、框线、列宽、合并、冻结、筛选和下拉选项；每个公式都和文件里存的结果对一遍，算不了或对不上的保留文件里的结果；图表、条件格式和单元格批注不带过来。这些都会告诉用户。CSV、网页和文本形式的 `.xls` 按 UTF-8、UTF-16 或国标编码读，长号码保留为文字。
+- Not yet: 透视表、宏、多人同时编辑、自定义名称、会自动铺开的动态数组函数（FILTER、UNIQUE 等）、把图片放进格子、PDF（可在 Excel 或 WPS 里打印）、直接修改用户的原文件（由 Space 的文档能力负责）、把用户自己的 Excel 变成模版、分数和中文大写数字的显示格式（显示为普通数字）、合并格超过 2000 处的文件。勾选框在 Excel 和 WPS 里显示为 TRUE / FALSE。
 - Created: 2026-12-24
 - Updated: 2026-12-24
-- Evidence: `packages/space-ipc-schema/src/sheet-*.test.ts`、`electron/sheets/sheets-tools.test.ts`、`features/sheets/**/*.test.ts`、`tests/e2e/partner-sheets.spec.ts`（真实 Electron 窗口，模型调用为脚本，含读入文件夹外的 Excel 和两种导出文件的内容检查）。导出的示例和 8 份模版都通过了公开的 Office 文件格式校验；在 macOS 的 WPS 中打开过一份示例，核对了条件求和、查找、文字连接、数组公式和逐月滚动的结果、条件格式、筛选、冻结和 5 种图表。5000 行 10 列的表滚动全程 60 帧，改一格约 20 毫秒。尚未在 Microsoft Excel 中打开，尚未用真实模型验收，未在 Windows 上试过。
+- Evidence: `packages/space-ipc-schema/src/sheet-*.test.ts`、`electron/sheets/sheets-*.test.ts`、`features/sheets/**/*.test.ts`、`tests/e2e/partner-sheets.spec.ts`（真实 Electron 窗口，模型调用为脚本，含读入文件夹外的 Excel 和两种导出文件的内容检查）。导出的示例和 8 份模版都通过了公开的 Office 文件格式校验；在 macOS 的 WPS 中打开过一份示例，核对了条件求和、查找、文字连接、数组公式和逐月滚动的结果、条件格式、筛选、冻结和 5 种图表。5000 行 10 列的表滚动全程 60 帧，改一格约 20 毫秒。尚未在 Microsoft Excel 中打开，尚未用真实模型验收，未在 Windows 上试过。
 
 ## Summary
 
