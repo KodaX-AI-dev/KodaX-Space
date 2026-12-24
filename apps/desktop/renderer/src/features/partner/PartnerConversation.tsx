@@ -11,6 +11,7 @@ import { BottomBar } from '../../shell/BottomBar.js';
 import { PartnerHomeSections, PartnerHomeTitle, PartnerKindTabs } from './PartnerHome.js';
 import { showHomeDraft, useHomeStage } from './homeTopic.js';
 import { DocTemplateDialog } from './PartnerDocTemplates.js';
+import { SheetTemplateDialog } from './PartnerSheetTemplates.js';
 import { PartnerTemplatePicker } from './PartnerTemplatePicker.js';
 import { usePartnerStarter } from './usePartnerStarter.js';
 import { usePartnerSubmit } from './usePartnerSubmit.js';
@@ -21,6 +22,7 @@ export function PartnerConversation(): JSX.Element {
   const home = currentSessionId === null;
   const hasExample = useHomeStage((state) => state.example !== null);
   const { picking, submit, start, cancel } = usePartnerSubmit();
+  const files = useHomeStage((state) => state.files);
   return (
     <div
       className={`relative min-h-0 min-w-0 flex-1 ${home ? 'partner-home' : 'flex flex-col overflow-hidden'}`}
@@ -50,6 +52,14 @@ export function PartnerConversation(): JSX.Element {
         <DocTemplateDialog
           request={picking.request}
           onUse={(template) => start({ work: 'document', template })}
+          onClose={cancel}
+        />
+      )}
+      {home && picking?.work === 'spreadsheet' && (
+        <SheetTemplateDialog
+          request={picking.request}
+          files={files.filter((name) => /\.(?:xlsx|xlsm|xls|csv|tsv)$/i.test(name))}
+          onUse={(template) => start({ work: 'spreadsheet', template })}
           onClose={cancel}
         />
       )}

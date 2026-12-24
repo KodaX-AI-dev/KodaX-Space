@@ -1,4 +1,4 @@
-// Finished decks and documents to start from, and the user's own logo, pictures and files beside them.
+// Finished decks, documents and tables to start from, and the user's own logo, pictures and files beside them.
 
 import { useMemo, useState } from 'react';
 import {
@@ -10,6 +10,8 @@ import {
 import { useI18n } from '../../i18n/I18nProvider.js';
 import { useDocTemplate } from '../docs/docTemplateChoice.js';
 import { DOC_TEMPLATES, type DocTemplateId } from '../docs/templates/index.js';
+import { useSheetTemplate } from '../sheets/sheetTemplateChoice.js';
+import { SHEET_TEMPLATES, type SheetTemplateId } from '../sheets/templates/index.js';
 import { SLIDE_STYLE_LABELS } from '../slides/slideLabels.js';
 import { SlidePageView } from '../slides/SlidePageView.js';
 import { useSlideTemplate, type SlideTemplateChoice } from '../slides/slideTemplateChoice.js';
@@ -24,6 +26,7 @@ import { PartnerDeckPages, turnPage } from './PartnerDeckPages.js';
 import { PartnerDialog } from './PartnerDialog.js';
 import { DocTemplateCard, DocTemplateDialog } from './PartnerDocTemplates.js';
 import { PartnerPage, PartnerPageTabs } from './PartnerPage.js';
+import { SheetTemplateCard, SheetTemplateDialog } from './PartnerSheetTemplates.js';
 
 type Tab = 'templates' | 'assets';
 
@@ -170,6 +173,8 @@ export function PartnerTemplatesPage({
   const [paper, setPaper] = useState<DocTemplateId | null>(null);
   const choose = useSlideTemplate((state) => state.choose);
   const choosePaper = useDocTemplate((state) => state.choose);
+  const [table, setTable] = useState<SheetTemplateId | null>(null);
+  const chooseTable = useSheetTemplate((state) => state.choose);
   const heading = (
     <PartnerPageTabs
       label={t('templates.title')}
@@ -201,6 +206,24 @@ export function PartnerTemplatesPage({
           <DocTemplateCard key={id} id={id} style={style} onOpen={() => setPaper(id)} />
         ))}
       </div>
+      <h2 className="mt-12 text-[15px] font-semibold text-fg-primary">
+        {t('partner.works.spreadsheet')}
+      </h2>
+      <div className="mt-4 grid grid-cols-[repeat(auto-fill,minmax(270px,1fr))] gap-x-5 gap-y-9">
+        {SHEET_TEMPLATES.map(({ id, style }) => (
+          <SheetTemplateCard key={id} id={id} style={style} onOpen={() => setTable(id)} />
+        ))}
+      </div>
+      {table && (
+        <SheetTemplateDialog
+          first={table}
+          onClose={() => setTable(null)}
+          onUse={(choice) => {
+            onStart();
+            chooseTable(choice);
+          }}
+        />
+      )}
       {paper && (
         <DocTemplateDialog
           first={paper}

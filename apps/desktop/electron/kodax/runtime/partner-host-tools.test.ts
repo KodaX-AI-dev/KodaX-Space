@@ -50,12 +50,13 @@ const writer = (skillRef = 'draft-response', useSkill?: boolean) => ({
   },
 });
 
-test('a Partner Session makes decks and documents, and a Coder Session is lent none of it', () => {
+test('a Partner Session makes decks, documents and workbooks, and a Coder Session is lent none of it', () => {
   const partner = partnerHostToolDefinitions().map((tool) => tool.name);
   const everywhere = spaceHostToolDescriptors().map((tool) => tool.name);
   for (const name of [
     ...['list_assets', 'create_slides', 'read_slides', 'update_slides'],
     ...['create_doc', 'read_doc', 'update_doc'],
+    ...['create_sheet', 'read_sheet', 'update_sheet'],
   ]) {
     assert.ok(partner.includes(name), name);
     assert.ok(!everywhere.includes(name), name);

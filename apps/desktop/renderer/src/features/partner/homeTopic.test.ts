@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { draftKind, draftTopic, wantsDeck, wantsDocument } from './homeTopic.js';
+import { draftKind, draftTopic, wantsDeck, wantsDocument, wantsSheet } from './homeTopic.js';
 
 test('the sample takes the name of what is being asked for', () => {
   for (const [draft, topic] of [
@@ -77,4 +77,30 @@ test('only a request for a new document has its form chosen', () => {
 
 test('a document keeps the word for what it is in its name', () => {
   assert.equal(draftTopic('写一份三季度市场工作汇报，给管理层看', true), '三季度市场工作汇报');
+  assert.equal(draftTopic('排一下下周的班，做成排班表', true), '下周的班');
+  assert.equal(draftTopic('建一张客户台账', true), '客户台账');
+  assert.equal(draftTopic('排名统计表', true), '排名统计表');
+});
+
+test('only a request for a new table has its template chosen', () => {
+  for (const request of [
+    '做一份春季推广预算表，按渠道汇总',
+    '帮我排一下下周的排班表',
+    '把销售数据整理成表格',
+    '建一个客户台账',
+    '做个 Excel，统计每月支出',
+    'Make a budget for the spring launch',
+  ])
+    assert.equal(wantsSheet(request), true, request);
+  for (const request of [
+    '写一份三季度市场工作汇报',
+    '做一份代表大会的方案',
+    '整理一下客户表达的意见',
+    '看看这张预算表有没有问题',
+    '根据这张表做个 PPT',
+    '今天天气怎么样',
+    'Write a report about the budget',
+    '',
+  ])
+    assert.equal(wantsSheet(request), false, request);
 });

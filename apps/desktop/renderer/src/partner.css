@@ -377,6 +377,8 @@ html[data-surface='partner'] .ask-card-submit {
 .partner-stage {
   grid-area: stage;
   position: relative;
+  /* Its pages lie over each other, not over the menus of the composer. */
+  isolation: isolate;
   justify-self: center;
   width: 100cqw;
   height: var(--stage-height);
@@ -2644,7 +2646,7 @@ html.dark .doc-ticks > i[data-now='true'] {
     translate: 0 3px;
   }
 }
-html.q-minimal :is(.doc-frame, .doc-frame *) {
+html.q-minimal :is(.doc-frame, .doc-frame *, .sheet-frame, .sheet-frame *) {
   animation: none;
   transition: none;
 }
@@ -2684,4 +2686,1040 @@ html.q-minimal :is(.doc-frame, .doc-frame *) {
   margin-top: 5px;
   color: rgb(var(--fg-secondary));
   font-size: 12px;
+}
+
+/* —— sheets: a line for what is in the cell, the table, and the tables along the lower edge —— */
+.sheet-main {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+}
+.sheet-line {
+  display: flex;
+  min-height: 34px;
+  flex-shrink: 0;
+  align-items: center;
+  border-bottom: 1px solid rgb(var(--border-default));
+  background: rgb(var(--surface-4));
+  font-size: 13px;
+}
+.sheet-place {
+  width: 92px;
+  flex-shrink: 0;
+  background: transparent;
+  padding: 0 4px 0 14px;
+  color: rgb(var(--fg-secondary));
+  font-variant-numeric: tabular-nums;
+  outline: none;
+}
+.sheet-place:focus {
+  color: rgb(var(--fg-primary));
+}
+.sheet-fx {
+  flex-shrink: 0;
+  border-left: 1px solid rgb(var(--border-default));
+  padding: 0 4px 0 12px;
+  color: rgb(var(--fg-faint));
+  font:
+    italic 13px/1 Georgia,
+    serif;
+}
+/* The letters are drawn behind a field whose own cannot be seen, so that a formula has colors. */
+.sheet-field {
+  position: relative;
+  display: grid;
+}
+.sheet-field > :is(textarea, .sheet-field-words) {
+  grid-area: 1 / 1;
+  margin: 0;
+  border: 0;
+  padding: var(--pad);
+  font: inherit;
+  line-height: inherit;
+  letter-spacing: normal;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.sheet-field > textarea {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background: transparent;
+  color: transparent;
+  caret-color: rgb(var(--fg-primary));
+  outline: none;
+  resize: none;
+}
+.sheet-field > textarea::placeholder {
+  color: rgb(var(--fg-faint));
+}
+.sheet-field > textarea::selection {
+  background: rgb(47 111 214 / 0.24);
+  color: transparent;
+}
+.sheet-field-words {
+  pointer-events: none;
+}
+.sheet-line-field {
+  --pad: 7px 10px;
+  max-height: 108px;
+  overflow-y: auto;
+  color: rgb(var(--fg-primary));
+  line-height: 20px;
+}
+.sheet-was {
+  display: flex;
+  max-width: 46%;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 2px;
+  overflow: hidden;
+  padding: 0 6px 0 10px;
+  color: #2e8b61;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+/* A table is as white as paper in both themes: its colors are made for that, and so is the file. */
+.sheet-stage {
+  --sheet-line: #e7e8ea;
+  --sheet-head: #f7f7f6;
+  --sheet-ink: #1f2328;
+  position: relative;
+  min-height: 0;
+  flex: 1;
+  overflow: hidden;
+  background: #fff;
+  color: var(--sheet-ink);
+}
+html.dark .sheet-stage {
+  background: #fff;
+}
+.sheet-scroll {
+  position: absolute;
+  inset: 0;
+  overflow: scroll;
+  overscroll-behavior: none;
+  outline: none;
+  cursor: cell;
+  color-scheme: light;
+  user-select: none;
+  font-family:
+    system-ui,
+    -apple-system,
+    'PingFang SC',
+    'Microsoft YaHei',
+    'Noto Sans SC',
+    sans-serif;
+  scrollbar-width: thin;
+  scrollbar-color: #c9ccd1 transparent;
+}
+.sheet-scroll[data-edge='true'] {
+  cursor: move;
+}
+.sheet-inner {
+  display: grid;
+}
+.sheet-heads {
+  position: sticky;
+  z-index: 4;
+  overflow: hidden;
+  background: var(--sheet-head);
+  color: #6b7178;
+  font-size: 11px;
+  cursor: default;
+}
+.sheet-heads[data-axis='column'] {
+  top: 0;
+  border-bottom: 1px solid #dcdee1;
+}
+.sheet-heads[data-axis='row'] {
+  left: 0;
+  border-right: 1px solid #dcdee1;
+}
+.sheet-heads[data-held='true'] {
+  z-index: 5;
+}
+.sheet-corner {
+  top: 0;
+  left: 0;
+  z-index: 6;
+  grid-area: 1 / 1;
+  border-right: 1px solid #dcdee1;
+  border-bottom: 1px solid #dcdee1;
+}
+.sheet-head {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-variant-numeric: tabular-nums;
+}
+.sheet-head[data-axis='column'] {
+  inset-block: 0;
+  border-right: 1px solid #e3e5e8;
+}
+.sheet-head[data-axis='row'] {
+  inset-inline: 0;
+  border-bottom: 1px solid #e3e5e8;
+}
+.sheet-head[data-picked] {
+  background: #dfe9f8;
+  color: #234e8f;
+  font-weight: 500;
+}
+.sheet-head[data-picked='whole'] {
+  background: #2f6fd6;
+  color: #fff;
+}
+.sheet-head[data-gap][data-axis='column'] {
+  border-left: 3px double #8fa3bf;
+}
+.sheet-head[data-gap][data-axis='row'] {
+  border-top: 3px double #8fa3bf;
+}
+.sheet-size {
+  position: absolute;
+  z-index: 1;
+}
+.sheet-size[data-axis='column'] {
+  top: 0;
+  right: -4px;
+  width: 8px;
+  height: 100%;
+  cursor: col-resize;
+}
+.sheet-size[data-axis='row'] {
+  bottom: -4px;
+  left: 0;
+  width: 100%;
+  height: 8px;
+  cursor: row-resize;
+}
+.sheet-size:hover::after {
+  position: absolute;
+  background: #2f6fd6;
+  content: '';
+}
+.sheet-size[data-axis='column']:hover::after {
+  inset: 4px 3px;
+  border-radius: 2px;
+}
+.sheet-size[data-axis='row']:hover::after {
+  inset: 3px 12px;
+  border-radius: 2px;
+}
+.sheet-pane {
+  position: relative;
+  z-index: 0;
+  overflow: clip;
+  background: #fff;
+}
+.sheet-pane[data-held] {
+  position: sticky;
+  z-index: 2;
+}
+.sheet-pane[data-held='both'] {
+  z-index: 3;
+}
+.sheet-pane[data-held='rows'],
+.sheet-pane[data-held='both'] {
+  box-shadow: 0 1px 0 #b9bec5;
+}
+.sheet-pane[data-held='columns'],
+.sheet-pane[data-held='both'] {
+  box-shadow: 1px 0 0 #b9bec5;
+}
+.sheet-pane[data-held='both'] {
+  box-shadow:
+    1px 0 0 #b9bec5,
+    0 1px 0 #b9bec5;
+}
+.sheet-ground {
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+.sheet-lines {
+  position: absolute;
+  overflow: visible;
+  pointer-events: none;
+}
+.sheet-lines > path {
+  fill: none;
+  stroke: var(--sheet-line, #e7e8ea);
+  shape-rendering: crispEdges;
+}
+.sheet-cell {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  padding: 0 0.54em;
+  line-height: 1.42;
+  color: var(--sheet-ink, #1f2328);
+}
+.sheet-words {
+  white-space: pre;
+  flex-shrink: 0;
+}
+.sheet-words[style*='pre-wrap'] {
+  flex: 1;
+  flex-shrink: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.sheet-words[data-run] {
+  overflow: hidden;
+}
+.sheet-cell[data-kind='number'] {
+  font-variant-numeric: tabular-nums;
+}
+.sheet-cell[data-kind='error'] {
+  color: #b3261e;
+  font-size: 0.92em;
+}
+.sheet-bar {
+  position: absolute;
+  inset-block: 4px;
+  left: 3px;
+  max-width: calc(100% - 6px);
+  border-radius: 3px;
+  opacity: 0.75;
+}
+.sheet-bar ~ .sheet-words {
+  position: relative;
+}
+.sheet-label {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  align-items: center;
+  gap: 3px;
+  border-radius: 999px;
+  padding: 0 0.5em 0 0.72em;
+  color: #1f2328;
+  line-height: 1.62;
+  cursor: pointer;
+}
+.sheet-label[data-empty='true'] {
+  opacity: 0;
+}
+.sheet-cell:hover > .sheet-label[data-empty='true'] {
+  opacity: 0.7;
+}
+.sheet-label:hover {
+  filter: brightness(0.96);
+}
+.sheet-check {
+  display: grid;
+  width: 1.22em;
+  height: 1.22em;
+  place-items: center;
+  border: 1.5px solid #b9bec5;
+  border-radius: 0.3em;
+  background: #fff;
+  cursor: pointer;
+  transition: background 0.12s;
+}
+.sheet-check:hover {
+  border-color: #2f6fd6;
+}
+.sheet-check[data-on='true'] {
+  border-color: #2f6fd6;
+  background: #2f6fd6;
+}
+.sheet-check[data-on='true']::after {
+  width: 0.62em;
+  height: 0.34em;
+  border: solid #fff;
+  border-width: 0 0 2px 2px;
+  content: '';
+  transform: translateY(-15%) rotate(-45deg);
+}
+/* What someone has said something about, and what the agent has changed. */
+.sheet-cell[data-sign~='comment']::after {
+  position: absolute;
+  top: 0;
+  right: 0;
+  border: 4px solid;
+  border-color: #e0a100 #e0a100 transparent transparent;
+  content: '';
+}
+.sheet-cell[data-sign~='changed']::before {
+  position: absolute;
+  inset: 0;
+  background: rgb(46 158 107 / 0.16);
+  box-shadow: inset 2px 0 0 #2e9e6b;
+  content: '';
+  pointer-events: none;
+}
+.sheet-cells[data-appears] > .sheet-cell {
+  animation: sheet-cell-in 0.34s ease-out both;
+}
+@keyframes sheet-cell-in {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+}
+
+.sheet-picked,
+.sheet-active,
+.sheet-mark,
+.sheet-pulled {
+  position: absolute;
+  z-index: 2;
+  pointer-events: none;
+}
+.sheet-picked {
+  border: 2px solid var(--sheet-blue);
+  border-radius: 1px;
+  /* Seen on a dark row of names as well. */
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.85);
+}
+.sheet-picked[data-many='true'] {
+  border-width: 1px;
+  box-shadow: none;
+}
+.sheet-picked[data-many='true']::before {
+  position: absolute;
+  inset: -1px;
+  background: rgb(47 111 214 / 0.11);
+  clip-path: var(--clear);
+  content: '';
+}
+.sheet-active {
+  border: 2px solid var(--sheet-blue);
+}
+.sheet-fill {
+  position: absolute;
+  z-index: 3;
+  width: 8px;
+  height: 8px;
+  border: 1.5px solid #fff;
+  border-radius: 2px;
+  background: var(--sheet-blue);
+  cursor: crosshair;
+}
+.sheet-fill::before {
+  position: absolute;
+  inset: -5px;
+  content: '';
+}
+.sheet-pulled {
+  border: 1.5px dashed var(--sheet-blue);
+}
+.sheet-pulled[data-kind='move'] {
+  border-style: solid;
+  background: rgb(47 111 214 / 0.07);
+}
+.sheet-mark {
+  border: 1.5px solid var(--mark);
+  background: color-mix(in srgb, var(--mark) 9%, transparent);
+}
+.sheet-mark[data-kind='cut'] {
+  border: 2px dashed var(--mark);
+  background: none;
+}
+/* In the corner of its cell. */
+.sheet-scroll .sheet-filter {
+  position: absolute;
+  z-index: 2;
+  display: grid;
+  width: 20px;
+  height: 20px;
+  place-items: center;
+  border-radius: 5px;
+  background: rgb(255 255 255 / 0.92);
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.1);
+  color: #4a4f57;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+.sheet-scroll[data-names='true'] .sheet-filter,
+.sheet-scroll .sheet-filter:is(:focus-visible, [data-on='true']) {
+  opacity: 1;
+}
+.sheet-scroll .sheet-filter[data-on='true'] {
+  background: #2f6fd6;
+  color: #fff;
+}
+
+/* The field stands in the cell all the time, so that the first Chinese letter is not lost. */
+.sheet-typing {
+  position: absolute;
+  z-index: 5;
+  width: var(--w);
+  height: var(--h);
+  color: #1f2328;
+  pointer-events: none;
+}
+.sheet-cell-field {
+  --pad: 4px 6px;
+  min-width: 100%;
+  min-height: 100%;
+  line-height: 20px;
+  opacity: 0;
+}
+.sheet-typing[data-on='true'] {
+  width: max-content;
+  min-width: var(--w);
+  max-width: var(--most);
+  height: auto;
+  min-height: var(--h);
+  pointer-events: auto;
+}
+.sheet-typing[data-on='true'] > .sheet-cell-field {
+  border: 2px solid #2f6fd6;
+  border-radius: 2px;
+  background: #fff;
+  box-shadow: 0 4px 16px rgb(20 28 40 / 0.16);
+  opacity: 1;
+  --pad: 2px 5px;
+  min-height: var(--h);
+}
+.sheet-typing .sheet-field > textarea {
+  caret-color: #1f2328;
+}
+.sheet-suggest,
+.sheet-hint {
+  position: absolute;
+  z-index: 8;
+  top: calc(100% + 5px);
+  left: 0;
+  border: 1px solid rgb(var(--border-default));
+  border-radius: 10px;
+  background: rgb(var(--surface-4));
+  box-shadow: 0 8px 28px rgb(20 28 40 / 0.16);
+  color: rgb(var(--fg-primary));
+}
+.sheet-typing[data-above='true'] > :is(.sheet-suggest, .sheet-hint) {
+  top: auto;
+  bottom: calc(100% + 5px);
+}
+.sheet-typing[data-left='true'] > :is(.sheet-suggest, .sheet-hint) {
+  right: 0;
+  left: auto;
+}
+.sheet-suggest {
+  width: 316px;
+  max-height: 236px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 5px;
+}
+.sheet-suggest > button {
+  display: flex;
+  width: 100%;
+  height: 30px;
+  align-items: center;
+  gap: 10px;
+  border-radius: 6px;
+  padding: 0 9px;
+  text-align: left;
+}
+.sheet-suggest > button[aria-selected='true'],
+.sheet-suggest > button:hover {
+  background: rgb(var(--hover-bg));
+}
+.sheet-suggest b {
+  font-size: 12px;
+  font-weight: 600;
+}
+.sheet-suggest span {
+  overflow: hidden;
+  color: rgb(var(--fg-muted));
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sheet-hint {
+  width: max-content;
+  max-width: 420px;
+  padding: 6px 10px;
+  color: rgb(var(--fg-muted));
+  font-size: 12px;
+}
+.sheet-hint [data-now] {
+  color: rgb(var(--fg-primary));
+  font-weight: 600;
+}
+.sheet-hint > i {
+  display: block;
+  font-style: normal;
+  opacity: 0.85;
+}
+
+/* What is said about the table stands over its tools, never over its first rows. */
+.sheet-stage > .slides-quick {
+  top: auto;
+  bottom: 60px;
+  left: 50%;
+  z-index: 5;
+  transform: translateX(-50%);
+}
+.sheet-stage:has(> .sheet-pending) > .slides-quick {
+  bottom: 18px;
+}
+.sheet-tools {
+  z-index: 5;
+  max-width: calc(100% - 16px);
+  overflow: auto hidden;
+  scrollbar-width: none;
+}
+.sheet-format {
+  width: 74px;
+  justify-content: space-between;
+}
+.sheet-tabs {
+  display: flex;
+  height: 38px;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
+  border-top: 1px solid rgb(var(--border-default));
+  background: rgb(var(--surface-4));
+  padding: 0 8px;
+}
+.sheet-tabs-list {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  gap: 2px;
+  overflow: auto hidden;
+  scrollbar-width: none;
+}
+.sheet-tab {
+  position: relative;
+  display: flex;
+  height: 28px;
+  flex-shrink: 0;
+  align-items: center;
+  border-radius: 7px;
+  color: rgb(var(--fg-secondary));
+  font-size: 13px;
+}
+.sheet-tab:hover {
+  background: rgb(var(--hover-bg));
+}
+.sheet-tab[data-picked='true'] {
+  background: rgb(var(--surface-2));
+  color: rgb(var(--fg-primary));
+  font-weight: 500;
+}
+.sheet-tab > button:first-child {
+  display: flex;
+  height: 100%;
+  align-items: center;
+  gap: 5px;
+  padding: 0 4px 0 11px;
+  white-space: nowrap;
+}
+.sheet-tab[data-changed]::after {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #2e9e6b;
+  content: '';
+}
+.sheet-tab[data-gap]::before {
+  position: absolute;
+  inset-block: 4px;
+  width: 2px;
+  border-radius: 2px;
+  background: #2f6fd6;
+  content: '';
+}
+.sheet-tab[data-gap='before']::before {
+  left: -2px;
+}
+.sheet-tab[data-gap='after']::before {
+  right: -2px;
+}
+.sheet-tab-more {
+  display: grid;
+  width: 18px;
+  height: 100%;
+  place-items: center;
+  opacity: 0;
+}
+.sheet-tab:is(:hover, [data-picked='true']) > .sheet-tab-more,
+.sheet-tab-more:focus-visible {
+  opacity: 0.6;
+}
+.sheet-tab-name {
+  position: relative;
+  display: inline-block;
+  min-width: 40px;
+  margin: 0 11px;
+}
+.sheet-tab-name > span {
+  visibility: hidden;
+  white-space: pre;
+}
+.sheet-tab-name > input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  background: transparent;
+  outline: none;
+}
+.sheet-sum {
+  gap: 6px;
+}
+.sheet-sum > b {
+  color: rgb(var(--fg-primary));
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+
+/* A chart lies on the table like a sheet of its own. */
+.sheet-chart {
+  position: absolute;
+  z-index: 1;
+  border: 1px solid #dfe2e6;
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: 0 1px 3px rgb(20 28 40 / 0.06);
+  color: #1f2328;
+  cursor: default;
+}
+.sheet-chart[data-picked='true'] {
+  z-index: 3;
+  border-color: var(--sheet-blue);
+  box-shadow: 0 0 0 1px var(--sheet-blue);
+  cursor: move;
+}
+.sheet-chart[data-moving='true'] {
+  box-shadow:
+    0 0 0 1px var(--sheet-blue),
+    0 10px 28px rgb(20 28 40 / 0.18);
+}
+.sheet-chart-corner {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  border: 1.5px solid var(--sheet-blue);
+  border-radius: 3px;
+  background: #fff;
+}
+.sheet-chart-corner[data-corner*='n'] {
+  top: -5px;
+}
+.sheet-chart-corner[data-corner*='s'] {
+  bottom: -5px;
+}
+.sheet-chart-corner[data-corner*='w'] {
+  left: -5px;
+}
+.sheet-chart-corner[data-corner*='e'] {
+  right: -5px;
+}
+.sheet-chart-corner:is([data-corner='nw'], [data-corner='se']) {
+  cursor: nwse-resize;
+}
+.sheet-chart-corner:is([data-corner='ne'], [data-corner='sw']) {
+  cursor: nesw-resize;
+}
+.sheet-chart-drawn {
+  position: relative;
+  height: 100%;
+}
+.sheet-chart-drawn > svg {
+  display: block;
+  font-family:
+    system-ui,
+    -apple-system,
+    'PingFang SC',
+    'Microsoft YaHei',
+    sans-serif;
+}
+.sheet-chart-told {
+  position: absolute;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  border-radius: 7px;
+  background: #1f2328;
+  padding: 5px 9px;
+  color: #fff;
+  font-size: 12px;
+  line-height: 1.4;
+  pointer-events: none;
+  transform: translate(-50%, calc(-100% - 12px));
+  white-space: nowrap;
+}
+.sheet-chart-told > span {
+  opacity: 0.7;
+}
+.sheet-chart-drawn[data-grows] .sheet-chart-bar {
+  animation: sheet-bar-up 0.5s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.sheet-chart-drawn[data-grows] .sheet-chart-bar[data-lying] {
+  animation-name: sheet-bar-along;
+}
+@keyframes sheet-bar-up {
+  from {
+    transform: scaleY(0);
+  }
+}
+@keyframes sheet-bar-along {
+  from {
+    transform: scaleX(0);
+  }
+}
+.sheet-chart-drawn[data-grows] .sheet-chart-line {
+  stroke-dasharray: 1;
+  animation: sheet-line-on 0.8s ease-out both;
+}
+@keyframes sheet-line-on {
+  from {
+    stroke-dashoffset: 1;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.sheet-thumb {
+  position: relative;
+  overflow: hidden;
+  background: #fff;
+  pointer-events: none;
+  user-select: none;
+}
+.sheet-thumb .sheet-cell {
+  font-family:
+    system-ui,
+    -apple-system,
+    'PingFang SC',
+    'Microsoft YaHei',
+    sans-serif;
+}
+
+/* What will be made: a card for each table, its columns as they will stand. */
+.sheet-plan {
+  position: absolute;
+  inset: 0;
+  overflow-y: auto;
+  background: rgb(var(--surface));
+  padding: 64px 28px 90px;
+}
+.sheet-plan-list {
+  display: flex;
+  max-width: 880px;
+  margin: 0 auto;
+  flex-direction: column;
+  gap: 16px;
+}
+.sheet-plan :is(input, textarea) {
+  width: 100%;
+  min-width: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: rgb(var(--fg-primary));
+  outline: none;
+}
+.sheet-plan :is(input, textarea)::placeholder {
+  color: rgb(var(--fg-faint));
+}
+.sheet-plan :is(input, textarea):hover {
+  background: rgb(var(--hover-bg));
+}
+.sheet-plan :is(input, textarea):focus {
+  background: rgb(var(--surface-4));
+  box-shadow: 0 0 0 1.5px #2f6fd6;
+}
+.sheet-plan textarea {
+  field-sizing: content;
+  resize: none;
+}
+.sheet-plan .sheet-plan-title {
+  margin: 0 -8px 4px;
+  padding: 4px 8px;
+  font-size: 22px;
+  font-weight: 600;
+}
+.sheet-plan-tab {
+  border: 1px solid rgb(var(--border-default));
+  border-radius: 12px;
+  background: rgb(var(--surface-4));
+  padding: 14px 16px 16px;
+  animation: slide-part-in 0.3s ease-out both;
+}
+.sheet-plan-tab > header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.sheet-plan .sheet-plan-name {
+  padding: 3px 6px;
+  font-size: 15px;
+  font-weight: 600;
+}
+.sheet-plan-tools {
+  display: flex;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+.sheet-plan-tab:is(:hover, :focus-within) .sheet-plan-tools {
+  opacity: 1;
+}
+.sheet-plan .sheet-plan-about {
+  margin: 2px 0 12px 16px;
+  width: calc(100% - 16px);
+  padding: 3px 6px;
+  color: rgb(var(--fg-muted));
+  font-size: 13px;
+  line-height: 20px;
+}
+.sheet-plan-columns {
+  display: flex;
+  overflow-x: auto;
+  border: 1px solid rgb(var(--border-default));
+  border-radius: 8px;
+  scrollbar-width: thin;
+}
+.sheet-plan-column {
+  position: relative;
+  flex: 1 0 98px;
+  border-right: 1px solid rgb(var(--border-default));
+}
+.sheet-plan-column[data-gap]::before {
+  position: absolute;
+  z-index: 1;
+  inset-block: 0;
+  left: -2px;
+  width: 3px;
+  background: #2f6fd6;
+  content: '';
+}
+.sheet-plan-head {
+  position: relative;
+  background: rgb(var(--surface-2));
+  padding: 4px;
+  cursor: grab;
+}
+.sheet-plan .sheet-plan-column-name {
+  padding: 4px 20px 4px 7px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.sheet-plan .sheet-plan-drop {
+  position: absolute;
+  top: 10px;
+  right: 7px;
+  color: rgb(var(--fg-faint));
+  opacity: 0;
+}
+.sheet-plan .sheet-plan-column:hover .sheet-plan-drop,
+.sheet-plan .sheet-plan-drop:focus-visible {
+  opacity: 1;
+}
+.sheet-plan .sheet-plan-column-about {
+  display: block;
+  min-height: 58px;
+  padding: 6px 11px;
+  color: rgb(var(--fg-muted));
+  font-size: 12px;
+  line-height: 18px;
+}
+.sheet-plan-more {
+  display: grid;
+  width: 40px;
+  flex-shrink: 0;
+  place-items: center;
+  color: rgb(var(--fg-muted));
+}
+.sheet-plan-more:hover,
+.sheet-plan-add:hover {
+  background: rgb(var(--hover-bg));
+  color: rgb(var(--fg-primary));
+}
+.sheet-plan-add {
+  display: flex;
+  height: 46px;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 1px dashed rgb(var(--border-strong));
+  border-radius: 12px;
+  color: rgb(var(--fg-muted));
+  font-size: 13px;
+}
+
+/* A table still to be filled in. */
+.sheet-pending {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background: #fff;
+  padding: 26px 28px;
+  color: #1f2328;
+  font-size: 13px;
+}
+.sheet-starting-title {
+  position: absolute;
+  z-index: 1;
+  top: 70px;
+  left: 28px;
+  color: #1f2328;
+  font-size: 18px;
+  font-weight: 600;
+}
+.sheet-starting-title ~ .sheet-pending {
+  padding-top: 114px;
+}
+.sheet-pending table {
+  width: 100%;
+  max-width: 860px;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+.sheet-pending th {
+  height: 30px;
+  overflow: hidden;
+  padding: 0 9px;
+  font-weight: 600;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sheet-pending td {
+  height: 30px;
+  border: 1px solid #eceef0;
+  padding: 0 9px;
+}
+.sheet-pending td > i {
+  display: block;
+  height: 8px;
+  border-radius: 4px;
+  background: #eef0f2;
+}
+.sheet-pending[data-now='true'] td > i {
+  animation: sheet-wait 1.5s ease-in-out infinite;
+}
+@keyframes sheet-wait {
+  50% {
+    background: #dbe5f4;
+  }
+}
+.sheet-pending > p {
+  margin-top: 14px;
+  color: #6b7178;
+  font-size: 12px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sheet-cells[data-appears] > .sheet-cell,
+  .sheet-chart-drawn[data-grows] *,
+  .sheet-pending td > i {
+    animation: none !important;
+  }
 }

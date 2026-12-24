@@ -32,6 +32,7 @@ export const artifactKindSchema = z.enum([
   'chart',
   'slides',
   'doc',
+  'sheet',
   'react',
 ]);
 export type ArtifactKindT = z.infer<typeof artifactKindSchema>;
@@ -341,6 +342,8 @@ export const artifactExportChannel = {
     pdf: z.boolean().optional(),
     /** A document as Markdown. */
     markdown: z.boolean().optional(),
+    /** A table of a workbook as CSV, by its id. */
+    csv: z.string().max(40).optional(),
   }),
   output: z.object({
     ok: z.boolean(),

@@ -334,7 +334,7 @@ export function DocTableBar({
 }
 
 /** A button that opens into a line to write in, right where it is. */
-function AskAgent({
+export function AskAgent({
   asking,
   onAsking,
   ...ask

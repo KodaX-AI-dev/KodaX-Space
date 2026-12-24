@@ -19,19 +19,24 @@ export const useHomeStage = create<{
   readonly draft: string;
   /** Files or pictures wait in the composer; an example has nothing to do with them. */
   readonly attached: boolean;
+  /** The names of the files among them. */
+  readonly files: readonly string[];
   /** The kind of work under the pointer, which is shown for as long as it is there. */
   readonly pointed: PartnerOfficeTaskId | null;
   readonly example: HomeExample | null;
-}>(() => ({ draft: '', attached: false, pointed: null, example: null }));
-export const showHomeDraft = (draft: string, attached: boolean): void =>
-  useHomeStage.setState({ draft, attached });
+}>(() => ({ draft: '', attached: false, files: [], pointed: null, example: null }));
+export const showHomeDraft = (
+  draft: string,
+  attached: boolean,
+  files: readonly string[] = [],
+): void => useHomeStage.setState({ draft, attached, files });
 export const pointHomeKind = (pointed: PartnerOfficeTaskId | null): void =>
   useHomeStage.setState({ pointed });
 
 const NOUNS = '(?:PPT|演示文稿|演示|幻灯片|报告|方案|文档|通知|表格|汇报|总结|纪要|介绍)';
 const ABOUT = new RegExp(`关于(.+?)的?(?:\\s*${NOUNS})?(?=[，。,.；;：:\\n]|$)`, 'i');
 const LEAD =
-  /^(?:请|麻烦|帮我|帮忙|给我|替我|我要|我想|我需要|需要|想)*(?:根据.{0,12}?[，,])?(?:做|写|整理|准备|起草|生成|制作|弄|出)?(?:一下|一份|一个|一篇|一套|份|个|篇)?/;
+  /^(?:请|麻烦|帮我|帮忙|给我|替我|我要|我想|我需要|需要|想)*(?:根据.{0,12}?[，,])?(?:做|写|整理|准备|起草|生成|制作|弄|出|(?:排|列|建|统计|汇总)(?=[一个张份]))?(?:一下|一份|一个|一篇|一套|一张|份|个|篇|张)?/;
 const TAIL = new RegExp(`(?:的)?\\s*${NOUNS}$`, 'i');
 const MAX_LENGTH = 22;
 
@@ -80,6 +85,14 @@ export const wantsDeck = (request: string): boolean =>
 // Something to be written, and a word for writing it: "这份合同" alone may be about anything.
 const NEW_PAPER =
   /(?:写|起草|拟|做|整理|准备|生成|弄|出)[^，。,.\n]{0,24}(?:文档|报告|汇报|总结|方案|通知|纪要|合同|协议|手册|计划书|Word)|\b(?:write|draft|prepare|make)\b[^.,\n]{0,40}\b(?:document|report|proposal|notice|minutes|contract|agreement|handbook|plan)\b/i;
+// "预算表", "一张排班表" and "整理成表格"; "表示" and "代表" have nothing to do with it.
+const NEW_SHEET =
+  /(?:做|建|制作|整理|准备|生成|弄|出|列|统计|汇总|写|排)[^，。,.\n]{0,24}(?:表格|Excel|台账|报表|(?<![代发])表(?![示达明现面演扬态情]))|\b(?:make|build|create|prepare|set up)\b[^.,\n]{0,40}\b(?:spreadsheet|workbook|tracker|budget|schedule|excel)\b/i;
+/** Whether the words ask for a table of its own. */
+export const wantsSheet = (request: string): boolean =>
+  NEW_SHEET.test(request) &&
+  !WORK_ON_ONE.test(request) &&
+  !/PPT|幻灯片|演示|Word|\b(?:slides?|deck|presentation|document|report)\b/i.test(request);
 /** Whether the words ask for a new document. A deck has its own word, whatever it is about. */
 export const wantsDocument = (request: string): boolean =>
   NEW_PAPER.test(request) &&

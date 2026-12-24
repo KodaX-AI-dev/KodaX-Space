@@ -17,7 +17,7 @@ export type ArtifactContent =
   | { kind: 'image'; src: string; alt?: string }
   | { kind: 'chart'; spec: unknown }
   | {
-      kind: 'slides' | 'doc';
+      kind: 'slides' | 'doc' | 'sheet';
       content: string;
       artifactId?: string;
       version?: number;

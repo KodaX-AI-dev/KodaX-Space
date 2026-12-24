@@ -8,8 +8,10 @@ import { saveWorkAs } from '../partner/saveWork.js';
 interface Props {
   readonly id: string;
   readonly version?: number;
-  /** A deck or a document, which can also be saved as a PDF. */
+  /** A deck, a document or a workbook, which is written out when it is saved. */
   readonly work?: boolean;
+  /** False for a work that is not saved as a PDF. */
+  readonly pdf?: boolean;
   readonly title: string;
   readonly path?: string;
   readonly projectRoot: string | null;
@@ -36,7 +38,7 @@ export function ArtifactActionsMenu(props: Props): JSX.Element {
         }),
     },
   ];
-  if (props.work)
+  if (props.work && props.pdf !== false)
     items.push({
       id: 'save-pdf',
       label: t('slides.savePdf'),

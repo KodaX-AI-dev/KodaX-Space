@@ -23,6 +23,7 @@ export function extForKind(kind: ArtifactKindT): string {
     case 'doc':
       return 'docx';
     case 'xlsx':
+    case 'sheet':
       return 'xlsx';
     case 'pptx':
     case 'slides':

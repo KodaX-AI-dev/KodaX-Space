@@ -30,6 +30,13 @@ import { ChipBar } from './ChipBar.js';
 import { DocSelectionChip, DocTemplateChip } from '../features/docs/DocChips.js';
 import { docContext, docContextPrompt, useDocSelection } from '../features/docs/docSelection.js';
 import { docTemplatePrompt, useDocTemplate } from '../features/docs/docTemplateChoice.js';
+import { SheetSelectionChip, SheetTemplateChip } from '../features/sheets/SheetChips.js';
+import {
+  sheetContext,
+  sheetContextPrompt,
+  useSheetSelection,
+} from '../features/sheets/sheetSelection.js';
+import { sheetTemplatePrompt, useSheetTemplate } from '../features/sheets/sheetTemplateChoice.js';
 import { SlideSelectionChip } from '../features/slides/SlideSelectionChip.js';
 import {
   slideContext,
@@ -593,7 +600,7 @@ export function BottomBar({
   /** Shown at the top of the composer card, such as what the message is for. */
   readonly header?: ReactNode;
   /** `attached`: files or pictures wait here to be sent. */
-  readonly onDraftChange?: (draft: string, attached: boolean) => void;
+  readonly onDraftChange?: (draft: string, attached: boolean, files: readonly string[]) => void;
   /** Asked before the text here is sent; true when the page sends the request itself. */
   readonly onSubmit?: (draft: string) => boolean;
   /** An empty line may be sent: `onSubmit` has something to put in its place. */
@@ -678,7 +685,15 @@ export function BottomBar({
   >([]);
   const hasAttachments =
     pendingImages.length > 0 || pendingVideos.length > 0 || pendingFileRefs.length > 0;
-  useEffect(() => onDraftChange?.(prompt, hasAttachments), [prompt, hasAttachments, onDraftChange]);
+  useEffect(
+    () =>
+      onDraftChange?.(
+        prompt,
+        hasAttachments,
+        pendingFileRefs.map((file) => file.name),
+      ),
+    [prompt, hasAttachments, pendingFileRefs, onDraftChange],
+  );
   const [draggingFiles, setDraggingFiles] = useState(false);
   const dragDepthRef = useRef(0);
   const [pendingStops, setPendingStops] = useState(() => readPendingSessionStops(localStorage));
@@ -2198,6 +2213,7 @@ export function BottomBar({
       // a slide must not read as something they typed, nor grant access to a path it mentions.
       const slides = currentSurface === 'partner' && trimmed !== '' ? slideContext(sid) : null;
       const paper = currentSurface === 'partner' && trimmed !== '' ? docContext(sid) : null;
+      const table = currentSurface === 'partner' && trimmed !== '' ? sheetContext(sid) : null;
       // A template belongs to the request that starts a conversation.
       const template =
         currentSurface === 'partner' && trimmed !== '' && currentSessionId === null
@@ -2207,15 +2223,23 @@ export function BottomBar({
         currentSurface === 'partner' && trimmed !== '' && currentSessionId === null
           ? useDocTemplate.getState().chosen
           : null;
+      const tableTemplate =
+        currentSurface === 'partner' && trimmed !== '' && currentSessionId === null
+          ? useSheetTemplate.getState().chosen
+          : null;
       const beside = slides
         ? slideContextPrompt(slides)
         : paper
           ? docContextPrompt(paper)
-          : template
-            ? slideTemplatePrompt(template, effectiveLocale)
-            : paperTemplate
-              ? docTemplatePrompt(paperTemplate, effectiveLocale)
-              : partnerTaskPrompt(firstTask);
+          : table
+            ? sheetContextPrompt(table)
+            : template
+              ? slideTemplatePrompt(template, effectiveLocale)
+              : paperTemplate
+                ? docTemplatePrompt(paperTemplate, effectiveLocale)
+                : tableTemplate
+                  ? sheetTemplatePrompt(tableTemplate, effectiveLocale)
+                  : partnerTaskPrompt(firstTask);
       const promptForAI = effectivePrompt;
       const imagesAtSend = pendingImages;
       const videosAtSend = pendingVideos;
@@ -2255,8 +2279,10 @@ export function BottomBar({
       setPendingFileRefs([]);
       if (slides) useSlideSelection.getState().pick([]);
       if (paper) useDocSelection.setState({ picked: null });
+      if (table) useSheetSelection.setState({ picked: null });
       if (template) useSlideTemplate.getState().choose(null);
       if (paperTemplate) useDocTemplate.getState().choose(null);
+      if (tableTemplate) useSheetTemplate.getState().choose(null);
       setImageErr(null);
       // Set an initial title only for untitled sessions.
       const sessNow = useAppStore.getState().sessions.find((s) => s.sessionId === sid);
@@ -2291,6 +2317,13 @@ export function BottomBar({
           deckStart: {
             ...{ work: 'document', sessionId: sid, request: trimmed },
             template: paperTemplate,
+          },
+        });
+      else if (tableTemplate || firstTask === 'spreadsheet')
+        usePartnerRequest.setState({
+          deckStart: {
+            ...{ work: 'spreadsheet', sessionId: sid, request: trimmed },
+            template: tableTemplate,
           },
         });
       const sendPayloadWithoutOperation = buildComposerSessionSendPayload({
@@ -2397,6 +2430,8 @@ export function BottomBar({
             }
             if (paper?.picked) useDocSelection.setState({ picked: paper.picked });
             if (paperTemplate) useDocTemplate.getState().choose(paperTemplate);
+            if (table?.picked) useSheetSelection.setState({ picked: table.picked });
+            if (tableTemplate) useSheetTemplate.getState().choose(tableTemplate);
             setErr(message);
           },
           () => {
@@ -2874,6 +2909,8 @@ export function BottomBar({
               {currentSurface === 'partner' && currentSessionId === null && <SlideTemplateChip />}
               {currentSurface === 'partner' && <DocSelectionChip sessionId={currentSessionId} />}
               {currentSurface === 'partner' && currentSessionId === null && <DocTemplateChip />}
+              {currentSurface === 'partner' && <SheetSelectionChip sessionId={currentSessionId} />}
+              {currentSurface === 'partner' && currentSessionId === null && <SheetTemplateChip />}
               {currentSurface === 'partner' && <PartnerConnectorChips />}
               {currentSurface === 'partner' && <PartnerExpertChip running={isStreaming} />}
             </div>

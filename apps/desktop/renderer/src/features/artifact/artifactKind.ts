@@ -23,6 +23,7 @@ export type ArtifactKind =
   | 'chart'
   | 'slides'
   | 'doc'
+  | 'sheet'
   | 'react';
 
 /** Kinds renderable without LiveCanvas — the shippable baseline. */
@@ -41,6 +42,7 @@ export const STATIC_ARTIFACT_KINDS: readonly ArtifactKind[] = [
   'chart',
   'slides',
   'doc',
+  'sheet',
 ];
 
 /** Whether a kind is in the static (LC-free) baseline. */

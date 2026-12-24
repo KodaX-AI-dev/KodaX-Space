@@ -1,4 +1,4 @@
-// What belongs to a deck or a document as a whole, beside its tab: its history, the whole window
+// What belongs to a deck, a document or a workbook as a whole, beside its tab: its history, the whole window
 // for it, and taking it away as a file.
 
 import { Check, ChevronDown, Download, History, Maximize2, Minimize2 } from 'lucide-react';
@@ -8,11 +8,13 @@ import type { MessageKey } from '../../i18n/messages.js';
 import { useDocDrafts } from '../docs/docDrafts.js';
 import { setDocHeader } from '../docs/docHeader.js';
 import { smoothly } from '../docs/docMotion.js';
+import { useSheetDrafts } from '../sheets/sheetDrafts.js';
 import { HAND_EDIT, useDeckDrafts } from './deckDrafts.js';
 import { useDeckExpanded } from './deckExpanded.js';
 import { SlidePopover } from './SlidePopover.js';
 
-type File = readonly [as: 'pdf' | 'markdown' | undefined, label: MessageKey, hint: MessageKey];
+type SaveAs = 'pdf' | 'markdown' | 'csv';
+type File = readonly [as: SaveAs | undefined, label: MessageKey, hint: MessageKey];
 const DECK_FILES: readonly File[] = [
   [undefined, 'slides.export.pptx', 'slides.export.pptxHint'],
   ['pdf', 'slides.export.pdf', 'slides.export.pdfHint'],
@@ -21,6 +23,10 @@ const DOC_FILES: readonly File[] = [
   [undefined, 'docs.export.docx', 'docs.export.docxHint'],
   ['pdf', 'slides.export.pdf', 'docs.export.pdfHint'],
   ['markdown', 'docs.export.md', 'docs.export.mdHint'],
+];
+const SHEET_FILES: readonly File[] = [
+  [undefined, 'sheets.export.xlsx', 'sheets.export.xlsxHint'],
+  ['csv', 'sheets.export.csv', 'sheets.export.csvHint'],
 ];
 
 export function SlideActions({
@@ -33,14 +39,17 @@ export function SlideActions({
   /** Undefined while the newest is followed. */
   readonly version: number | undefined;
   readonly onVersion: (version: number | undefined) => void;
-  /** Without a word for it, as the file it is edited further in: PPTX or Word. */
-  readonly onSave: (as?: 'pdf' | 'markdown') => void;
+  /** Without a word for it, as the file it is edited further in: PPTX, Word or Excel. */
+  readonly onSave: (as?: SaveAs) => void;
 }): JSX.Element {
   const { t, effectiveLocale } = useI18n();
   const { expanded, setExpanded } = useDeckExpanded();
   const deckPlanned = useDeckDrafts((state) => state.drafts[artifact.id]?.deck.planning);
   const docPlanned = useDocDrafts((state) => state.drafts[artifact.id]?.doc.planning);
-  const isDoc = artifact.kind === 'doc';
+  const sheetPlanned = useSheetDrafts((state) => state.drafts[artifact.id]?.book.planning);
+  const isSheet = artifact.kind === 'sheet';
+  /** Has tools of its own in the row of the tabs. */
+  const isDoc = artifact.kind === 'doc' || isSheet;
   const shown = version ?? artifact.currentVersion;
   const time = new Intl.DateTimeFormat(effectiveLocale, {
     month: 'numeric',
@@ -56,7 +65,7 @@ export function SlideActions({
   const Expand = expanded ? Minimize2 : Maximize2;
   // An outline is not a file to take away yet.
   const docTools = isDoc && <span ref={setDocHeader} className="flex items-center gap-0.5" />;
-  if (deckPlanned || docPlanned) return <>{docTools}</>;
+  if (deckPlanned || docPlanned || sheetPlanned) return <>{docTools}</>;
   return (
     <div className="flex items-center gap-1">
       {docTools}
@@ -118,7 +127,15 @@ export function SlideActions({
         onClick={() => (isDoc ? smoothly(() => setExpanded(!expanded)) : setExpanded(!expanded))}
         aria-pressed={expanded}
         className="slide-tool"
-        title={t(expanded ? 'slides.collapse' : isDoc ? 'docs.expandHint' : 'slides.expandHint')}
+        title={t(
+          expanded
+            ? 'slides.collapse'
+            : isSheet
+              ? 'sheets.expandHint'
+              : isDoc
+                ? 'docs.expandHint'
+                : 'slides.expandHint',
+        )}
         aria-label={t(expanded ? 'slides.collapse' : 'slides.expand')}
         data-testid="slide-expand"
       >
@@ -139,7 +156,7 @@ export function SlideActions({
         }
       >
         {(close) =>
-          (isDoc ? DOC_FILES : DECK_FILES).map(([as, label, hint]) => (
+          (isSheet ? SHEET_FILES : isDoc ? DOC_FILES : DECK_FILES).map(([as, label, hint]) => (
             <button
               key={label}
               type="button"

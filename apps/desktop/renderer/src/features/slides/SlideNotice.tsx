@@ -6,12 +6,14 @@ export function SlideNotice({
   act,
   run,
   drop,
+  more,
   busy,
 }: {
   readonly text: string;
   readonly act?: string;
   readonly run?: () => void;
   readonly drop?: { readonly label: string; readonly run: () => void };
+  readonly more?: { readonly label: string; readonly run: () => void };
   readonly busy: boolean;
 }): JSX.Element {
   return (
@@ -22,10 +24,13 @@ export function SlideNotice({
     >
       {busy && <LoaderCircle className="h-3.5 w-3.5 shrink-0 animate-spin text-[#2f6fd6]" />}
       <span className="min-w-0 truncate pr-1.5">{text}</span>
-      {drop && (
-        <button type="button" onClick={drop.run} className="slide-tool">
-          {drop.label}
-        </button>
+      {[more, drop].map(
+        (other) =>
+          other && (
+            <button key={other.label} type="button" onClick={other.run} className="slide-tool">
+              {other.label}
+            </button>
+          ),
       )}
       {act && (
         <button type="button" onClick={run} className="btn-accent h-7 shrink-0 rounded-md px-2.5">

@@ -49,6 +49,7 @@ import { parseFileReferences, type ParsedFileReference } from '../../../lib/file
 import { useI18n } from '../../../i18n/I18nProvider.js';
 import { slideElementsLabel } from '../../slides/slideLabels.js';
 import type { DocReference } from '../../docs/docSelection.js';
+import type { SheetReference } from '../../sheets/sheetSelection.js';
 import type { SlideReference } from '../../slides/slideSelection.js';
 import type { MessageKey } from '../../../i18n/messages.js';
 import { dispatchOpenFileViewer } from '../../artifact/transientArtifact.js';
@@ -642,7 +643,7 @@ export function UserBubble({
   turnActions,
 }: {
   content: string;
-  about?: SlideReference | DocReference;
+  about?: SlideReference | DocReference | SheetReference;
   template?: string;
   attachments?: readonly UserImageAttachment[];
   videoAttachments?: readonly VideoAttachmentRef[];
@@ -677,7 +678,11 @@ export function UserBubble({
         {about && (
           <div className="mb-1 flex items-center gap-1 text-xs text-fg-muted">
             <MousePointer2 className="h-3 w-3 shrink-0" aria-hidden />
-            {'words' in about ? (
+            {'cells' in about ? (
+              <span className="max-w-[320px] truncate">
+                {t('sheets.about', { cells: about.cells })}
+              </span>
+            ) : 'words' in about ? (
               <span className="max-w-[320px] truncate">
                 {t('docs.about', { words: about.words ? `“${about.words}”` : t('docs.thing') })}
               </span>

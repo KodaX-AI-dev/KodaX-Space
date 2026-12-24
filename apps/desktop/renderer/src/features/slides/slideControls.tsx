@@ -576,7 +576,7 @@ export function ColorMenu({
 }
 
 /** Any color at all, picked from the screen's own palette or typed as people get it from a brand book. */
-function Mix({
+export function Mix({
   value,
   onMix,
 }: {

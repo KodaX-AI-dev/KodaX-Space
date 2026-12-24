@@ -10,6 +10,7 @@ import type {
 } from '@kodax-space/space-ipc-schema';
 import type { QueuedUserMessage, UserMessage } from '../../store/appStore.js';
 import type { DocReference } from '../docs/docSelection.js';
+import type { SheetReference } from '../sheets/sheetSelection.js';
 import type { SlideReference } from '../slides/slideSelection.js';
 import type { TranscriptGap } from '../../store/productSessionView.js';
 
@@ -26,8 +27,8 @@ export type ConversationMessage =
       /** SDK item id when the bubble keeps the id of the locally sent query. */
       sourceItemId?: string;
       content: string;
-      /** What this message was about: an element of a slide, or some words of a document. */
-      about?: SlideReference | DocReference;
+      /** What this message was about: an element of a slide, words of a document, cells of a table. */
+      about?: SlideReference | DocReference | SheetReference;
       /** The template this request started from. */
       template?: string;
       attachments?: UserMessage['attachments'];

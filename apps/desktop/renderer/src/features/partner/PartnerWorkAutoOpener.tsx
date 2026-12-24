@@ -96,7 +96,7 @@ export function PartnerWorkAutoOpener({
     usePartnerRequest.setState({ deckStart: null });
     const { sessionId: _session, request, ...start } = deckStart;
     open.current(
-      { kind: 'deckStart', title: draftTopic(request, start.work === 'document'), ...start },
+      { kind: 'deckStart', title: draftTopic(request, start.work !== 'slides'), ...start },
       { keepFocus: true },
     );
   }, [deckStart, sessionId]);

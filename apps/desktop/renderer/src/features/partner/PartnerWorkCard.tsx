@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
-import { parseDoc, parseSlideDeck } from '@kodax-space/space-ipc-schema';
+import { parseBook, parseDoc, parseSlideDeck } from '@kodax-space/space-ipc-schema';
 import { useI18n } from '../../i18n/I18nProvider.js';
 import { DocThumb } from '../docs/DocView.js';
+import { SheetThumb } from '../sheets/SheetPicture.js';
 import { SlidePageView } from '../slides/SlidePageView.js';
 import { WORK_GROUP_ICONS, WORK_GROUP_LABELS, type PartnerWork } from './partnerWorks.js';
 
 /** Kinds whose stored text is enough for an honest preview; the rest show what they are. */
-const PREVIEWED = new Set(['slides', 'doc', 'markdown', 'image']);
+const PREVIEWED = new Set(['slides', 'doc', 'sheet', 'markdown', 'image']);
 
 /** Reads the content only once the card is on screen, so a long list stays cheap. */
 function useVisibleContent(work: PartnerWork): {
@@ -66,6 +67,10 @@ function WorkPreview({
           <DocThumb doc={doc} />
         </div>
       );
+  }
+  if (kind === 'sheet' && content !== null) {
+    const book = parseBook(content);
+    if (book) return <SheetThumb book={book} />;
   }
   if (kind === 'image' && content?.startsWith('data:image/'))
     return <img src={content} alt="" className="h-full w-full object-cover" />;

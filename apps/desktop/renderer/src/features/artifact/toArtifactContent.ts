@@ -90,6 +90,7 @@ export function toArtifactContent(
     }
     case 'slides':
     case 'doc':
+    case 'sheet':
       return payload.content !== undefined
         ? {
             kind,

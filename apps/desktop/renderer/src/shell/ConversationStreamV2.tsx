@@ -699,6 +699,7 @@ const PARTNER_WORK_TOOLS: ReadonlySet<string> = new Set([
   'create_office_artifact',
   'create_slides',
   'create_doc',
+  'create_sheet',
 ]);
 const inPartner = (): boolean => useSurfaceStore.getState().currentSurface === 'partner';
 const ARTIFACT_RESULT_RE = /\(id=([^,]+), v(\d+)[,)]/;
@@ -736,7 +737,9 @@ function artifactMessageFromTool(tool: ToolCallMsg): ArtifactMessage | null {
     ? 'doc'
     : tool.toolName === 'create_slides'
       ? 'slides'
-      : (pickToolString(tool.input, 'kind') ?? 'artifact');
+      : tool.toolName === 'create_sheet'
+        ? 'sheet'
+        : (pickToolString(tool.input, 'kind') ?? 'artifact');
   const summary = pickToolString(tool.input, 'summary');
   const snapshot =
     preview || tool.toolName !== 'create_artifact'
@@ -3362,7 +3365,8 @@ function ArtifactInlineCallout({ artifact }: { artifact: ArtifactMessage }): JSX
         <ArtifactActionsMenu
           id={artifact.artifactId}
           version={artifact.version}
-          work={artifact.artifactKind === 'slides' || artifact.artifactKind === 'doc'}
+          work={['slides', 'doc', 'sheet'].includes(artifact.artifactKind)}
+          pdf={artifact.artifactKind !== 'sheet'}
           title={artifact.title}
           path={workspacePath}
           projectRoot={projectRoot}

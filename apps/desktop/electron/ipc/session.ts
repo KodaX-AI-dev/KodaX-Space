@@ -85,6 +85,7 @@ import {
 } from './clipboard.js';
 import { ensureProviderKeyInjected } from './provider.js';
 import { buildAttachmentPathOverlay } from '../kodax/attachment-path-overlay.js';
+import { rememberGivenFiles } from '../sheets/given-files.js';
 import { issueSessionImageAttachment } from '../window/session-attachment-protocol.js';
 import { getDiagnosticsLogger } from '../diagnostics/runtime.js';
 import { sessionHistoryChannel } from '@kodax-space/space-ipc-schema';
@@ -910,6 +911,8 @@ export function registerSessionChannels(options: SessionChannelsOptions = {}): v
               throw new Error(`attachment path must be absolute: ${attachment.path}`);
             }
           }
+          if (session.surface === 'partner')
+            rememberGivenFiles(input.sessionId, input.attachmentPaths);
         }
         await ensureProviderKeyInjected(session.provider);
         const modelMedia = await import('../providers/model-images.js');

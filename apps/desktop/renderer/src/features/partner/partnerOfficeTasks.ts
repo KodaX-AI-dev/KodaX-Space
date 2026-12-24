@@ -10,7 +10,7 @@ export interface PartnerOfficeTask {
 export const PARTNER_OFFICE_TASKS: readonly PartnerOfficeTask[] = [
   { id: 'slides' },
   { id: 'document' },
-  { id: 'spreadsheet', expertId: 'data-analysis' },
+  { id: 'spreadsheet' },
   { id: 'review', expertId: 'knowledge-synthesis' },
 ];
 

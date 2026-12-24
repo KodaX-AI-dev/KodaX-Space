@@ -78,6 +78,7 @@ const GROUP_BY_TYPE: Readonly<Record<string, WorkGroup>> = {
   doc: 'document',
   pdf: 'document',
   txt: 'document',
+  sheet: 'spreadsheet',
   xlsx: 'spreadsheet',
   xls: 'spreadsheet',
   csv: 'spreadsheet',

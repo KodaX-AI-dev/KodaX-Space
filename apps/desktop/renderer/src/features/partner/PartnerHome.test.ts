@@ -150,11 +150,11 @@ createRoot(document.getElementById('root')).render(<I18nProvider><SpaceExtension
         text,
       );
     for (const [button, id, text] of [
-      [kind('做表格'), 'data-analysis', '报销单'],
+      [kind('做表格'), null, '报销单'],
       [kind('写文档'), null, '门店巡检报告'],
       [kind('读材料'), 'knowledge-synthesis', '比对两版合同'],
       [task('整理会议纪要'), 'meeting-minutes', '周会的记录'],
-      [kind('做表格'), 'data-analysis', '报销单'],
+      [kind('做表格'), null, '报销单'],
     ] as const) {
       await button.click();
       await button.and(page.locator('[aria-pressed="true"]')).waitFor();

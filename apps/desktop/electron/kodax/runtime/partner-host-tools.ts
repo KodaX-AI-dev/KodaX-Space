@@ -24,6 +24,7 @@ import { assetStore } from '../../assets/asset-store.js';
 import { pushToRenderer } from '../../ipc/push.js';
 import * as slides from '../../slides/slides-tools.js';
 import * as docs from '../../docs/docs-tools.js';
+import * as sheets from '../../sheets/sheets-tools.js';
 
 type Tool = SpaceToolDefinition & { readonly handler: SpaceToolHandler };
 
@@ -36,6 +37,7 @@ export function partnerHostToolDefinitions(): readonly Tool[] {
   };
   const slideHandlers = slides.makeSlideToolHandlers(works);
   const docHandlers = docs.makeDocToolHandlers(works);
+  const sheetHandlers = sheets.makeSheetToolHandlers(works);
   return [
     ...[
       slides.LIST_ASSETS_TOOL,
@@ -46,6 +48,10 @@ export function partnerHostToolDefinitions(): readonly Tool[] {
     ...[docs.CREATE_DOC_TOOL, docs.READ_DOC_TOOL, docs.UPDATE_DOC_TOOL].map((tool) => ({
       ...tool,
       handler: docHandlers[tool.name],
+    })),
+    ...[sheets.CREATE_SHEET_TOOL, sheets.READ_SHEET_TOOL, sheets.UPDATE_SHEET_TOOL].map((tool) => ({
+      ...tool,
+      handler: sheetHandlers[tool.name],
     })),
     {
       ...source.PARTNER_SOURCE_READ_TOOL,

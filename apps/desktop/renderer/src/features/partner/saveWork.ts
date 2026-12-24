@@ -2,23 +2,27 @@ import { isSystemOpenableFilePath } from '@kodax-space/space-ipc-schema';
 import { translateMessage } from '../../i18n/I18nProvider.js';
 import { pushToast } from '../../store/toastStore.js';
 import { docSaved } from '../docs/docDrafts.js';
+import { bookSaved } from '../sheets/sheetDrafts.js';
+import { useSheetSelection } from '../sheets/sheetSelection.js';
 import { deckSaved } from '../slides/deckDrafts.js';
 
 /** Saves a work where the user chooses, and offers to open it there, such as in WPS. */
 export async function saveWorkAs(
   id: string,
   version?: number,
-  as?: 'pdf' | 'markdown',
+  as?: 'pdf' | 'markdown' | 'csv',
 ): Promise<void> {
   try {
     const bridge = window.kodaxSpace;
     if (!bridge) throw new Error(translateMessage('artifact.runtimeUnavailable'));
     // What has just been typed belongs in the file.
-    await Promise.all([deckSaved(id), docSaved(id)]);
+    await Promise.all([deckSaved(id), docSaved(id), bookSaved(id)]);
+    // CSV holds one table: the one that is in front.
+    const table = useSheetSelection.getState().view?.tab.id;
     const result = await bridge.invoke('artifact.export', {
       id,
       ...(version !== undefined ? { version } : {}),
-      ...(as ? { [as]: true } : {}),
+      ...(as === 'csv' ? { csv: table } : as ? { [as]: true } : {}),
     });
     if (!result.ok) throw new Error(result.error.message);
     if (result.data.canceled) return;

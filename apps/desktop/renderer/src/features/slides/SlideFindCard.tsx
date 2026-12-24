@@ -49,7 +49,13 @@ export function SlideFindCard<Hit>({
   readonly isAhead: (hit: Hit) => boolean;
   /** Goes to a place and picks what it is in. */
   readonly onShow: (hit: Hit) => void;
-  readonly onReplace: (hits: readonly Hit[], length: number, by: string) => void;
+  readonly onReplace: (
+    hits: readonly Hit[],
+    length: number,
+    by: string,
+    query: string,
+    exact: boolean,
+  ) => void;
   readonly onClose: () => void;
 }): JSX.Element {
   const { t } = useI18n();
@@ -76,7 +82,7 @@ export function SlideFindCard<Hit>({
     if (found.length > 0) show(Math.max(0, first), found);
   };
   const replace = (which: readonly Hit[]): void => {
-    if (which.length > 0) onReplace(which, query.length, by);
+    if (which.length > 0) onReplace(which, query.length, by, query, exact);
     // A button with nothing left to replace is off, and would drop the keyboard.
     words.current?.focus();
   };

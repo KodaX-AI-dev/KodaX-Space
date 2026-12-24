@@ -104,6 +104,68 @@ const DOC_FIXTURE = {
     '1. Move the budget online\n2. Find out why stores fell\n3. Prepare the gift boxes',
   ],
 };
+const SHEET_FIXTURE = {
+  plan: {
+    title: 'Launch budget',
+    style: 'green',
+    plan: [
+      {
+        ...{ name: 'Items', about: 'Every cost' },
+        columns: [{ name: 'Item' }, { name: 'Channel' }, { name: 'Planned' }, { name: 'Actual' }],
+      },
+      {
+        name: 'By channel',
+        about: 'Summed up',
+        columns: [{ name: 'Channel' }, { name: 'Actual' }],
+      },
+    ],
+  },
+  tables: [
+    [
+      {
+        op: 'table',
+        columns: [
+          { name: 'Item' },
+          { name: 'Channel', options: ['Online', 'Events'] },
+          { name: 'Planned', format: 'dollar0' },
+          { name: 'Actual', format: 'dollar0' },
+          { name: 'Difference', format: 'change' },
+          { name: 'Paid', check: true },
+        ],
+        rows: [
+          ['Ads', 'Online', 9000, 8400, '=C2-D2', false],
+          ['Creators', 'Online', 6000, 6750, '=C3-D3', false],
+          ['Venue', 'Events', 5000, 4200, '=C4-D4', true],
+        ],
+        total: ['Total', '', '=SUM(C2:C4)', '=SUM(D2:D4)', '=C5-D5'],
+      },
+      {
+        op: 'rule',
+        rule: {
+          ...{ range: 'E2:E4', when: { is: 'lt', value: 0 } },
+          look: { fill: '#F8D0CB' },
+        },
+      },
+    ],
+    [
+      {
+        op: 'table',
+        columns: [{ name: 'Channel' }, { name: 'Actual', format: 'dollar0' }],
+        rows: [
+          ['Online', '=SUMIFS(Items!D2:D4,Items!B2:B4,A2)'],
+          ['Events', '=SUMIFS(Items!D2:D4,Items!B2:B4,A3)'],
+        ],
+      },
+      {
+        op: 'chart',
+        chart: {
+          ...{ kind: 'bar', title: 'By channel', names: 'A2:A3', at: 'D2' },
+          series: [{ name: '=B1', values: 'B2:B3' }],
+        },
+      },
+    ],
+  ],
+};
 const SLIDES_FIXTURE = {
   title: '三季度经营复盘',
   style: 'silk',
@@ -564,6 +626,57 @@ export async function createLocalSdkProvider() {
           },
         },
       ]);
+    if (/^SHEET_|<sheet_selection>/.test(prompt)) {
+      // The plan first, then one table per answer, each where the last answer said it goes.
+      const start = parsed.messages.findLastIndex((message) => message.role === 'user');
+      const answers = parsed.messages
+        .slice(start)
+        .filter((message) => message.role === 'tool')
+        .map(({ content }) => JSON.stringify(content).replaceAll(/\\+"/g, '"'));
+      const last = answers.at(-1) ?? '';
+      const at = /artifactId=(\S+) version=(\d+) tab=(\S+) range=(\S+)/.exec(prompt);
+      const version = Number(/ v(\d+)\)/.exec(last)?.[1] ?? /version=(\d+)/.exec(last)?.[1]);
+      const change = (baseVersion: number, changes: readonly unknown[]): void =>
+        script(`sheet-change-${answers.length}`, 'update_sheet', {
+          ...{ artifactId: at?.[1], baseVersion, changes },
+        });
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      if (prompt.startsWith('SHEET_CREATE')) {
+        if (answers.length > 0) return reply(response, 'SHEET_PLAN');
+        return script('sheet-create', 'create_sheet', SHEET_FIXTURE.plan);
+      }
+      if (prompt.startsWith('SHEET_FILE')) {
+        if (answers.length > 0) return reply(response, 'SHEET_READ');
+        const file = /"path": "([^"]+\.xlsx)"/.exec(prompt)?.[1];
+        return script('sheet-create', 'create_sheet', { title: 'From a file', file });
+      }
+      if (prompt.startsWith('The plan is fine')) {
+        if (answers.length === 0)
+          return script('sheet-read', 'read_sheet', { artifactId: at?.[1] });
+        const tab =
+          /Next: (s\d+)/.exec(last)?.[1] ?? /## (s\d+)[^#]*still to be made/.exec(last)?.[1];
+        const table = SHEET_FIXTURE.tables[answers.length - 1];
+        if (!tab || !table) return reply(response, 'SHEET_DONE');
+        return change(
+          version,
+          table.map((one) => ({ ...one, tab })),
+        );
+      }
+      if (answers.length > 0 && !last.includes('unanswered'))
+        return reply(response, 'SHEET_CHANGED');
+      if (prompt.startsWith('SHEET_MORE'))
+        return change(Number(at?.[2]), [
+          { op: 'write', tab: at?.[3], at: at?.[4]?.split(':')[0], rows: [[9900], [6600]] },
+        ]);
+      if (prompt.startsWith('Please change the workbook')) {
+        if (answers.length === 0)
+          return script('sheet-read', 'read_sheet', { artifactId: at?.[1] });
+        return change(version, [
+          { op: 'write', tab: 's1', at: 'A4', rows: [['Town hall']] },
+          { op: 'reply', comment: /comment (c\d+)/.exec(last)?.[1], text: 'Named the place.' },
+        ]);
+      }
+    }
     if (/^DOC_|<doc_selection>/.test(prompt)) {
       // The outline first, then one section per answer, each where the last answer said it goes.
       const start = parsed.messages.findLastIndex((message) => message.role === 'user');

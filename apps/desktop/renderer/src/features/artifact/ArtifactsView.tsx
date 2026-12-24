@@ -76,8 +76,8 @@ function ArtifactViewer({
   const effectiveVersion = version ?? artifact.currentVersion;
   const isTransient = payloadOverrides !== undefined;
   const payloadOverride = payloadOverrides?.get(effectiveVersion);
-  // Decks and documents are edited where they are shown.
-  const isWork = artifact.kind === 'slides' || artifact.kind === 'doc';
+  // Decks, documents and workbooks are edited where they are shown.
+  const isWork = ['slides', 'doc', 'sheet'].includes(artifact.kind);
   const { payload: loadedPayload, loading } = useArtifactContent(
     isTransient ? null : artifact.id,
     version,
@@ -95,7 +95,7 @@ function ArtifactViewer({
       id: artifact.id,
       version: (isWork ? payload.version : undefined) ?? effectiveVersion,
     });
-    return mapped?.kind === 'slides' || mapped?.kind === 'doc'
+    return mapped?.kind === 'slides' || mapped?.kind === 'doc' || mapped?.kind === 'sheet'
       ? {
           ...mapped,
           latest: !isTransient && version === undefined,
@@ -262,6 +262,7 @@ function ArtifactViewer({
           id={artifact.id}
           version={isWork ? version : effectiveVersion}
           work={isWork}
+          pdf={artifact.kind !== 'sheet'}
           title={artifact.title}
           path={workspacePath}
           projectRoot={projectRoot}

@@ -13,6 +13,7 @@ import {
   MAX_ARTIFACT_CONTENT_BYTES,
   looksLikeInteractiveHtml,
   docMarkdown,
+  parseBook,
   parseDoc,
   parseSlideDeck,
   type ArtifactKindT,
@@ -24,6 +25,7 @@ import { writeDeckPptx } from '../slides/slides-pptx.js';
 import { readDeckPicture } from '../slides/deck-pictures.js';
 import { printDeck, printDoc } from '../slides/deck-pdf.js';
 import { writeDocx } from '../docs/docs-docx.js';
+import { writeCsv, writeXlsx } from '../sheets/sheets-xlsx.js';
 import { savedFiles } from '../slides/saved-files.js';
 import {
   extForKind,
@@ -494,6 +496,13 @@ export function registerArtifactChannels(): void {
         : input.markdown
           ? Buffer.from(docMarkdown(doc.blocks), 'utf8')
           : await writeDocx(doc, readDeckPicture);
+    } else if (kind === 'sheet') {
+      const book = parseBook(res.content);
+      const csv = book && input.csv ? writeCsv(book, input.csv) : null;
+      if (!book || (input.csv && !csv))
+        return { ok: false, error: 'This workbook cannot be saved by this version of Space.' };
+      ext = csv ? 'csv' : extForKind(kind);
+      bytes = csv ?? (await writeXlsx(book));
     } else if (kind === 'image') {
       const parsed = parseDataUri(res.content);
       if (!parsed) return { ok: false, error: 'Invalid image data.' };

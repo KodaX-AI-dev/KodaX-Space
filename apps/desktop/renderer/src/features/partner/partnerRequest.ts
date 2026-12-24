@@ -2,13 +2,15 @@
 
 import { create } from 'zustand';
 import type { DocTemplateChoice } from '../docs/docTemplateChoice.js';
+import type { SheetTemplateChoice } from '../sheets/sheetTemplateChoice.js';
 import type { SlideTemplateChoice } from '../slides/slideTemplateChoice.js';
 import type { PartnerOfficeTaskId, PartnerTaskId } from './partnerOfficeTasks.js';
 
-/** A deck or a document that was just asked for and has nothing in it yet. */
+/** A deck, a document or a workbook that was just asked for and has nothing in it yet. */
 export type WorkStart =
   | { readonly work: 'slides'; readonly template: SlideTemplateChoice | null }
-  | { readonly work: 'document'; readonly template: DocTemplateChoice | null };
+  | { readonly work: 'document'; readonly template: DocTemplateChoice | null }
+  | { readonly work: 'spreadsheet'; readonly template: SheetTemplateChoice | null };
 export type DeckStart = WorkStart & { readonly sessionId: string; readonly request: string };
 
 export const usePartnerRequest = create<{
@@ -22,7 +24,8 @@ const RESULTS: Readonly<Record<PartnerOfficeTaskId, string>> = {
   slides: 'a slide deck',
   document:
     'a document they read and edit as it is written, made with create_doc, and can save as Word',
-  spreadsheet: 'an Excel workbook that calculates with formulas and lists missing or unusual data',
+  spreadsheet:
+    'a workbook they see filling in and edit like Excel, made with create_sheet, that calculates with formulas and can be saved as Excel; an Excel or CSV file they added is what it starts from',
   review:
     'an answer from their materials that names, for each conclusion, the file and the place in it',
 };

@@ -36,6 +36,15 @@ export * from './docs.js';
 export * from './doc-styles.js';
 export * from './doc-markdown.js';
 export * from './doc-changes.js';
+export * from './sheet-refs.js';
+export * from './sheet-format.js';
+export * from './sheet-formula.js';
+export * from './sheet-styles.js';
+export * from './sheets.js';
+export { isSheetFunction, criterion } from './sheet-functions.js';
+export { SheetCalc, compareValues } from './sheet-calc.js';
+export * from './sheet-rules.js';
+export * from './sheet-changes.js';
 export {
   applySlideChanges,
   copiedLooks,
