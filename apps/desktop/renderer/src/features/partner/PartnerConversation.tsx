@@ -11,6 +11,7 @@ import { BottomBar } from '../../shell/BottomBar.js';
 import { PartnerHomeSections, PartnerHomeTitle, PartnerKindTabs } from './PartnerHome.js';
 import { showHomeDraft, useHomeStage } from './homeTopic.js';
 import { DocTemplateDialog } from './PartnerDocTemplates.js';
+import { BoardTemplateDialog } from './PartnerBoardTemplates.js';
 import { SheetTemplateDialog } from './PartnerSheetTemplates.js';
 import { PartnerTemplatePicker } from './PartnerTemplatePicker.js';
 import { usePartnerStarter } from './usePartnerStarter.js';
@@ -63,6 +64,14 @@ export function PartnerConversation(): JSX.Element {
           named={picking.own}
           files={files.filter((name) => /\.(?:xlsx|xlsm|xls|csv|tsv)$/i.test(name))}
           onUse={(template) => start({ work: 'spreadsheet', template })}
+          onClose={cancel}
+        />
+      )}
+      {home && picking?.work === 'whiteboard' && (
+        <BoardTemplateDialog
+          request={picking.request}
+          named={picking.own}
+          onUse={(template) => start({ work: 'whiteboard', template })}
           onClose={cancel}
         />
       )}

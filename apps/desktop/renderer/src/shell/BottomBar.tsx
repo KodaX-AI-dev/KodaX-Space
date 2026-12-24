@@ -37,6 +37,13 @@ import {
   useSheetSelection,
 } from '../features/sheets/sheetSelection.js';
 import { sheetTemplatePrompt, useSheetTemplate } from '../features/sheets/sheetTemplateChoice.js';
+import { BoardSelectionChip, BoardTemplateChip } from '../features/boards/BoardChips.js';
+import {
+  boardContext,
+  boardContextPrompt,
+  pickOnBoard,
+} from '../features/boards/boardSelection.js';
+import { boardTemplatePrompt, useBoardTemplate } from '../features/boards/boardTemplateChoice.js';
 import { SlideSelectionChip } from '../features/slides/SlideSelectionChip.js';
 import {
   slideContext,
@@ -2214,6 +2221,7 @@ export function BottomBar({
       const slides = currentSurface === 'partner' && trimmed !== '' ? slideContext(sid) : null;
       const paper = currentSurface === 'partner' && trimmed !== '' ? docContext(sid) : null;
       const table = currentSurface === 'partner' && trimmed !== '' ? sheetContext(sid) : null;
+      const board = currentSurface === 'partner' && trimmed !== '' ? boardContext(sid) : null;
       // A template belongs to the request that starts a conversation.
       const template =
         currentSurface === 'partner' && trimmed !== '' && currentSessionId === null
@@ -2227,19 +2235,27 @@ export function BottomBar({
         currentSurface === 'partner' && trimmed !== '' && currentSessionId === null
           ? useSheetTemplate.getState().chosen
           : null;
+      const boardTemplate =
+        currentSurface === 'partner' && trimmed !== '' && currentSessionId === null
+          ? useBoardTemplate.getState().chosen
+          : null;
       const beside = slides
         ? slideContextPrompt(slides)
         : paper
           ? docContextPrompt(paper)
           : table
             ? sheetContextPrompt(table)
-            : template
-              ? slideTemplatePrompt(template, effectiveLocale)
-              : paperTemplate
-                ? docTemplatePrompt(paperTemplate, effectiveLocale)
-                : tableTemplate
-                  ? sheetTemplatePrompt(tableTemplate, effectiveLocale)
-                  : partnerTaskPrompt(firstTask);
+            : board
+              ? boardContextPrompt(board)
+              : template
+                ? slideTemplatePrompt(template, effectiveLocale)
+                : paperTemplate
+                  ? docTemplatePrompt(paperTemplate, effectiveLocale)
+                  : tableTemplate
+                    ? sheetTemplatePrompt(tableTemplate, effectiveLocale)
+                    : boardTemplate
+                      ? boardTemplatePrompt(boardTemplate, effectiveLocale)
+                      : partnerTaskPrompt(firstTask);
       const promptForAI = effectivePrompt;
       const imagesAtSend = pendingImages;
       const videosAtSend = pendingVideos;
@@ -2280,9 +2296,11 @@ export function BottomBar({
       if (slides) useSlideSelection.getState().pick([]);
       if (paper) useDocSelection.setState({ picked: null });
       if (table) useSheetSelection.setState({ picked: null });
+      if (board) pickOnBoard([]);
       if (template) useSlideTemplate.getState().choose(null);
       if (paperTemplate) useDocTemplate.getState().choose(null);
       if (tableTemplate) useSheetTemplate.getState().choose(null);
+      if (boardTemplate) useBoardTemplate.getState().choose(null);
       setImageErr(null);
       // Set an initial title only for untitled sessions.
       const sessNow = useAppStore.getState().sessions.find((s) => s.sessionId === sid);
@@ -2324,6 +2342,13 @@ export function BottomBar({
           deckStart: {
             ...{ work: 'spreadsheet', sessionId: sid, request: trimmed },
             template: tableTemplate,
+          },
+        });
+      else if (boardTemplate || firstTask === 'whiteboard')
+        usePartnerRequest.setState({
+          deckStart: {
+            ...{ work: 'whiteboard', sessionId: sid, request: trimmed },
+            template: boardTemplate,
           },
         });
       const sendPayloadWithoutOperation = buildComposerSessionSendPayload({
@@ -2432,6 +2457,8 @@ export function BottomBar({
             if (paperTemplate) useDocTemplate.getState().choose(paperTemplate);
             if (table?.picked) useSheetSelection.setState({ picked: table.picked });
             if (tableTemplate) useSheetTemplate.getState().choose(tableTemplate);
+            if (board) pickOnBoard(board.picked.map((item) => item.id));
+            if (boardTemplate) useBoardTemplate.getState().choose(boardTemplate);
             setErr(message);
           },
           () => {
@@ -2911,6 +2938,8 @@ export function BottomBar({
               {currentSurface === 'partner' && currentSessionId === null && <DocTemplateChip />}
               {currentSurface === 'partner' && <SheetSelectionChip sessionId={currentSessionId} />}
               {currentSurface === 'partner' && currentSessionId === null && <SheetTemplateChip />}
+              {currentSurface === 'partner' && <BoardSelectionChip sessionId={currentSessionId} />}
+              {currentSurface === 'partner' && currentSessionId === null && <BoardTemplateChip />}
               {currentSurface === 'partner' && <PartnerConnectorChips />}
               {currentSurface === 'partner' && <PartnerExpertChip running={isStreaming} />}
             </div>

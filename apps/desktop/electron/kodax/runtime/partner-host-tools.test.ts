@@ -57,6 +57,7 @@ test('a Partner Session makes decks, documents and workbooks, and a Coder Sessio
     ...['list_assets', 'create_slides', 'read_slides', 'update_slides'],
     ...['create_doc', 'read_doc', 'update_doc'],
     ...['create_sheet', 'read_sheet', 'update_sheet'],
+    ...['create_board', 'read_board', 'update_board'],
   ]) {
     assert.ok(partner.includes(name), name);
     assert.ok(!everywhere.includes(name), name);

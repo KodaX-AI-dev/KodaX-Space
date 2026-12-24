@@ -26,12 +26,16 @@ import { pushToRenderer } from '../../ipc/push.js';
 import * as slides from '../../slides/slides-tools.js';
 import * as docs from '../../docs/docs-tools.js';
 import * as sheets from '../../sheets/sheets-tools.js';
+import * as boards from '../../boards/boards-tools.js';
 
 type Tool = SpaceToolDefinition & { readonly handler: SpaceToolHandler };
 
 /** Reuse the product handlers; neither a second engine nor a local SDK registry. */
 export function partnerHostToolDefinitions(): readonly Tool[] {
-  const works: slides.SlideToolDeps & docs.DocToolDeps & sheets.SheetToolDeps = {
+  const works: slides.SlideToolDeps &
+    docs.DocToolDeps &
+    sheets.SheetToolDeps &
+    boards.BoardToolDeps = {
     store: artifactStore,
     assets: assetStore,
     templates: templateStore,
@@ -40,6 +44,7 @@ export function partnerHostToolDefinitions(): readonly Tool[] {
   const slideHandlers = slides.makeSlideToolHandlers(works);
   const docHandlers = docs.makeDocToolHandlers(works);
   const sheetHandlers = sheets.makeSheetToolHandlers(works);
+  const boardHandlers = boards.makeBoardToolHandlers(works);
   return [
     ...[
       slides.LIST_ASSETS_TOOL,
@@ -54,6 +59,10 @@ export function partnerHostToolDefinitions(): readonly Tool[] {
     ...[sheets.CREATE_SHEET_TOOL, sheets.READ_SHEET_TOOL, sheets.UPDATE_SHEET_TOOL].map((tool) => ({
       ...tool,
       handler: sheetHandlers[tool.name],
+    })),
+    ...[boards.CREATE_BOARD_TOOL, boards.READ_BOARD_TOOL, boards.UPDATE_BOARD_TOOL].map((tool) => ({
+      ...tool,
+      handler: boardHandlers[tool.name],
     })),
     {
       ...source.PARTNER_SOURCE_READ_TOOL,

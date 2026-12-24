@@ -166,6 +166,38 @@ const SHEET_FIXTURE = {
     ],
   ],
 };
+const BOARD_FIXTURE = {
+  first: {
+    title: 'Asking for leave',
+    subtitle: 'Who approves it',
+    style: 'clear',
+    parts: [
+      {
+        ...{ kind: 'flow', title: 'The way' },
+        steps: [
+          { id: 'a', text: 'Ask for leave', role: 'start' },
+          { id: 'b', text: 'Over 3 days?', role: 'decision' },
+          { id: 'c', text: 'HR approves' },
+          { id: 'd', text: 'On record', role: 'end' },
+        ],
+        links: [
+          { from: 'a', to: 'b' },
+          { from: 'b', to: 'c', text: 'Yes' },
+          { from: 'b', to: 'd', text: 'No' },
+          { from: 'c', to: 'd' },
+        ],
+      },
+    ],
+    coming: ['Good to know'],
+  },
+  second: {
+    ...{ kind: 'columns', title: 'Good to know' },
+    columns: [
+      { name: 'Before', color: 'blue', notes: ['A day ahead', 'Tell your team'] },
+      { name: 'After', color: 'green', notes: ['Hand in the note'] },
+    ],
+  },
+};
 const SLIDES_FIXTURE = {
   title: '三季度经营复盘',
   style: 'silk',
@@ -719,6 +751,41 @@ export async function createLocalSdkProvider() {
         return change(version, [
           { op: 'write', tab: 's1', at: 'A4', rows: [['Town hall']] },
           { op: 'reply', comment: /comment (c\d+)/.exec(last)?.[1], text: 'Named the place.' },
+        ]);
+      }
+    }
+    if (/^BOARD_|<board_selection>/.test(prompt)) {
+      const start = parsed.messages.findLastIndex((message) => message.role === 'user');
+      const answers = parsed.messages
+        .slice(start)
+        .filter((message) => message.role === 'tool')
+        .map(({ content }) => JSON.stringify(content).replaceAll(/\\+"/g, '"'));
+      const last = answers.at(-1) ?? '';
+      const at = /artifactId=(\S+) version=(\d+) items=(\S+)/.exec(prompt);
+      const artifactId = at?.[1] ?? /\(id=([\w-]+), v/.exec(last)?.[1];
+      const version = Number(/ v(\d+)\)/.exec(last)?.[1] ?? /version=(\d+)/.exec(last)?.[1]);
+      const change = (baseVersion: number, changes: readonly unknown[]): void =>
+        script(`board-change-${answers.length}`, 'update_board', {
+          ...{ artifactId, baseVersion, changes },
+        });
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      if (prompt.startsWith('BOARD_CREATE')) {
+        if (answers.length === 0)
+          return script('board-create', 'create_board', BOARD_FIXTURE.first);
+        if (!last.includes('Next: "Good to know"')) return reply(response, 'BOARD_DONE');
+        return change(version, [{ op: 'add_part', part: BOARD_FIXTURE.second }]);
+      }
+      if (prompt.startsWith('BOARD_RED')) {
+        if (answers.length > 0) return reply(response, 'BOARD_CHANGED');
+        return change(Number(at?.[2]), [{ op: 'look', items: at?.[3]?.split(','), color: 'red' }]);
+      }
+      if (prompt.startsWith('Please go through my comments on the whiteboard')) {
+        if (answers.length === 0) return script('board-read', 'read_board', { artifactId });
+        if (!last.includes('unanswered')) return reply(response, 'BOARD_CHANGED');
+        const [, comment, item] = /comment (c\d+) on (\S+) \[unanswered\]/.exec(last)!;
+        return change(version, [
+          { op: 'text', item, text: 'Two days ahead' },
+          { op: 'reply', comment, text: 'Made it two days.' },
         ]);
       }
     }

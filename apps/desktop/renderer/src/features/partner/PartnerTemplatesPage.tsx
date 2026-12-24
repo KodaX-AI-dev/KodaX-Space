@@ -8,6 +8,8 @@ import {
   type SlideStyleId,
 } from '@kodax-space/space-ipc-schema';
 import { useI18n } from '../../i18n/I18nProvider.js';
+import { useBoardTemplate } from '../boards/boardTemplateChoice.js';
+import { BOARD_TEMPLATES, type BoardTemplateId } from '../boards/templates/index.js';
 import { useDocTemplate } from '../docs/docTemplateChoice.js';
 import { DOC_TEMPLATES, type DocTemplateId } from '../docs/templates/index.js';
 import { useSheetTemplate } from '../sheets/sheetTemplateChoice.js';
@@ -21,9 +23,10 @@ import {
   slideTemplateText,
   type SlideTemplateId,
 } from '../slides/templates/index.js';
-import { bookChoice, deckChoice, docChoice } from '../templates/ownTemplatePrompt.js';
+import { boardChoice, bookChoice, deckChoice, docChoice } from '../templates/ownTemplatePrompt.js';
 import { OwnTemplateSection } from '../templates/OwnTemplateSection.js';
 import { PartnerAssetsPage } from './PartnerAssetsPage.js';
+import { BoardTemplateCard, BoardTemplateDialog } from './PartnerBoardTemplates.js';
 import { PartnerDeckPages, turnPage } from './PartnerDeckPages.js';
 import { PartnerDialog } from './PartnerDialog.js';
 import { DocTemplateCard, DocTemplateDialog } from './PartnerDocTemplates.js';
@@ -177,6 +180,8 @@ export function PartnerTemplatesPage({
   const choosePaper = useDocTemplate((state) => state.choose);
   const [table, setTable] = useState<SheetTemplateId | null>(null);
   const chooseTable = useSheetTemplate((state) => state.choose);
+  const [plane, setPlane] = useState<BoardTemplateId | null>(null);
+  const choosePlane = useBoardTemplate((state) => state.choose);
   const heading = (
     <PartnerPageTabs
       label={t('templates.title')}
@@ -195,11 +200,13 @@ export function PartnerTemplatesPage({
       <OwnTemplateSection
         onUse={(own) => {
           onStart();
-          // One of the three takes it; the others know that it is not theirs.
+          // One of the four takes it; the others know that it is not theirs.
           const [deck, doc, book] = [deckChoice(own), docChoice(own), bookChoice(own)];
+          const board = boardChoice(own);
           if (deck) choose(deck);
           else if (doc) choosePaper(doc);
           else if (book) chooseTable(book);
+          else if (board) choosePlane(board);
         }}
       />
       <h2 className="mt-12 text-[15px] font-semibold text-fg-primary">
@@ -226,6 +233,24 @@ export function PartnerTemplatesPage({
           <SheetTemplateCard key={id} id={id} style={style} onOpen={() => setTable(id)} />
         ))}
       </div>
+      <h2 className="mt-12 text-[15px] font-semibold text-fg-primary">
+        {t('partner.works.whiteboard')}
+      </h2>
+      <div className="mt-4 grid grid-cols-[repeat(auto-fill,minmax(270px,1fr))] gap-x-5 gap-y-9">
+        {BOARD_TEMPLATES.map(({ id, style }) => (
+          <BoardTemplateCard key={id} id={id} style={style} onOpen={() => setPlane(id)} />
+        ))}
+      </div>
+      {plane && (
+        <BoardTemplateDialog
+          first={plane}
+          onClose={() => setPlane(null)}
+          onUse={(choice) => {
+            onStart();
+            choosePlane(choice);
+          }}
+        />
+      )}
       {table && (
         <SheetTemplateDialog
           first={table}

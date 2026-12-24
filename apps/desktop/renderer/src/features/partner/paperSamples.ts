@@ -57,6 +57,12 @@ const zh = {
       ['合计', '', '', '4,323'],
     ],
   },
+  whiteboard: {
+    request: '画一张请假审批的流程图，标出谁来批',
+    topic: '请假审批流程',
+    steps: ['提交申请', '直属上级审批', '超过 3 天？', '人事审批', '登记归档'],
+    notes: ['病假要附证明', '至少提前一天', '急事先电话说明'],
+  },
   review: {
     request: '比对两版合同，把改过的地方标出来',
     topic: '合同比对',
@@ -126,6 +132,12 @@ const en: Samples = {
       ['Sep 22', 'Xu', 'Travel', '2,105'],
       ['Total', '', '', '4,323'],
     ],
+  },
+  whiteboard: {
+    request: 'Draw how leave is approved, and who approves it',
+    topic: 'Asking for leave',
+    steps: ['Ask for leave', 'Manager approves', 'Over 3 days?', 'HR approves', 'On record'],
+    notes: ['Sick leave needs a note', 'A day ahead', 'Urgent: call first'],
   },
   review: {
     request: 'Compare the two contracts and mark what changed',

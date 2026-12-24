@@ -33,6 +33,7 @@ export const artifactKindSchema = z.enum([
   'slides',
   'doc',
   'sheet',
+  'board',
   'react',
 ]);
 export type ArtifactKindT = z.infer<typeof artifactKindSchema>;

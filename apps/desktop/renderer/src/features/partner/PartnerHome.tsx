@@ -1,5 +1,12 @@
 import { useEffect, useRef } from 'react';
-import { BookOpenText, FileText, Presentation, Table2, type LucideIcon } from 'lucide-react';
+import {
+  BookOpenText,
+  FileText,
+  Presentation,
+  Table2,
+  Workflow,
+  type LucideIcon,
+} from 'lucide-react';
 import { useI18n } from '../../i18n/I18nProvider.js';
 import { useAppStore } from '../../store/appStore.js';
 import { pointHomeKind } from './homeTopic.js';
@@ -16,6 +23,7 @@ const TASK_ICONS: Readonly<Record<PartnerOfficeTaskId, LucideIcon>> = {
   slides: Presentation,
   document: FileText,
   spreadsheet: Table2,
+  whiteboard: Workflow,
   review: BookOpenText,
 };
 

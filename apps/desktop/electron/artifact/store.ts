@@ -298,6 +298,8 @@ function versionExt(kind: ArtifactKindT): string {
       return 'doc.json';
     case 'sheet':
       return 'sheet.json';
+    case 'board':
+      return 'board.json';
     case 'react':
       return 'jsx';
     case 'image':
@@ -615,7 +617,7 @@ export class ArtifactStore {
         const kept = existing.versions.filter((item) => !amend || item.v !== current);
         // Decks, documents and workbooks are edited by hand for as long as they are used, so their
         // oldest versions make room.
-        if (kept.length >= MAX_VERSIONS && !['slides', 'doc', 'sheet'].includes(existing.kind)) {
+        if (kept.length >= MAX_VERSIONS && !['slides', 'doc', 'sheet', 'board'].includes(existing.kind)) {
           throw new Error(`artifact ${existing.id} reached max ${MAX_VERSIONS} versions`);
         }
         const v = amend ? current : current + 1;

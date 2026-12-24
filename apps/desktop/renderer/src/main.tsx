@@ -2,6 +2,7 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
 import { ArtifactWindow, parseArtifactHash } from './features/artifact/ArtifactWindow';
+import { BoardPrint, parseBoardPrintHash } from './features/boards/BoardPrint';
 import { DocPrint, parseDocPrintHash } from './features/docs/DocPrint';
 import { DeckPrint, parseDeckPrintHash } from './features/slides/SlidesPrint';
 import { I18nProvider } from './i18n/I18nProvider';
@@ -49,6 +50,7 @@ if (!rootEl) {
 const artifactParams = parseArtifactHash(window.location.hash);
 const deckToPrint = parseDeckPrintHash(window.location.hash);
 const docToPrint = parseDocPrintHash(window.location.hash);
+const boardToPrint = parseBoardPrintHash(window.location.hash);
 
 ReactDOM.createRoot(rootEl).render(
   <React.StrictMode>
@@ -58,6 +60,8 @@ ReactDOM.createRoot(rootEl).render(
           <DeckPrint {...deckToPrint} />
         ) : docToPrint ? (
           <DocPrint {...docToPrint} />
+        ) : boardToPrint ? (
+          <BoardPrint {...boardToPrint} />
         ) : artifactParams ? (
           <ArtifactWindow params={artifactParams} />
         ) : (

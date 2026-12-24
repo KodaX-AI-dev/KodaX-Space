@@ -136,6 +136,7 @@ import { Collapse } from '../components/Collapse.js';
 import { ScrollCapBox } from '../components/ScrollCapBox.js';
 import { ChevronDown, LoaderCircle, Maximize2, Ellipsis } from 'lucide-react';
 import { ArtifactActionsMenu } from '../features/artifact/ArtifactActionsMenu.js';
+import { isWorkKind } from '../features/artifact/artifactKind.js';
 import { pushToast } from '../store/toastStore.js';
 import { useI18n } from '../i18n/I18nProvider.js';
 import { isImeComposing } from '../lib/uiInteraction.js';
@@ -700,6 +701,7 @@ const PARTNER_WORK_TOOLS: ReadonlySet<string> = new Set([
   'create_slides',
   'create_doc',
   'create_sheet',
+  'create_board',
 ]);
 const inPartner = (): boolean => useSurfaceStore.getState().currentSurface === 'partner';
 const ARTIFACT_RESULT_RE = /\(id=([^,]+), v(\d+)[,)]/;
@@ -739,7 +741,9 @@ function artifactMessageFromTool(tool: ToolCallMsg): ArtifactMessage | null {
       ? 'slides'
       : tool.toolName === 'create_sheet'
         ? 'sheet'
-        : (pickToolString(tool.input, 'kind') ?? 'artifact');
+        : tool.toolName === 'create_board'
+          ? 'board'
+          : (pickToolString(tool.input, 'kind') ?? 'artifact');
   const summary = pickToolString(tool.input, 'summary');
   const snapshot =
     preview || tool.toolName !== 'create_artifact'
@@ -3365,7 +3369,7 @@ function ArtifactInlineCallout({ artifact }: { artifact: ArtifactMessage }): JSX
         <ArtifactActionsMenu
           id={artifact.artifactId}
           version={artifact.version}
-          work={['slides', 'doc', 'sheet'].includes(artifact.artifactKind)}
+          work={isWorkKind(artifact.artifactKind)}
           pdf={artifact.artifactKind !== 'sheet'}
           title={artifact.title}
           path={workspacePath}

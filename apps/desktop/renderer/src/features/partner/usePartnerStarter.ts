@@ -8,6 +8,7 @@ import { invokeExtensionHost, useSpaceExtensions } from '../extensions/SpaceExte
 import { isExtensionActive } from '../extensions/extensionViewPolicy.js';
 import { usePartnerExpert } from '../extensions/PartnerExpertProvider.js';
 import { expertContextMatches } from '../extensions/partnerExpertBinding.js';
+import { useBoardTemplate } from '../boards/boardTemplateChoice.js';
 import { useDocTemplate } from '../docs/docTemplateChoice.js';
 import { useSheetTemplate } from '../sheets/sheetTemplateChoice.js';
 import { useSlideTemplate } from '../slides/slideTemplateChoice.js';
@@ -72,6 +73,8 @@ export function usePartnerStarter(sessionId: string | null): PartnerStarter {
   const choosePaper = useDocTemplate((state) => state.choose);
   const table = useSheetTemplate((state) => state.chosen);
   const chooseTable = useSheetTemplate((state) => state.choose);
+  const board = useBoardTemplate((state) => state.chosen);
+  const chooseBoard = useBoardTemplate((state) => state.choose);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const active = useRef(true);
@@ -125,6 +128,7 @@ export function usePartnerStarter(sessionId: string | null): PartnerStarter {
         if (next !== 'slides') chooseTemplate(null);
         if (next !== 'document') choosePaper(null);
         if (next !== 'spreadsheet') chooseTable(null);
+        if (next !== 'whiteboard') chooseBoard(null);
       }
     } catch (reason) {
       if (active.current && expertContextMatches(scope, context.binding.getSnapshot().context))
@@ -145,7 +149,15 @@ export function usePartnerStarter(sessionId: string | null): PartnerStarter {
     if (lost) setTask(null);
   }, [lost]);
   // A template is picked on a page of its own; the request it is for is one for such a work.
-  const picked = template ? 'slides' : paper ? 'document' : table ? 'spreadsheet' : null;
+  const picked = template
+    ? 'slides'
+    : paper
+      ? 'document'
+      : table
+        ? 'spreadsheet'
+        : board
+          ? 'whiteboard'
+          : null;
   const wanted =
     sessionId === null && picked !== task && !blocked && error === null ? picked : null;
   useEffect(() => {

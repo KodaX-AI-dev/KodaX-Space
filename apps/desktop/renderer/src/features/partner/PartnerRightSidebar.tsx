@@ -29,6 +29,7 @@ import { PartnerFeishuBaseTaskPanel } from './PartnerFeishuBaseTaskPanel.js';
 import { PartnerCollaborationPanel } from './PartnerCollaborationPanel.js';
 import { PartnerSkillDetails } from './PartnerSkillDetails.js';
 import { DocStarting } from '../docs/DocStarting.js';
+import { BoardStarting } from '../boards/BoardStarting.js';
 import { SheetStarting } from '../sheets/SheetStarting.js';
 import { SlidesStarting } from '../slides/SlidesStarting.js';
 import { WikiPanel } from '../wiki/WikiPanel.js';
@@ -425,6 +426,8 @@ export function PartnerRightSidebar({
                 <SlidesStarting title={tab.deckStart!.title} template={tab.deckStart!.template} />
               ) : tab.deckStart!.work === 'spreadsheet' ? (
                 <SheetStarting title={tab.deckStart!.title} template={tab.deckStart!.template} />
+              ) : tab.deckStart!.work === 'whiteboard' ? (
+                <BoardStarting title={tab.deckStart!.title} template={tab.deckStart!.template} />
               ) : (
                 <DocStarting title={tab.deckStart!.title} template={tab.deckStart!.template} />
               )}

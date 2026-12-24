@@ -33,10 +33,12 @@ export const showHomeDraft = (
 export const pointHomeKind = (pointed: PartnerOfficeTaskId | null): void =>
   useHomeStage.setState({ pointed });
 
-const NOUNS = '(?:PPT|演示文稿|演示|幻灯片|报告|方案|文档|通知|表格|汇报|总结|纪要|介绍)';
+const DRAWN =
+  '(?:白板|流程图|泳道图|思维导图|脑图|组织架构图|架构图|关系图|路线图|时间线|时间轴|四象限|鱼骨图|头脑风暴)';
+const NOUNS = `(?:PPT|演示文稿|演示|幻灯片|报告|方案|文档|通知|表格|汇报|总结|纪要|介绍|${DRAWN})`;
 const ABOUT = new RegExp(`关于(.+?)的?(?:\\s*${NOUNS})?(?=[，。,.；;：:\\n]|$)`, 'i');
 const LEAD =
-  /^(?:请|麻烦|帮我|帮忙|给我|替我|我要|我想|我需要|需要|想)*(?:根据.{0,12}?[，,])?(?:做|写|整理|准备|起草|生成|制作|弄|出|(?:排|列|建|统计|汇总)(?=[一个张份]))?(?:一下|一份|一个|一篇|一套|一张|份|个|篇|张)?/;
+  /^(?:请|麻烦|帮我|帮忙|给我|替我|我要|我想|我需要|需要|想)*(?:根据.{0,12}?[，,])?(?:做|写|画(?=[一个张下出])|整理|准备|起草|生成|制作|弄|出|(?:排|列|建|统计|汇总)(?=[一个张份]))?(?:一下|一份|一个|一篇|一套|一张|份|个|篇|张)?/;
 const TAIL = new RegExp(`(?:的)?\\s*${NOUNS}$`, 'i');
 const MAX_LENGTH = 22;
 
@@ -60,6 +62,13 @@ export function draftTopic(draft: string, whole = false): string | null {
 
 const MENTIONS: readonly (readonly [PartnerOfficeTaskId, RegExp])[] = [
   ['slides', /PPT|幻灯片|演示|slides|deck|presentation/i],
+  [
+    'whiteboard',
+    new RegExp(
+      `${DRAWN}|\\b(?:whiteboard|flow ?chart|mind ?map|org chart|roadmap|brainstorm)`,
+      'i',
+    ),
+  ],
   ['spreadsheet', /表格|Excel|spreadsheet/i],
   ['document', /文档|报告|方案|通知|纪要|总结|邮件|Word|document|report|email|memo/i],
 ];
@@ -88,6 +97,18 @@ const NEW_PAPER =
 // "预算表", "一张排班表" and "整理成表格"; "表示" and "代表" have nothing to do with it.
 const NEW_SHEET =
   /(?:做|建|制作|整理|准备|生成|弄|出|列|统计|汇总|写|排)[^，。,.\n]{0,24}(?:表格|Excel|台账|报表|(?<![代发])表(?![示达明现面演扬态情]))|\b(?:make|build|create|prepare|set up)\b[^.,\n]{0,40}\b(?:spreadsheet|workbook|tracker|budget|schedule|excel)\b/i;
+// It has to be the last thing named: "头脑风暴会议纪要" and "带时间线的计划表" are something else.
+const NEW_BOARD = new RegExp(
+  `(?:画|做|整理|梳理|排|搭|建|制作|生成|准备|来|弄|出|开)[^，。,.\\n]{0,30}${DRAWN}(?=\\s*(?:$|[，。；：、,.;:!！?？\\n]|吧|给|讲|说|来))|画[^，。,.\\n]{0,24}流程(?=\\s*(?:$|[，。,.\\n]))|\\b(?:draw|make|create|build|prepare|sketch|map out)\\b[^.,\\n]{0,40}\\b(?:whiteboard|flow ?chart|mind ?map|org(?:ani[sz]ation)? chart|roadmap|timeline|brainstorm(?: board)?|swim ?lanes?)(?=\\s*(?:$|[,.;:!?\\n]|\\b(?:for|of|about|on|with|showing)\\b))`,
+  'i',
+);
+/** Whether the words ask for something drawn: a flow, a mind map, a wall of notes. */
+export const wantsBoard = (request: string): boolean =>
+  NEW_BOARD.test(request) &&
+  !WORK_ON_ONE.test(request) &&
+  !/PPT|幻灯片|演示|Word|Excel|\b(?:slides?|deck|presentation|document|report|spreadsheet|workbook|budget|tracker|memo|proposal|minutes|notice|email|schedule)\b/i.test(
+    request,
+  );
 /** Whether the words ask for a table of its own. */
 export const wantsSheet = (request: string): boolean =>
   NEW_SHEET.test(request) &&

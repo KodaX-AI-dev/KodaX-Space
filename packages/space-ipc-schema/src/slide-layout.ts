@@ -31,7 +31,7 @@ function charWidth(char: string): number {
   return 0.54;
 }
 
-const textWidth = (text: string): number =>
+export const textWidth = (text: string): number =>
   [...text].reduce((sum, char) => sum + charWidth(char), 0);
 
 /**

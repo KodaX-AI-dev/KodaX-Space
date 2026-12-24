@@ -1,4 +1,4 @@
-export type PartnerOfficeTaskId = 'slides' | 'document' | 'spreadsheet' | 'review';
+export type PartnerOfficeTaskId = 'slides' | 'document' | 'spreadsheet' | 'whiteboard' | 'review';
 
 export interface PartnerOfficeTask {
   readonly id: PartnerOfficeTaskId;
@@ -11,6 +11,7 @@ export const PARTNER_OFFICE_TASKS: readonly PartnerOfficeTask[] = [
   { id: 'slides' },
   { id: 'document' },
   { id: 'spreadsheet' },
+  { id: 'whiteboard' },
   { id: 'review', expertId: 'knowledge-synthesis' },
 ];
 

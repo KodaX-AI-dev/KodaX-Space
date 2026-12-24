@@ -2,6 +2,7 @@
 
 import {
   bookText,
+  parseBoard,
   parseBook,
   parseDoc,
   parseSlideDeck,
@@ -25,6 +26,12 @@ export function templateContent(
     const { comments: _comments, planning: _planning, ...rest } = doc;
     const blocks = rest.blocks.filter((block) => block.type !== 'pending');
     return { kind, content: JSON.stringify({ ...rest, blocks }) };
+  }
+  if (kind === 'board') {
+    const board = parseBoard(content);
+    if (!board) return null;
+    const { comments: _comments, coming: _coming, ...rest } = board;
+    return { kind, content: JSON.stringify(rest) };
   }
   if (kind !== 'sheet') return null;
   const book = parseBook(content);

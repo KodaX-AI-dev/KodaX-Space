@@ -18,7 +18,7 @@
 - Upstream Baseline: `origin/main`（只读取和吸收上游改动，不修改主线）
 - Development / Upload Branch: `feature/partner-maintenance-20260917`（代码、修复和文档统一上传；不向 main 提 PR 或合并，见 [Development](DEVELOPMENT.md)）
 - Historical Integration Git Snapshot: main merge `a2f7a1b0` via [PR #5](https://github.com/KodaX-AI-dev/KodaX-Space/pull/5); source `f8daed67` preserved; beta.3 status: [release readiness](../releases/v0.1.46-beta.3-release-readiness.md)
-- Last Updated: 2026-12-24（新增 PF017、PF018、PF019；吸收 `origin/main` 至 Space `0.2.0-alpha.5`）
+- Last Updated: 2026-12-24（新增 PF017、PF018、PF019、PF020；吸收 `origin/main` 至 Space `0.2.0-alpha.5`）
 
 Integration evidence: PF001–PF013 existing implementations entered `main` in [PR #5](https://github.com/KodaX-AI-dev/KodaX-Space/pull/5) at `a2f7a1b0` and originally shipped in Space beta.3, whose GitHub release was subsequently withdrawn. Integration history is retained in the beta.4 candidate; this does not complete the remaining development or real-account acceptance for PF001–PF003. Existing F146 mappings are retained; no new Space F-ID is assigned.
 
@@ -45,6 +45,7 @@ Integration evidence: PF001–PF013 existing implementations entered `main` in [
 | PF017 | Editable Documents                                   | New         | High     | `v0.1.0`       | InProgress | Local       | —             | [PF017](#pf017--editable-documents)                   |
 | PF018 | Editable Workbooks                                   | New         | High     | `v0.1.0`       | InProgress | Local       | —             | [PF018](#pf018--editable-workbooks)                   |
 | PF019 | Own Templates                                        | New         | High     | `v0.1.0`       | InProgress | Local       | —             | [PF019](#pf019--own-templates)                        |
+| PF020 | Whiteboards                                          | New         | High     | `v0.1.0`       | InProgress | Local       | —             | [PF020](#pf020--whiteboards)                          |
 
 ## Feature Details
 
@@ -356,14 +357,36 @@ Integration evidence: PF001–PF013 existing implementations entered `main` in [
 - Updated: 2026-12-24
 - Evidence: `electron/templates/templates.test.ts`、`packages/space-ipc-schema/src/doc-tables.test.ts`、`features/docs/docNodes.test.ts`、`tests/e2e/partner-templates.spec.ts`（真实 Electron 窗口，模型调用为脚本：导入三种文件、各做一份、导出、存成模版、删除）。
 
+### PF020 — Whiteboards
+
+- Description: 说出要画什么，选一份模版，AI 在一块白板上一个分区一个分区地画出来：流程图、跨部门流程、思维导图、头脑风暴、复盘看板、路线图、四象限、组织架构等。每样东西都能拖动、改字、连线，也可以自己贴便利贴、手绘、加图片和表格；圈出来或写批注让 AI 接着改；导出图片或 PDF。
+- Category: New
+- Priority: High
+- Partner Target: `v0.1.0`
+- Dev Status: InProgress
+- Integration Status: Local
+- Space Feature: —
+- Design: 白板是一个 `board` Artifact，内容是一块平面上的东西（`boards.ts`）：便利贴、12 种形状、文字、分区、连线、手绘、图片、表格，加批注和还没画的部分。没有引入第三方库。
+  - Agent 只说内容，不说位置：`create_board`、`read_board`、`update_board` 的一个部分是“流程 / 思维导图 / 树 / 时间线 / 分栏 / 四象限 / 网格 / 表格 / 便利贴 / 循环 / 鱼骨图”之一（`board-parts.ts`），大小、位置和连线由 `board-layout.ts` 算。流程图里主线走直线，分支上下分开，退回的线走外圈，线不从别的步骤中间穿过（`board-graph.ts`、`board-routes.ts`）。
+  - 一次只画一个部分，画面跟着新画的走；自己挪开以后不再跟。用户在板上放了自己的东西之后，AI 再加的部分放在下面，已有的内容不动。
+  - 手工和 Agent 的修改是同一种按编号的改动（`board-changes.ts`），保存、撤销和版本与 PF016–PF018 相同：一段连续的手改算一个版本；AI 工作时手改的内容合到它的版本上。手工新加的东西用随机编号，不会和 Agent 的编号相撞。
+  - 编辑器在 `features/boards/`：`BoardCanvas.tsx` 管指针（选、拖、对齐线、改大小、连线、画、写字），`BoardEditor.tsx` 管快捷键、菜单、批注和跟随，手势结束才算一次改动。连线跟着东西走并自动绕开；从四周圆点点一下是接着加一个并连上，拖出去是连线。粘贴一段列表变成便利贴，粘贴 Excel 的几格变成表格。超过 240 个东西时只画看得见的。
+  - 导出：同一套画法在隐藏窗口里画出整块板，图片是 2 倍清晰度，PDF 是一页，文字可选中（`deck-pdf.ts` 的 `printBoard`）。
+  - 模版在 `features/boards/templates/`，8 份，中英文；选中后只把有哪些部分写进 `<board_template>`，不带示例文字。也能把自己的白板存成模版（PF019）。
+- Known issues（2026-12-24 独立审查，待修）：四象限里有较长的便利贴时会互相压住；往泳道里加步骤后泳道会超出外框；嵌在分区里的新分区被外层盖住；分区对齐时里面的内容不跟着走；改字号、粘贴长段落后框不变大；AI 与手工同时改同一个东西时后写的盖掉先写的；一次选中超过 60 个只告诉 AI 前 60 个；锁定只防手工，不防 AI；用方向键挪过的分区在 AI 加新部分时会回到原位；拉弯到边缘的连线在导出图片里被裁掉；超过 1 MB 后存不下，提示不准确；键盘和读屏用不了画布；冲突提示写成了 PPT。
+- Not yet: 多人同时编辑、投票、计时、导出成 PPT、从图片或 Visio 等文件读入、把白板里的内容直接变成 PPT 或表格。
+- Created: 2026-12-24
+- Updated: 2026-12-24
+- Evidence: `packages/space-ipc-schema/src/boards.test.ts`、`electron/boards/boards-tools.test.ts`、`features/boards/**/*.test.ts`、`tests/e2e/partner-boards.spec.ts`（真实 Electron 窗口，模型调用为脚本，含两种导出文件的检查）。1000 个东西的白板，平移、缩放和拖动全程 60 帧。尚未用真实模型验收，未在 Windows 上试过。
+
 ## Summary
 
-- Total: 19
+- Total: 20
 - Planned: 0
-- InProgress: 7
+- InProgress: 8
 - Completed: 11
-- Local: 4
+- Local: 5
 - Ready: 0
 - Proposed: 0
 - Integrated: 14
-- Next PF ID: PF020
+- Next PF ID: PF021

@@ -12,7 +12,7 @@ import { FileOutput, Copy, Check, Download, FolderOpen, Ellipsis } from 'lucide-
 import { ArtifactView } from './ArtifactView';
 import { useArtifactRead } from './useArtifacts';
 import { toArtifactContent } from './toArtifactContent';
-import { TEXT_COPY_KINDS } from './artifactKind';
+import { isWorkKind, TEXT_COPY_KINDS } from './artifactKind';
 import { saveArtifactAs } from './artifactActions.js';
 import { ArtifactActionsMenu } from './ArtifactActionsMenu.js';
 import { revealPath } from '../../lib/openPath.js';
@@ -215,7 +215,7 @@ export function ArtifactWindow({ params }: { params: ArtifactHashParams }): JSX.
         <ArtifactActionsMenu
           id={params.id}
           version={effectiveVersion}
-          work={ref ? ['slides', 'doc', 'sheet'].includes(ref.kind) : false}
+          work={isWorkKind(ref?.kind)}
           pdf={ref?.kind !== 'sheet'}
           title={displayTitle}
           path={workspacePath}

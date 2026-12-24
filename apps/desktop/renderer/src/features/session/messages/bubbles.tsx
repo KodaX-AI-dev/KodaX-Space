@@ -49,6 +49,7 @@ import { parseFileReferences, type ParsedFileReference } from '../../../lib/file
 import { useI18n } from '../../../i18n/I18nProvider.js';
 import { slideElementsLabel } from '../../slides/slideLabels.js';
 import type { DocReference } from '../../docs/docSelection.js';
+import type { BoardReference } from '../../boards/boardSelection.js';
 import type { SheetReference } from '../../sheets/sheetSelection.js';
 import type { SlideReference } from '../../slides/slideSelection.js';
 import type { MessageKey } from '../../../i18n/messages.js';
@@ -643,7 +644,7 @@ export function UserBubble({
   turnActions,
 }: {
   content: string;
-  about?: SlideReference | DocReference | SheetReference;
+  about?: SlideReference | DocReference | SheetReference | BoardReference;
   template?: string;
   attachments?: readonly UserImageAttachment[];
   videoAttachments?: readonly VideoAttachmentRef[];
@@ -681,6 +682,12 @@ export function UserBubble({
             {'cells' in about ? (
               <span className="max-w-[320px] truncate">
                 {t('sheets.about', { cells: about.cells })}
+              </span>
+            ) : 'ids' in about ? (
+              <span className="max-w-[320px] truncate">
+                {about.words
+                  ? t('boards.about', { words: about.words })
+                  : t('boards.aboutCount', { count: about.ids.length })}
               </span>
             ) : 'words' in about ? (
               <span className="max-w-[320px] truncate">

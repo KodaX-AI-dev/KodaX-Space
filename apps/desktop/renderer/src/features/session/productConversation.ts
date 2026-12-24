@@ -4,6 +4,8 @@ import type { UserMessage, QueuedUserMessage } from '../../store/transcriptTypes
 import type { ConversationMessage } from './conversationMessage.js';
 import { splitDocSelection } from '../docs/docSelection.js';
 import { splitDocTemplate } from '../docs/docTemplateChoice.js';
+import { splitBoardSelection } from '../boards/boardSelection.js';
+import { splitBoardTemplate } from '../boards/boardTemplateChoice.js';
 import { splitSheetSelection } from '../sheets/sheetSelection.js';
 import { splitSheetTemplate } from '../sheets/sheetTemplateChoice.js';
 import { splitSlideSelection } from '../slides/slideSelection.js';
@@ -131,12 +133,14 @@ function displayItem(
     const slides = splitSlideSelection(withoutTaskPrompt(item.text));
     const doc = splitDocSelection(slides.text);
     const table = splitSheetSelection(doc.text);
-    const about = slides.about ?? doc.about ?? table.about;
-    const deck = splitSlideTemplate(table.text);
+    const board = splitBoardSelection(table.text);
+    const about = slides.about ?? doc.about ?? table.about ?? board.about;
+    const deck = splitSlideTemplate(board.text);
     const paper = splitDocTemplate(deck.text);
     const book = splitSheetTemplate(paper.text);
-    const { text } = book;
-    const template = deck.template ?? paper.template ?? book.template;
+    const plane = splitBoardTemplate(book.text);
+    const { text } = plane;
+    const template = deck.template ?? paper.template ?? book.template ?? plane.template;
     return {
       kind: 'user',
       ...body,

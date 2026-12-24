@@ -29,7 +29,9 @@ export type ImportedTemplate =
     }
   | { readonly ok: false; readonly reason: PartnerTemplateRefusalT };
 
-const KINDS: Readonly<Record<string, PartnerTemplateKindT>> = {
+/** There are no files of other programs that would become a whiteboard. */
+type FileKind = Exclude<PartnerTemplateKindT, 'board'>;
+const KINDS: Readonly<Record<string, FileKind>> = {
   ...{ pptx: 'slides', potx: 'slides', pptm: 'slides', potm: 'slides', ppsx: 'slides' },
   ...{ docx: 'doc', dotx: 'doc', docm: 'doc', dotm: 'doc' },
   ...{ xlsx: 'sheet', xltx: 'sheet', xlsm: 'sheet', xltm: 'sheet', xls: 'sheet', csv: 'sheet' },
@@ -66,7 +68,7 @@ export async function importTemplate(
   }
 }
 
-const OPENED: Readonly<Record<PartnerTemplateKindT, (content: string) => unknown>> = {
+const OPENED: Readonly<Record<FileKind, (content: string) => unknown>> = {
   slides: parseSlideDeck,
   doc: parseDoc,
   sheet: parseBook,
@@ -81,7 +83,7 @@ type Reader = (
 const counted = (lost: ReadonlyMap<PartnerTemplateLossT['what'], number>): PartnerTemplateLossT[] =>
   [...lost].map(([what, count]) => ({ what, count }));
 
-const READERS: Readonly<Record<PartnerTemplateKindT, Reader>> = {
+const READERS: Readonly<Record<FileKind, Reader>> = {
   slides: async (_, name, bytes, keep) => {
     const { pages, style, brand, lost } = await readPptx(bytes, keep);
     const deck = {

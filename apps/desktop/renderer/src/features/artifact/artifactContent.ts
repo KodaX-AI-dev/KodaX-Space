@@ -3,6 +3,7 @@
 // import the type without pulling ArtifactView.tsx (React/recharts) into scope.
 
 import type { ArtifactHtmlPermissionsT } from '@kodax-space/space-ipc-schema';
+import type { WorkKind } from './artifactKind.js';
 
 export type ArtifactContent =
   | {
@@ -17,7 +18,7 @@ export type ArtifactContent =
   | { kind: 'image'; src: string; alt?: string }
   | { kind: 'chart'; spec: unknown }
   | {
-      kind: 'slides' | 'doc' | 'sheet';
+      kind: WorkKind;
       content: string;
       artifactId?: string;
       version?: number;

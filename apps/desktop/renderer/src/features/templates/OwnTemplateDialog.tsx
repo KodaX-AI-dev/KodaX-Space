@@ -9,6 +9,7 @@ import { requestConfirm } from '../../store/confirmStore.js';
 import { DocBody } from '../docs/DocView.js';
 import { PartnerDeckPages, turnPage } from '../partner/PartnerDeckPages.js';
 import { PartnerDialog } from '../partner/PartnerDialog.js';
+import { BoardThumb } from '../boards/BoardItems.js';
 import { SheetThumb } from '../sheets/SheetPicture.js';
 import { lostIn, type OwnTemplate, type OwnWork } from './ownTemplates.js';
 
@@ -39,6 +40,12 @@ export function OwnPages({
         style={{ ['--doc-u' as string]: '0.86px' }}
       >
         <DocBody doc={work.doc} />
+      </div>
+    );
+  if (work.kind === 'board')
+    return (
+      <div className="w-full overflow-hidden rounded-lg bg-white shadow-[0_2px_18px_rgb(20_28_40/0.14)]">
+        <BoardThumb board={work.board} width={1060} height={680} whole />
       </div>
     );
   const { tabs } = work.book;
@@ -90,6 +97,7 @@ const ABOUT = {
   slides: 'templates.own.about.slides',
   doc: 'templates.own.about.doc',
   sheet: 'templates.own.about.sheet',
+  board: 'templates.own.about.board',
 } as const satisfies Readonly<Record<OwnWork['kind'], MessageKey>>;
 
 export function OwnTemplateDialog({

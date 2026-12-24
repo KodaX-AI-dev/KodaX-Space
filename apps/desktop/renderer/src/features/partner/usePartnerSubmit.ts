@@ -1,8 +1,9 @@
 // What happens when the line on the home page is sent: an empty one stands for the example shown in
-// it, and a new deck, document or workbook stops to have its look chosen.
+// it, and a new deck, document, workbook or whiteboard stops to have its look chosen.
 
 import { useCallback, useState } from 'react';
 import type { PartnerTemplateKindT } from '@kodax-space/space-ipc-schema';
+import { useBoardTemplate } from '../boards/boardTemplateChoice.js';
 import { useDocTemplate } from '../docs/docTemplateChoice.js';
 import { useSheetTemplate } from '../sheets/sheetTemplateChoice.js';
 import { useSlideTemplate } from '../slides/slideTemplateChoice.js';
@@ -10,6 +11,7 @@ import { useOwnTemplates, type OwnTemplate } from '../templates/ownTemplates.js'
 import {
   templateNamed,
   useHomeStage,
+  wantsBoard,
   wantsDeck,
   wantsDocument,
   wantsSheet,
@@ -25,7 +27,7 @@ const send = (text: string): void => {
 
 const NONE: readonly OwnTemplate[] = [];
 const WORKS = {
-  ...{ slides: 'slides', doc: 'document', sheet: 'spreadsheet' },
+  ...{ slides: 'slides', doc: 'document', sheet: 'spreadsheet', board: 'whiteboard' },
 } as const satisfies Record<PartnerTemplateKindT, WorkStart['work']>;
 
 export interface PartnerSubmit {
@@ -53,9 +55,18 @@ export function usePartnerSubmit(): PartnerSubmit {
       if (request === '' || request.startsWith('/')) return false;
       const task = usePartnerRequest.getState().task ?? example?.kind ?? null;
       const deck = task === null ? wantsDeck(request) : task === 'slides';
-      const table = task === null ? !deck && wantsSheet(request) : task === 'spreadsheet';
+      const board = task === null ? !deck && wantsBoard(request) : task === 'whiteboard';
+      const table = task === null ? !board && wantsSheet(request) : task === 'spreadsheet';
       const paper = task === null ? !table && wantsDocument(request) : task === 'document';
-      const asked = deck ? 'slides' : table ? 'spreadsheet' : paper ? 'document' : null;
+      const asked = deck
+        ? 'slides'
+        : board
+          ? 'whiteboard'
+          : table
+            ? 'spreadsheet'
+            : paper
+              ? 'document'
+              : null;
       // "应聘登记表" sounds like a table, and may be a form in Word among the user's templates.
       const said = /Excel|表格|\b(?:spreadsheet|workbook)\b/i.test(request)
         ? 'spreadsheet'
@@ -81,6 +92,7 @@ export function usePartnerSubmit(): PartnerSubmit {
       const chosen = {
         slides: useSlideTemplate,
         spreadsheet: useSheetTemplate,
+        whiteboard: useBoardTemplate,
         document: useDocTemplate,
       } as const;
       if (work && chosen[work].getState().chosen === null) {
@@ -100,6 +112,7 @@ export function usePartnerSubmit(): PartnerSubmit {
     usePartnerRequest.setState({ task: chosen.work });
     if (chosen.work === 'slides') useSlideTemplate.getState().choose(chosen.template);
     else if (chosen.work === 'spreadsheet') useSheetTemplate.getState().choose(chosen.template);
+    else if (chosen.work === 'whiteboard') useBoardTemplate.getState().choose(chosen.template);
     else useDocTemplate.getState().choose(chosen.template);
     send(picking.request);
   };

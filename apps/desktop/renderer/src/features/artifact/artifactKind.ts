@@ -24,6 +24,7 @@ export type ArtifactKind =
   | 'slides'
   | 'doc'
   | 'sheet'
+  | 'board'
   | 'react';
 
 /** Kinds renderable without LiveCanvas — the shippable baseline. */
@@ -43,7 +44,13 @@ export const STATIC_ARTIFACT_KINDS: readonly ArtifactKind[] = [
   'slides',
   'doc',
   'sheet',
+  'board',
 ];
+
+/** What Partner makes and what is edited right where it is shown. */
+export type WorkKind = 'slides' | 'doc' | 'sheet' | 'board';
+export const isWorkKind = (kind: string | undefined): kind is WorkKind =>
+  kind === 'slides' || kind === 'doc' || kind === 'sheet' || kind === 'board';
 
 /** Whether a kind is in the static (LC-free) baseline. */
 export function isStaticArtifactKind(kind: ArtifactKind): boolean {

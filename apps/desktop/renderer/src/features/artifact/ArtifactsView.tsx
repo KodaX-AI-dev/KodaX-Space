@@ -14,7 +14,7 @@ import { useTranscriptArtifacts } from './useTranscriptArtifacts';
 import { useSessionOutputFiles } from './useSessionOutputFiles.js';
 import { OutputFileViewer } from './OutputFileViewer.js';
 import { toArtifactContent, type ArtifactVersionPayload } from './toArtifactContent';
-import { TEXT_COPY_KINDS } from './artifactKind';
+import { isWorkKind, TEXT_COPY_KINDS } from './artifactKind';
 import { saveArtifactAs } from './artifactActions.js';
 import { saveWorkAs } from '../partner/saveWork.js';
 import { ArtifactActionsMenu } from './ArtifactActionsMenu.js';
@@ -76,8 +76,8 @@ function ArtifactViewer({
   const effectiveVersion = version ?? artifact.currentVersion;
   const isTransient = payloadOverrides !== undefined;
   const payloadOverride = payloadOverrides?.get(effectiveVersion);
-  // Decks, documents and workbooks are edited where they are shown.
-  const isWork = ['slides', 'doc', 'sheet'].includes(artifact.kind);
+  // Decks, documents, workbooks and whiteboards are edited where they are shown.
+  const isWork = isWorkKind(artifact.kind);
   const { payload: loadedPayload, loading } = useArtifactContent(
     isTransient ? null : artifact.id,
     version,
@@ -95,7 +95,10 @@ function ArtifactViewer({
       id: artifact.id,
       version: (isWork ? payload.version : undefined) ?? effectiveVersion,
     });
-    return mapped?.kind === 'slides' || mapped?.kind === 'doc' || mapped?.kind === 'sheet'
+    return mapped?.kind === 'slides' ||
+      mapped?.kind === 'doc' ||
+      mapped?.kind === 'sheet' ||
+      mapped?.kind === 'board'
       ? {
           ...mapped,
           latest: !isTransient && version === undefined,

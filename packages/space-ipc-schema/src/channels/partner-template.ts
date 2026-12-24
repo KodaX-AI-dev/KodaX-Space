@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { MAX_PARTNER_ASSET_BYTES } from './partner-asset.js';
 
 export const MAX_PARTNER_TEMPLATES = 200;
-export const partnerTemplateKindSchema = z.enum(['slides', 'doc', 'sheet']);
+export const partnerTemplateKindSchema = z.enum(['slides', 'doc', 'sheet', 'board']);
 export type PartnerTemplateKindT = z.infer<typeof partnerTemplateKindSchema>;
 export const partnerTemplateIdSchema = z.string().regex(/^[a-f0-9]{16}$/);
 

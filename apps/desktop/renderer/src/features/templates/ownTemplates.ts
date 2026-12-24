@@ -3,9 +3,11 @@
 import { useEffect, useState } from 'react';
 import {
   MAX_PARTNER_ASSET_BYTES,
+  parseBoard,
   parseBook,
   parseDoc,
   parseSlideDeck,
+  type Board,
   type Doc,
   type PartnerTemplateKindT,
   type PartnerTemplateLossT,
@@ -20,7 +22,8 @@ import { pushToast } from '../../store/toastStore.js';
 export type OwnWork =
   | { readonly kind: 'slides'; readonly deck: SlideDeck }
   | { readonly kind: 'doc'; readonly doc: Doc }
-  | { readonly kind: 'sheet'; readonly book: SheetBook };
+  | { readonly kind: 'sheet'; readonly book: SheetBook }
+  | { readonly kind: 'board'; readonly board: Board };
 export interface OwnTemplate {
   readonly template: PartnerTemplateT;
   /** Null when it cannot be shown any more. */
@@ -35,6 +38,10 @@ function read(kind: PartnerTemplateKindT, content: string): OwnWork | null {
   if (kind === 'doc') {
     const doc = parseDoc(content);
     return doc && { kind, doc };
+  }
+  if (kind === 'board') {
+    const board = parseBoard(content);
+    return board && { kind, board };
   }
   const book = parseBook(content);
   return book && { kind, book };

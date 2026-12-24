@@ -6,10 +6,12 @@ import path from 'node:path';
 import { z } from 'zod';
 import {
   MAX_PARTNER_TEMPLATES,
+  parseBoard,
   parseBook,
   parseDoc,
   parseSlideDeck,
   partnerTemplateSchema,
+  type Board,
   type Doc,
   type PartnerTemplateKindT,
   type PartnerTemplateT,
@@ -20,6 +22,20 @@ import { replaceFileWithoutFollowingAliases } from '../kodax/atomic-file.js';
 import { getSpaceDataDir } from '../kodax/data-paths.js';
 
 const indexSchema = z.object({ version: z.literal(1), templates: z.array(partnerTemplateSchema) });
+
+/** What a file of a template holds, told by what it can be read as. */
+function opened(content: string): { kind: PartnerTemplateKindT; title: string } | null {
+  for (const [kind, parse] of [
+    ['slides', parseSlideDeck],
+    ['doc', parseDoc],
+    ['sheet', parseBook],
+    ['board', parseBoard],
+  ] as const) {
+    const work = parse(content);
+    if (work) return { kind, title: work.title };
+  }
+  return null;
+}
 
 export class TemplateStore {
   private readonly dir: string;
@@ -58,12 +74,11 @@ export class TemplateStore {
       const id = /^([a-f0-9]{16})\.json$/.exec(file)?.[1];
       if (!id) continue;
       const content = await fs.readFile(this.pathOf(id), 'utf8');
-      const [deck, doc, book] = [parseSlideDeck(content), parseDoc(content), parseBook(content)];
-      const work = deck ?? doc ?? book;
+      const work = opened(content);
       if (!work) continue;
       const { mtimeMs } = await fs.stat(this.pathOf(id));
       found.push({
-        ...{ id, kind: deck ? 'slides' : doc ? 'doc' : 'sheet' },
+        ...{ id, kind: work.kind },
         ...{ name: work.title.slice(0, 120), addedAt: Math.round(mtimeMs) },
       });
     }
@@ -117,6 +132,7 @@ export class TemplateStore {
   readonly deck = (id: string): Promise<SlideDeck | null> => this.readAs(id, parseSlideDeck);
   readonly doc = (id: string): Promise<Doc | null> => this.readAs(id, parseDoc);
   readonly book = (id: string): Promise<SheetBook | null> => this.readAs(id, parseBook);
+  readonly board = (id: string): Promise<Board | null> => this.readAs(id, parseBoard);
   private async readAs<T>(id: string, parse: (content: string) => T | null): Promise<T | null> {
     const content = await this.read(id);
     return content === null ? null : parse(content);

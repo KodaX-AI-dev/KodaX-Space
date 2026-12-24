@@ -30,6 +30,11 @@ const SHEET_FILES: readonly File[] = [
   ['csv', 'sheets.export.csv', 'sheets.export.csvHint'],
 ];
 
+const BOARD_FILES: readonly File[] = [
+  [undefined, 'boards.export.png', 'boards.export.pngHint'],
+  ['pdf', 'slides.export.pdf', 'boards.export.pdfHint'],
+];
+
 export function SlideActions({
   artifact,
   version,
@@ -50,6 +55,8 @@ export function SlideActions({
   const sheetPlanned = useSheetDrafts((state) => state.drafts[artifact.id]?.book.planning);
   const isSheet = artifact.kind === 'sheet';
   const isDoc = artifact.kind === 'doc';
+  const isBoard = artifact.kind === 'board';
+  const files = isBoard ? BOARD_FILES : isSheet ? SHEET_FILES : isDoc ? DOC_FILES : DECK_FILES;
   const shown = version ?? artifact.currentVersion;
   const time = new Intl.DateTimeFormat(effectiveLocale, {
     month: 'numeric',
@@ -135,7 +142,9 @@ export function SlideActions({
               ? 'sheets.expandHint'
               : isDoc
                 ? 'docs.expandHint'
-                : 'slides.expandHint',
+                : isBoard
+                  ? 'boards.expandHint'
+                  : 'slides.expandHint',
         )}
         aria-label={t(expanded ? 'slides.collapse' : 'slides.expand')}
         data-testid="slide-expand"
@@ -158,7 +167,7 @@ export function SlideActions({
       >
         {(close) => (
           <>
-            {(isSheet ? SHEET_FILES : isDoc ? DOC_FILES : DECK_FILES).map(([as, label, hint]) => (
+            {files.map(([as, label, hint]) => (
               <button
                 key={label}
                 type="button"

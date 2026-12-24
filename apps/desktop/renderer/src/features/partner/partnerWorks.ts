@@ -10,6 +10,7 @@ import {
   Image as ImageIcon,
   Presentation,
   Table2,
+  Workflow,
   type LucideIcon,
 } from 'lucide-react';
 import type {
@@ -31,13 +32,16 @@ import {
   type PartnerDetailOpenTarget,
 } from './partnerDetailWorkspace.js';
 
-export const WORK_GROUPS = ['slides', 'document', 'spreadsheet', 'image', 'web', 'other'] as const;
+export const WORK_GROUPS = [
+  ...(['slides', 'document', 'spreadsheet', 'whiteboard', 'image', 'web', 'other'] as const),
+] as const;
 export type WorkGroup = (typeof WORK_GROUPS)[number];
 
 export const WORK_GROUP_LABELS: Readonly<Record<WorkGroup, MessageKey>> = {
   slides: 'partner.works.slides',
   document: 'partner.works.document',
   spreadsheet: 'partner.works.spreadsheet',
+  whiteboard: 'partner.works.whiteboard',
   image: 'partner.works.image',
   web: 'partner.works.web',
   other: 'partner.works.other',
@@ -48,6 +52,7 @@ export const WORK_GROUP_ICONS: Readonly<Record<WorkGroup, LucideIcon>> = {
   slides: Presentation,
   document: FileText,
   spreadsheet: Table2,
+  whiteboard: Workflow,
   image: ImageIcon,
   web: Globe,
   other: File,
@@ -82,6 +87,7 @@ const GROUP_BY_TYPE: Readonly<Record<string, WorkGroup>> = {
   xlsx: 'spreadsheet',
   xls: 'spreadsheet',
   csv: 'spreadsheet',
+  board: 'whiteboard',
   image: 'image',
   svg: 'image',
   png: 'image',

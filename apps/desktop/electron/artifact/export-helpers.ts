@@ -28,6 +28,8 @@ export function extForKind(kind: ArtifactKindT): string {
     case 'pptx':
     case 'slides':
       return 'pptx';
+    case 'board':
+      return 'png';
     default:
       return 'txt';
   }

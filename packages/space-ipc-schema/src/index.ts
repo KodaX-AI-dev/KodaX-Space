@@ -55,6 +55,13 @@ export { compareValues } from './sheet-values.js';
 export * from './sheet-rules.js';
 export { tableOf } from './sheet-table.js';
 export * from './sheet-changes.js';
+export * from './boards.js';
+export * from './board-styles.js';
+export * from './board-shapes.js';
+export * from './board-routes.js';
+export * from './board-parts.js';
+export * from './board-layout.js';
+export * from './board-changes.js';
 export {
   applySlideChanges,
   copiedLooks,

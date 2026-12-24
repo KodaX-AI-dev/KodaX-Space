@@ -14,6 +14,7 @@ const KINDS: Readonly<Record<PartnerTemplateKindT, MessageKey>> = {
   slides: 'partner.works.slides',
   doc: 'partner.works.document',
   sheet: 'partner.works.spreadsheet',
+  board: 'partner.works.whiteboard',
 };
 
 export function OwnTemplateSection({

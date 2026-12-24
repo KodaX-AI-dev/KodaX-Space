@@ -4,6 +4,7 @@ import {
   draftKind,
   draftTopic,
   templateNamed,
+  wantsBoard,
   wantsDeck,
   wantsDocument,
   wantsSheet,
@@ -36,6 +37,7 @@ test('the stage shows the kind of work the words ask for', () => {
   assert.equal(draftKind('根据这份报告做个 PPT'), 'slides');
   assert.equal(draftKind('把销售数据整理成表格'), 'spreadsheet');
   assert.equal(draftKind('帮我起草一封邮件'), 'document');
+  assert.equal(draftKind('画个请假的流程图'), 'whiteboard');
   assert.equal(draftKind('给董事会看三季度情况'), null);
 });
 
@@ -87,6 +89,40 @@ test('a document keeps the word for what it is in its name', () => {
   assert.equal(draftTopic('排一下下周的班，做成排班表', true), '下周的班');
   assert.equal(draftTopic('建一张客户台账', true), '客户台账');
   assert.equal(draftTopic('排名统计表', true), '排名统计表');
+});
+
+test('only a request for something drawn has its board chosen', () => {
+  for (const request of [
+    '画一张请假审批的流程图',
+    '做一个新品上市的思维导图',
+    '帮我画一下报销流程',
+    '开个白板，整理一次头脑风暴',
+    '整理一份公司组织架构图',
+    'Draw a flowchart of how we hire',
+    'Make a mind map about the spring launch',
+  ])
+    assert.equal(wantsBoard(request), true, request);
+  for (const request of [
+    '看看这张流程图哪里不对',
+    '做一份讲报销流程的 PPT',
+    '写一份流程图的说明文档',
+    '写一份报销流程的通知',
+    '整理一份头脑风暴会议纪要',
+    '做一份包含路线图的产品方案',
+    '准备一份头脑风暴活动通知',
+    '做一份带时间线的项目计划表',
+    '做一个项目时间线表格',
+    '做一份头脑风暴的活动预算表',
+    'Create a budget with a timeline for the launch',
+    'Make a tracker for our roadmap items',
+    'Prepare a memo about the product roadmap',
+    '画龙点睛是什么意思',
+    '',
+  ])
+    assert.equal(wantsBoard(request), false, request);
+  assert.equal(draftTopic('画一张请假审批的流程图', true), '请假审批的流程图');
+  assert.equal(draftTopic('画一张请假审批的流程图'), '请假审批');
+  assert.equal(draftTopic('画册印刷预算表', true), '画册印刷预算表');
 });
 
 test('only a request for a new table has its template chosen', () => {

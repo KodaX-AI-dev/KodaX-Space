@@ -116,15 +116,15 @@ F146 <- PF001, PF002, PF003
 - PF001–PF003 都是 F146 的 Partner 内部切片；在上游接受前不复制成三个 Space Feature。
 - Partner `v0.1.0` 与 library `0.1.0` 是独立版本轴，不覆盖 Space `v0.1.46-alpha.5` 或 KodaX `0.7.96-beta.1`。
 
-### 2026-12-23：Partner 办公重构（PF015–PF019，`Local`）
+### 2026-12-23：Partner 办公重构（PF015–PF020，`Local`）
 
 基线为 `origin/main@cff22aa0`（Space `0.2.0-alpha.5`，KodaX `0.8.0-alpha.5`），已并入统一分支 `feature/partner-maintenance-20260917` 的本地版本，未推送、未合入 Space。
 
-只对 Partner 生效：首页、作品、模版、插件与会话页；`partner.css`；做 PPT、文档和表格的十个工具（`list_assets`、`create_slides`、`read_slides`、`update_slides`、`create_doc`、`read_doc`、`update_doc`、`create_sheet`、`read_sheet`、`update_sheet`）登记在 `partner-host-tools.ts`，Coder 会话不借出；左侧栏、标题栏、对话和输入框的不同写法按 `surface === 'partner'` 区分。
+只对 Partner 生效：首页、作品、模版、插件与会话页；`partner.css`；做 PPT、文档、表格和白板的十三个工具（`list_assets`、`create_slides`、`read_slides`、`update_slides`、`create_doc`、`read_doc`、`update_doc`、`create_sheet`、`read_sheet`、`update_sheet`、`create_board`、`read_board`、`update_board`）登记在 `partner-host-tools.ts`，Coder 会话不借出；左侧栏、标题栏、对话和输入框的不同写法按 `surface === 'partner'` 区分。
 
 Coder 的界面、工具和对话行为不变。共享文件里只加了按 Partner 区分的分支：左侧栏（`PartnerSidebarNav.tsx`）、窗口外框、输入框和对话流；另存为后“打开”（`saveWork.ts`、`partner.openSaved`）、PPT 打印窗口（`deck-pdf.ts`）都在 Partner 自己的文件里。
 
-共享契约只增加、不改旧字段：Artifact 类型 `slides`、`doc`、`sheet`；`artifact.create` 的 `baseVersion` / `amend` / `outdated`；`artifact.export` 的 `pdf`、`markdown`、`csv`；`partner.assets.*`、`partner.templates.*` 与 `partner.openSaved` 通道；`slides` 和 `doc` 的样式除内置名字外还可以是 `own:{…}`，`doc` 的表格增加 `joins`（合并单元格）。旧版 Space 遇到 `slides`、`doc`、`sheet` 会跳过并记录警告，不影响其他 Artifact，文件不删除。
+共享契约只增加、不改旧字段：Artifact 类型 `slides`、`doc`、`sheet`、`board`；`artifact.create` 的 `baseVersion` / `amend` / `outdated`；`artifact.export` 的 `pdf`、`markdown`、`csv`；`partner.assets.*`、`partner.templates.*` 与 `partner.openSaved` 通道；`slides` 和 `doc` 的样式除内置名字外还可以是 `own:{…}`，`doc` 的表格增加 `joins`（合并单元格）。旧版 Space 遇到 `slides`、`doc`、`sheet`、`board` 会跳过并记录警告，不影响其他 Artifact，文件不删除。
 
 需要与 Space 协调：
 

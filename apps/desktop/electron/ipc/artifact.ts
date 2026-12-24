@@ -13,6 +13,7 @@ import {
   MAX_ARTIFACT_CONTENT_BYTES,
   looksLikeInteractiveHtml,
   docMarkdown,
+  parseBoard,
   parseBook,
   parseDoc,
   parseSlideDeck,
@@ -23,7 +24,7 @@ import { pushToRenderer } from './push.js';
 import { artifactStore } from '../artifact/store.js';
 import { writeDeckPptx } from '../slides/slides-pptx.js';
 import { readDeckPicture } from '../slides/deck-pictures.js';
-import { printDeck, printDoc } from '../slides/deck-pdf.js';
+import { printBoard, printDeck, printDoc } from '../slides/deck-pdf.js';
 import { writeDocx } from '../docs/docs-docx.js';
 import { writeCsv, writeXlsx } from '../sheets/sheets-xlsx.js';
 import { savedFiles } from '../slides/saved-files.js';
@@ -503,6 +504,12 @@ export function registerArtifactChannels(): void {
         return { ok: false, error: 'This workbook cannot be saved by this version of Space.' };
       ext = csv ? 'csv' : extForKind(kind);
       bytes = csv ?? (await writeXlsx(book));
+    } else if (kind === 'board') {
+      const board = parseBoard(res.content);
+      if (!board)
+        return { ok: false, error: 'This whiteboard cannot be saved by this version of Space.' };
+      ext = input.pdf ? 'pdf' : extForKind(kind);
+      bytes = await printBoard(input.id, res.version, board, input.pdf ? 'pdf' : 'png');
     } else if (kind === 'image') {
       const parsed = parseDataUri(res.content);
       if (!parsed) return { ok: false, error: 'Invalid image data.' };

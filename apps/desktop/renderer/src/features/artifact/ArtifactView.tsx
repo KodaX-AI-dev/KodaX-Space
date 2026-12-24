@@ -12,6 +12,7 @@ import { RichPreview } from '../preview/RichPreview';
 import { ProjectWebPreview } from '../preview/ProjectWebPreview.js';
 import { detectKind } from '../preview/binaryUtils';
 import { HtmlArtifact, InteractiveHtmlArtifact } from './renderers/HtmlArtifact';
+import { BoardsView } from '../boards/BoardsView.js';
 import { DocsView } from '../docs/DocsView.js';
 import { SheetsView } from '../sheets/SheetsView.js';
 import { SlidesView } from '../slides/SlidesView.js';
@@ -85,6 +86,8 @@ export function ArtifactView(props: ArtifactContent): JSX.Element {
       return <DocsView {...props} />;
     case 'sheet':
       return <SheetsView {...props} />;
+    case 'board':
+      return <BoardsView {...props} />;
     case 'pdf':
     case 'docx':
     case 'xlsx':

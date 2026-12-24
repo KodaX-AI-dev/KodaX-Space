@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
-import { parseBook, parseDoc, parseSlideDeck } from '@kodax-space/space-ipc-schema';
+import { parseBoard, parseBook, parseDoc, parseSlideDeck } from '@kodax-space/space-ipc-schema';
 import { useI18n } from '../../i18n/I18nProvider.js';
+import { BoardThumb } from '../boards/BoardItems.js';
 import { DocThumb } from '../docs/DocView.js';
 import { SheetThumb } from '../sheets/SheetPicture.js';
 import { SlidePageView } from '../slides/SlidePageView.js';
 import { WORK_GROUP_ICONS, WORK_GROUP_LABELS, type PartnerWork } from './partnerWorks.js';
 
 /** Kinds whose stored text is enough for an honest preview; the rest show what they are. */
-const PREVIEWED = new Set(['slides', 'doc', 'sheet', 'markdown', 'image']);
+const PREVIEWED = new Set(['slides', 'doc', 'sheet', 'board', 'markdown', 'image']);
 
 /** Reads the content only once the card is on screen, so a long list stays cheap. */
 function useVisibleContent(work: PartnerWork): {
@@ -71,6 +72,15 @@ function WorkPreview({
   if (kind === 'sheet' && content !== null) {
     const book = parseBook(content);
     if (book) return <SheetThumb book={book} />;
+  }
+  if (kind === 'board' && content !== null) {
+    const board = parseBoard(content);
+    if (board)
+      return (
+        <div className="bg-white">
+          <BoardThumb board={board} width={640} height={360} />
+        </div>
+      );
   }
   if (kind === 'image' && content?.startsWith('data:image/'))
     return <img src={content} alt="" className="h-full w-full object-cover" />;

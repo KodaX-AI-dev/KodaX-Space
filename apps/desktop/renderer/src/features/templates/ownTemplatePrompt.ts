@@ -3,8 +3,10 @@
 
 import {
   blockWords,
+  itemsIn,
   tableOf,
   templatePages,
+  type Board,
   type Doc,
   type SheetBook,
   type SlideDeck,
@@ -19,6 +21,7 @@ export interface OwnChoice<Work> {
 export type OwnDeckChoice = OwnChoice<SlideDeck>;
 export type OwnDocChoice = OwnChoice<Doc>;
 export type OwnBookChoice = OwnChoice<SheetBook>;
+export type OwnBoardChoice = OwnChoice<Board>;
 
 const nameFor = (name: string): string => name.replace(/[\n<>]/g, ' ').trim();
 
@@ -31,6 +34,11 @@ export const docChoice = ({ template, work }: OwnTemplate): OwnDocChoice | null 
 export const bookChoice = ({ template, work }: OwnTemplate): OwnBookChoice | null =>
   work?.kind === 'sheet'
     ? { own: template.id, name: nameFor(template.name), work: work.book }
+    : null;
+
+export const boardChoice = ({ template, work }: OwnTemplate): OwnBoardChoice | null =>
+  work?.kind === 'board'
+    ? { own: template.id, name: nameFor(template.name), work: work.board }
     : null;
 
 export const ownDeckPrompt = ({ own, name, work }: OwnDeckChoice): string =>
@@ -82,5 +90,20 @@ export function ownBookPrompt({ own, name, work }: OwnBookChoice): string {
     `The user picked a template of their own: a workbook of theirs that is to be filled in, not made anew. Ask first what is still open, as usual. Then call create_sheet with only title and template "${own}"; it answers with everything that stands in it, and with how to go on.`,
     ...['Its tables:', ...tabs],
     '</sheet_template>',
+  ].join('\n');
+}
+
+export function ownBoardPrompt({ own, name, work }: OwnBoardChoice): string {
+  const areas = work.items.flatMap((item) =>
+    item.type === 'section' && item.text
+      ? [`- ${item.text}: ${itemsIn(work.items, item).length} things`]
+      : [],
+  );
+  return [
+    '<board_template>',
+    `name=${name}`,
+    `The user picked a template of their own: a whiteboard of theirs that is to be filled in, not made anew. Ask first what is still open, as usual. Then call create_board with only title and template "${own}"; it answers with everything that is on it, and with how to go on.`,
+    ...(areas.length > 0 ? ['Its areas:', ...areas.slice(0, 40)] : []),
+    '</board_template>',
   ].join('\n');
 }
