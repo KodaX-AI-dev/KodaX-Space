@@ -118,7 +118,7 @@ F146 <- PF001, PF002, PF003
 
 ### 2026-12-23：Partner 办公重构（PF015、PF016，`Local`）
 
-基线为 `origin/main@8ea62c6a`（Space `0.2.0-alpha.4` 之后，KodaX `0.8.0-alpha.4`），已并入统一分支 `feature/partner-maintenance-20260917` 的本地版本，未推送、未合入 Space。
+基线为 `origin/main@cff22aa0`（Space `0.2.0-alpha.5`，KodaX `0.8.0-alpha.5`），已并入统一分支 `feature/partner-maintenance-20260917` 的本地版本，未推送、未合入 Space。
 
 只对 Partner 生效：首页、作品、模版、插件与会话页；`partner.css`；做 PPT 的四个工具（`list_assets`、`create_slides`、`read_slides`、`update_slides`）登记在 `partner-host-tools.ts`，Coder 会话不借出；左侧栏、标题栏、对话和输入框的不同写法按 `surface === 'partner'` 区分。
 
