@@ -18,10 +18,13 @@ const doc = (...blocks: DocBlock[]): Doc => ({ version: 1, title: 'D', style: 'p
 /** The artifact store as the page sees it: refuses a save made from an older version. */
 function fakeStore(id: string, first: Doc) {
   const versions = [JSON.stringify(first)];
+  /** What happens while the other version is on its way. */
+  const during: { read?: () => void } = {};
   const bridge = {
     invoke: async (channel: string, input: Record<string, unknown>) => {
       await Promise.resolve();
       const version = versions.length;
+      if (channel === 'artifact.read') during.read?.();
       if (channel === 'artifact.read')
         return { ok: true, data: { version, content: versions.at(-1) } };
       const { baseVersion, amend, content } = input as {
@@ -37,7 +40,7 @@ function fakeStore(id: string, first: Doc) {
   };
   Object.assign(globalThis, { window: { kodaxSpace: bridge } });
   const said = (): string[] => parseDoc(versions.at(-1)!)!.blocks.map(blockWords);
-  return { versions, said };
+  return { versions, during, said };
 }
 const draft = (id: string) => useDocDrafts.getState().drafts[id]!;
 
@@ -98,4 +101,14 @@ test('sections written for the first time are not changes to go over', () => {
   assert.deepEqual(draft('four').changed, {
     ...{ b1: line('b1', 'a'), b2: line('b2', 'x'), b4: null },
   });
+});
+
+test('what is typed while the other version is on its way is kept too', async () => {
+  const { versions, during, said } = fakeStore('late', doc(line('b1', 'a'), line('b2', 'b')));
+  openDoc('late', 's', 1, versions[0]!);
+  versions.push(JSON.stringify(doc(line('b1', 'a'), line('b2', 'b'), line('b3', 'agent'))));
+  typeDoc('late', [{ op: 'put', block: line('b1', 'one') }]);
+  during.read = () => void typeDoc('late', [{ op: 'put', block: line('b2', 'two') }]);
+  await docSaved('late');
+  assert.deepEqual(said(), ['one', 'two', 'agent']);
 });

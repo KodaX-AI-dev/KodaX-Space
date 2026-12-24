@@ -203,7 +203,7 @@ export const UPDATE_SHEET_TOOL = {
     '- {op:"format", tab, range, format?, bold?, italic?, underline?, strike?, size?, color?, fill?, align?, valign?, wrap?} null takes one away',
     '- {op:"border", tab, range, sides:"all"|"outer"|"rows"|"top"|"bottom"|"none", weight?:"thin"|"medium", color?}',
     '- {op:"options", tab, range, options:["未开始",…]} a list to choose from, [] takes it away · {op:"check", tab, range, on?}',
-    '- {op:"rule", tab, rule:{id?, range, when:{is:"gt"|"ge"|"lt"|"le"|"eq"|"ne"|"between"|"contains"|"empty"|"twice"|"top"|"bottom"|"above"|"below", value?, to?}, look:{fill?, color?, bold?}}} makes cells stand out; or {id?, range, scale:["#FFFFFF","#5BA58C"]}, or {id?, range, bar:"accent"} · {op:"remove_rule", tab, rule}',
+    '- {op:"rule", tab, rule:{id?, range, when:{is:"gt"|"ge"|"lt"|"le"|"eq"|"ne"|"between"|"contains"|"empty"|"twice"|"top"|"bottom"|"above"|"below", value?, to?}, look:{fill?, color?, bold?}}} makes cells stand out; value "=B2" goes along row by row, "=$B$2" stays; or {id?, range, scale:["#FFFFFF","#5BA58C"]}, or {id?, range, bar:"accent"} · {op:"remove_rule", tab, rule}',
     '- {op:"chart", tab, chart:{id?, kind:"bar"|"row"|"stacked"|"line"|"area"|"pie"|"donut", title, names:"A3:A9", series:[{name:"=C2", values:"C3:C9"}], at?:"G2", w?, h?}} it follows its cells; sources without the row of totals; another table as \'By month\'!A2:A9 · {op:"remove_chart", tab, chart}',
     '- {op:"insert_rows"|"delete_rows", tab, at:5, count?} · {op:"insert_columns"|"delete_columns", tab, at:"C", count?} formulas follow; rows put in right above the totals are counted in them',
     '- {op:"sort", tab, range:"A3:E11", by:[{column:"D", down?}]} without the names and totals · {op:"filter", tab, range:"A2:E11"|null} · {op:"filter_by", tab, column, only?:[…], when?}',
@@ -448,6 +448,9 @@ function touched(change: SheetChange, tab: SheetTab): Area | null {
   return overlap(area, usedArea(tab) ?? area);
 }
 
+const MOVES: ReadonlySet<string> = new Set([
+  ...['insert_rows', 'delete_rows', 'insert_columns', 'delete_columns', 'move', 'sort'],
+]);
 /**
  * Whether changes meant for an earlier version still say what they were meant to say: the user goes
  * on typing while the agent works, and only the same cells stand in the way.
@@ -458,9 +461,13 @@ function stillFit(
   now: SheetBook,
 ): boolean {
   if (!meant) return false;
+  const moved = new Set<string>();
   return changes.every((change) => {
     if (!('tab' in change)) return true;
     const [was, is] = [tabNamed(meant, change.tab), tabNamed(now, change.tab)];
+    // Behind a change that moves cells, addresses are those of cells this check does not know.
+    if (is && moved.has(is.id)) return JSON.stringify(was?.cells) === JSON.stringify(is.cells);
+    if (is && MOVES.has(change.op)) moved.add(is.id);
     // It may be one that an earlier change in the same call adds.
     if (!was) return !is;
     // After rows came or went, the same address is another cell.

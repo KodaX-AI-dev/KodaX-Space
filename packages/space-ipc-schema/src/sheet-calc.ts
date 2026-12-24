@@ -12,38 +12,32 @@ import {
   type ShownValue,
 } from './sheet-format.js';
 import {
+  isMany,
   parseFormula,
   refArea,
   SheetFormulaError,
+  takenBy,
   type FormulaNode,
   type FormulaRef,
 } from './sheet-formula.js';
 import { SHEET_FUNCTIONS } from './sheet-functions.js';
+import { filteredRows } from './sheet-rules.js';
+import {
+  held,
+  isGrid,
+  single,
+  asNumber,
+  asText,
+  asTruth,
+  fail,
+  pair,
+  finite,
+  CellRange,
+  type FormulaResult,
+  type SheetTable,
+} from './sheet-values.js';
 import { cellOf, lookOf, usedArea, type SheetBook, type SheetCell } from './sheets.js';
-import type { Area } from './sheet-refs.js';
-
-/** Some cells a formula points at; they are read when a function wants them. */
-export class CellRange {
-  constructor(
-    readonly calc: SheetCalc,
-    readonly tab: number,
-    /** Only as far as the table is filled, or a whole column would be thousands of empty cells. */
-    readonly area: Area,
-    readonly asked: Area = area,
-  ) {}
-  grid(): SheetValue[][] {
-    const { r1, c1, r2, c2 } = this.area;
-    return Array.from({ length: Math.max(0, r2 - r1 + 1) }, (_, r) =>
-      Array.from({ length: Math.max(0, c2 - c1 + 1) }, (__, c) =>
-        this.calc.value(this.tab, r1 + r, c1 + c),
-      ),
-    );
-  }
-  get first(): SheetValue {
-    return this.calc.value(this.tab, this.asked.r1, this.asked.c1);
-  }
-}
-export type FormulaResult = SheetValue | SheetValue[][] | CellRange;
+import type { Area, CellAt } from './sheet-refs.js';
 
 /** How deep formulas may lead into each other before a cell of its own turn is made of it. */
 const MAX_DEEP = 40;
@@ -106,6 +100,10 @@ export class SheetCalc {
   private readonly busy = new Set<string>();
   private readonly tabs: ReadonlyMap<string, number>;
   private readonly used: readonly Area[];
+  /** Where the longest and the widest table end. */
+  readonly end: CellAt;
+  private readonly kept = new Map<string, unknown>();
+  private readonly unseen = new Map<number, ReadonlySet<number>>();
   private deep = 0;
 
   constructor(
@@ -115,6 +113,40 @@ export class SheetCalc {
     this.known = book.tabs.map(() => new Map());
     this.tabs = new Map(book.tabs.map((tab, at) => [tab.name.toLowerCase(), at]));
     this.used = book.tabs.map((tab) => usedArea(tab) ?? { r1: 0, c1: 0, r2: -1, c2: -1 });
+    this.end = {
+      r: Math.max(...this.used.map(({ r2 }) => r2)),
+      c: Math.max(...this.used.map(({ c2 }) => c2)),
+    };
+  }
+
+  /**
+   * What is made of a range to find things in it, once it is asked for again: a running total has
+   * another range in every row. Null the first time.
+   */
+  keep<T extends object>({ tab, asked }: CellRange, what: string, make: () => T): T | null {
+    const key = `${what}:${tab}:${asked.r1}:${asked.c1}:${asked.r2}:${asked.c2}`;
+    const found = this.kept.get(key);
+    if (found) return found as T;
+    const made = this.kept.has(key) ? make() : null;
+    this.kept.set(key, made);
+    return made;
+  }
+
+  /** The rows a filter keeps out of sight, by what the cells come to without any filter. */
+  filtered(tab: number): ReadonlySet<number> {
+    let rows = this.unseen.get(tab);
+    if (!rows) {
+      const plain = new SheetCalc(this.book, this.now);
+      this.book.tabs.forEach((_, at) => plain.unseen.set(at, new Set()));
+      rows = filteredRows(plain, tab);
+      this.unseen.set(tab, rows);
+    }
+    return rows;
+  }
+
+  /** Takes it that a formula comes to this. */
+  suppose(tab: number, r: number, c: number, value: SheetValue): void {
+    this.known[tab]!.set(r * 1000 + c, value);
   }
 
   /** What a cell comes to. */
@@ -173,20 +205,18 @@ export class SheetCalc {
     const tree = treeOf(cell);
     if (tree instanceof SheetError) return tree;
     try {
-      const value = new FormulaRun(this, tab, r, c).one(tree);
-      if (typeof value === 'number' && !Number.isFinite(value)) return SHEET_ERRORS.number;
       // A formula that points at an empty cell shows a zero, as in Excel.
-      return value ?? 0;
+      return new FormulaRun(this, tab, r, c).one(tree) ?? 0;
     } catch (error) {
       if (error instanceof SheetError) return error;
       throw error;
     }
   }
 
-  /** What a formula that stands in no cell comes to, such as one in a rule. */
-  read(formula: string, tab: number): SheetValue {
+  /** What a formula comes to that no cell has, such as one in a rule. */
+  read(formula: string, tab: number, r = 0, c = 0): SheetValue {
     this.deep = 0;
-    return this.calculate({ f: formula }, tab, 0, 0);
+    return this.calculate({ f: formula }, tab, r, c);
   }
 
   /** The cells a reference means; null when it names a table there is not. */
@@ -261,89 +291,7 @@ export class SheetCalc {
   }
 }
 
-const isGrid = (value: FormulaResult): value is SheetValue[][] => Array.isArray(value);
-/** One value of what may be several: that of the upper left corner. */
-const single = (value: FormulaResult): SheetValue =>
-  value instanceof CellRange ? value.first : isGrid(value) ? (value[0]?.[0] ?? null) : value;
-
-export function asNumber(value: SheetValue): number {
-  if (value instanceof SheetError) throw value;
-  if (typeof value === 'number') return value;
-  if (value === null || value === '') return value === null ? 0 : fail(SHEET_ERRORS.value);
-  if (typeof value === 'boolean') return value ? 1 : 0;
-  const text = value.trim().replaceAll(',', '');
-  const percent = text.endsWith('%');
-  const number = Number(percent ? text.slice(0, -1) : text);
-  if (text === '' || Number.isNaN(number)) throw SHEET_ERRORS.value;
-  return percent ? number / 100 : number;
-}
-export function asText(value: SheetValue): string {
-  if (value instanceof SheetError) throw value;
-  return formatValue(value).text;
-}
-export function asTruth(value: SheetValue): boolean {
-  if (value instanceof SheetError) throw value;
-  if (typeof value === 'boolean') return value;
-  if (typeof value === 'number') return value !== 0;
-  if (value === null) return false;
-  if (/^true$/i.test(value)) return true;
-  if (/^false$/i.test(value)) return false;
-  throw SHEET_ERRORS.value;
-}
-const fail = (error: SheetError): never => {
-  throw error;
-};
-
-const rank = (value: SheetValue): number =>
-  typeof value === 'number' ? 0 : typeof value === 'string' ? 1 : 2;
-/** The order of values: numbers, then words, then true and false. Capitals make no difference. */
-export function compareValues(a: SheetValue, b: SheetValue): number {
-  const [x, y] = [a ?? (typeof b === 'string' ? '' : 0), b ?? (typeof a === 'string' ? '' : 0)];
-  if (rank(x) !== rank(y)) return rank(x) - rank(y);
-  if (typeof x === 'string' && typeof y === 'string') {
-    const [one, other] = [x.toLowerCase(), y.toLowerCase()];
-    return one === other ? 0 : one.localeCompare(other, 'zh-Hans-CN');
-  }
-  return Number(x) - Number(y);
-}
-
-function pair(sign: string, a: SheetValue, b: SheetValue): SheetValue {
-  if (a instanceof SheetError) return a;
-  if (b instanceof SheetError) return b;
-  switch (sign) {
-    case '&':
-      return asText(a) + asText(b);
-    case '=':
-      return compareValues(a, b) === 0;
-    case '<>':
-      return compareValues(a, b) !== 0;
-    case '<':
-      return compareValues(a, b) < 0;
-    case '>':
-      return compareValues(a, b) > 0;
-    case '<=':
-      return compareValues(a, b) <= 0;
-    case '>=':
-      return compareValues(a, b) >= 0;
-  }
-  const [x, y] = [asNumber(a), asNumber(b)];
-  switch (sign) {
-    case '+':
-      return steady(x + y, x, y);
-    case '-':
-      return steady(x - y, x, y);
-    case '*':
-      return x * y;
-    case '/':
-      return y === 0 ? SHEET_ERRORS.divide : x / y;
-    default:
-      return x === 0 && y === 0 ? SHEET_ERRORS.number : x ** y;
-  }
-}
-/** 0.3 - 0.1 - 0.2 is nothing, not some tiny rest of the way numbers are stored. */
-const steady = (result: number, x: number, y: number): number =>
-  Math.abs(result) < Math.max(Math.abs(x), Math.abs(y)) * 1e-15 ? 0 : result;
-
+type FormulaCall = Extract<FormulaNode, { t: 'call' }>;
 /** One formula being worked out, in the cell it stands in. */
 export class FormulaRun {
   constructor(
@@ -353,8 +301,28 @@ export class FormulaRun {
     readonly c: number,
   ) {}
 
-  /** What a part comes to; it may be many values. */
+  /** What a part comes to where many values have a place. */
   all(node: FormulaNode): FormulaResult {
+    switch (node.t) {
+      case 'ref':
+        return this.range(node.ref);
+      case 'list':
+        return node.rows.map((row) => row.map((item) => held(() => this.one(item))));
+      case 'minus':
+        return this.each([this.all(node.a)], (value) => -asNumber(value));
+      case 'percent':
+        return this.each([this.all(node.a)], (value) => asNumber(value) / 100);
+      case 'pair':
+        return this.each([this.all(node.a), this.all(node.b)], (a, b) => pair(node.sign, a, b));
+      case 'call':
+        return this.takesEach(node) ? this.oneByOne(node) : this.call(node);
+      default:
+        return this.one(node);
+    }
+  }
+
+  /** What a part comes to where only one value has a place. */
+  one(node: FormulaNode): SheetValue {
     switch (node.t) {
       case 'value':
         return node.value;
@@ -363,41 +331,58 @@ export class FormulaRun {
       case 'error':
         throw errorOf(node.code);
       case 'ref':
-        return this.calc.range(node.ref, this.tab) ?? fail(SHEET_ERRORS.ref);
+        return this.here(this.range(node.ref));
       case 'list':
-        return node.rows.map((row) => row.map((item) => this.one(item)));
+        return this.one(node.rows[0]![0]!);
       case 'minus':
-        return this.each([this.all(node.a)], (value = null) =>
-          value instanceof SheetError ? value : -asNumber(value),
-        );
+        return -asNumber(this.one(node.a));
       case 'percent':
-        return this.each([this.all(node.a)], (value = null) =>
-          value instanceof SheetError ? value : asNumber(value) / 100,
-        );
+        return asNumber(this.one(node.a)) / 100;
       case 'pair':
-        return this.each([this.all(node.a), this.all(node.b)], (a = null, b = null) =>
-          pair(node.sign, a, b),
-        );
+        return pair(node.sign, this.one(node.a), this.one(node.b));
       case 'call': {
-        const run = SHEET_FUNCTIONS[node.name];
-        if (!run) throw SHEET_ERRORS.name;
-        return run(node.args, this);
+        const value = this.call(node);
+        return value instanceof CellRange ? this.here(value) : single(value);
       }
     }
   }
 
-  /** What a part comes to where only one value has a place. */
-  one(node: FormulaNode): SheetValue {
-    const value = this.all(node);
-    // A whole column stands for the cell in the same row, as in Excel before it knew better.
-    if (value instanceof CellRange) {
-      const { r1, r2, c1, c2 } = value.asked;
-      if (r1 === r2 && c1 === c2) return value.first;
-      if (c1 === c2 && this.r >= r1 && this.r <= r2) return this.calc.value(value.tab, this.r, c1);
-      if (r1 === r2 && this.c >= c1 && this.c <= c2) return this.calc.value(value.tab, r1, this.c);
-      throw SHEET_ERRORS.value;
-    }
-    return single(value);
+  private range(ref: FormulaRef): CellRange {
+    return this.calc.range(ref, this.tab) ?? fail(SHEET_ERRORS.ref);
+  }
+  /** A whole column stands for the cell in the same row, as in Excel before it knew better. */
+  private here({ tab, asked: { r1, r2, c1, c2 } }: CellRange): SheetValue {
+    if (r1 === r2 && c1 === c2) return this.calc.value(tab, r1, c1);
+    if (c1 === c2 && this.r >= r1 && this.r <= r2) return this.calc.value(tab, this.r, c1);
+    if (r1 === r2 && this.c >= c1 && this.c <= c2) return this.calc.value(tab, r1, this.c);
+    throw SHEET_ERRORS.value;
+  }
+
+  private call({ name, args }: FormulaCall): FormulaResult {
+    const run = SHEET_FUNCTIONS[name];
+    if (!run) throw SHEET_ERRORS.name;
+    const value = run(args, this);
+    return typeof value === 'number' ? finite(value) : value;
+  }
+  private takesEach({ name, args }: FormulaCall): boolean {
+    const taken = takenBy(name);
+    return taken !== undefined && args.some((arg, at) => !taken.many(at) && isMany(arg));
+  }
+  /** A function that takes one value, for each of many: the month of every day in a column. */
+  private oneByOne({ t, name, args }: FormulaCall): FormulaResult {
+    const { many } = takenBy(name)!;
+    const places = args.flatMap((arg, at) => (many(at) || arg.t === 'none' ? [] : [at]));
+    return this.each(
+      places.map((at) => held(() => this.all(args[at]!))),
+      (...values) => {
+        const given = [...args];
+        values.forEach((value, i) => {
+          given[places[i]!] =
+            value instanceof SheetError ? { t: 'error', code: value.code } : { t: 'value', value };
+        });
+        return single(this.call({ t, name, args: given }));
+      },
+    );
   }
   number(node: FormulaNode | undefined, otherwise?: number): number {
     if (!node || node.t === 'none') return otherwise ?? fail(SHEET_ERRORS.value);
@@ -417,36 +402,43 @@ export class FormulaRun {
     return value instanceof CellRange ? value.grid() : isGrid(value) ? value : [[value]];
   }
 
+  /** The same as something to look things up in. */
+  table(node: FormulaNode | undefined): SheetTable {
+    if (!node) throw SHEET_ERRORS.value;
+    const value = this.all(node);
+    if (value instanceof CellRange) return value;
+    const grid = isGrid(value) ? value : [[value]];
+    return {
+      ...{ height: grid.length, width: grid[0]?.length ?? 0 },
+      at: (r, c) => grid[r]?.[c] ?? null,
+      line: (across) => (across ? (grid[0] ?? []) : grid.map((row) => row[0] ?? null)),
+    };
+  }
+
   /** Does something to one value or to each of many; a smaller side is used again and again. */
-  each(
+  private each(
     parts: readonly FormulaResult[],
     act: (...values: SheetValue[]) => SheetValue,
   ): FormulaResult {
     const grids = parts.map((value) => {
       if (isGrid(value)) return value;
-      if (!(value instanceof CellRange)) return null;
-      const { r1, r2, c1, c2 } = value.asked;
-      return r1 === r2 && c1 === c2 ? null : value.grid();
+      return value instanceof CellRange && value.width * value.height > 1 ? value.grid() : null;
     });
-    if (grids.every((grid) => grid === null)) return act(...parts.map(single));
+    const alone = parts.map((value) => (isGrid(value) ? null : single(value)));
+    if (grids.every((grid) => grid === null)) return act(...alone);
     const rows = Math.max(...grids.map((grid) => grid?.length ?? 1));
     const columns = Math.max(...grids.map((grid) => grid?.[0]?.length ?? 1));
     const at = (part: number, r: number, c: number): SheetValue => {
       const grid = grids[part];
-      if (!grid) return single(parts[part]!);
+      if (!grid) return alone[part]!;
       const row = grid[grid.length === 1 ? 0 : r];
       const found = row?.[row.length === 1 ? 0 : c];
       return found === undefined ? SHEET_ERRORS.missing : found;
     };
     return Array.from({ length: rows }, (_, r) =>
-      Array.from({ length: columns }, (__, c) => {
-        try {
-          return act(...parts.map((_part, part) => at(part, r, c)));
-        } catch (error) {
-          if (error instanceof SheetError) return error;
-          throw error;
-        }
-      }),
+      Array.from({ length: columns }, (__, c) =>
+        held(() => act(...parts.map((_part, part) => at(part, r, c)))),
+      ),
     );
   }
 }

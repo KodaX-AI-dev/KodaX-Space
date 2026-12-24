@@ -13,13 +13,14 @@ import { fillChanges, nextInLine } from './sheetFill.js';
 import { geometryOf, regionAround, Track } from './sheetGeometry.js';
 import { guessChart } from './sheetGuess.js';
 import { functionsFor } from './sheetHelp.js';
-import { cellBeside, covering, nextWithin, pickArea } from './sheetPick.js';
+import { cellBeside, covering, nextWithin, pickArea, widened } from './sheetPick.js';
 import { sheetContextPrompt, splitSheetSelection } from './sheetSelection.js';
 import {
   canPoint,
   closedFormula,
   coloredFormula,
   editText,
+  formulaFor,
   functionAround,
   functionBeing,
   heldNext,
@@ -86,23 +87,23 @@ test('cells pulled on count, go through a list, repeat, or follow as formulas', 
 });
 
 test('cells are pasted with their formulas here, and as plain words from elsewhere', () => {
-  const copied = copyCells(calc, 0, area('C3:D3'), new Set(), false);
+  const copied = copyCells('one', calc, 0, area('C3:D3'), new Set(), false);
   assert.equal(copied.text, '¥200\t¥400');
   assert.match(copied.html, /<td style="[^"]*text-align:right">¥200<\/td>/);
-  const own = pasteCells('s1', area('C8'), copied.text)!;
+  const own = pasteCells('one', BOOK, TAB!, area('C8'), copied.text)!;
   assert.deepEqual(own.area, area('C8:D8'));
   assert.equal(after(own.changes).cell(7, 3)!.f, 'C8*2');
-  const many = pasteCells('s1', area('G1:H4'), copied.text)!;
+  const many = pasteCells('one', BOOK, TAB!, area('G1:H4'), copied.text)!;
   assert.deepEqual(many.area, area('G1:H4'));
-  const other = pasteCells('s1', area('G1'), '名称\t数\n"两\n行"\t1,200\n')!;
+  const other = pasteCells('one', BOOK, TAB!, area('G1'), '名称\t数\n"两\n行"\t1,200\n')!;
   const pasted = after(other.changes);
   assert.deepEqual([pasted.cell(1, 6)!.v, pasted.cell(1, 7)!.v], ['两\n行', 1200]);
   assert.deepEqual(readRows('5" 屏\t1\r\n'), [['5" 屏', '1']]);
 });
 
 test('cells that were cut are taken along, and what points at them follows', () => {
-  const copied = copyCells(calc, 0, area('C3'), new Set(), true);
-  const moved = after(pasteCells('s1', area('H9'), copied.text)!.changes);
+  const copied = copyCells('one', calc, 0, area('C3'), new Set(), true);
+  const moved = after(pasteCells('one', BOOK, TAB!, area('H9'), copied.text)!.changes);
   assert.equal(moved.cell(2, 3)!.f, 'H9*2');
   assert.equal(moved.text(2, 2), '');
 });
@@ -111,10 +112,13 @@ test('what a filter keeps out of sight is neither copied, written to nor cleared
   // The second month is out of sight, so that months 1, 3 and 4 stand below each other.
   const unseen = new Set([2]);
   const own = change(BOOK, { op: 'write', at: 'F2', rows: [['=C2'], ['=C3'], ['=C4']] });
-  const copied = copyCells(new SheetCalc(own), 0, area('F2:F4'), unseen, false);
-  const below = applySheetChanges(own, pasteCells('s1', area('F9'), copied.text)!.changes).tabs[0]!;
+  const copied = copyCells('one', new SheetCalc(own), 0, area('F2:F4'), unseen, false);
+  const below = applySheetChanges(
+    own,
+    pasteCells('one', own, own.tabs[0]!, area('F9'), copied.text)!.changes,
+  ).tabs[0]!;
   assert.deepEqual([below.cells[8]![5]!.f, below.cells[9]![5]!.f], ['C9', 'C10']);
-  const three = pasteCells('s1', area('D2'), '1\n2\n3', unseen)!;
+  const three = pasteCells('one', BOOK, TAB!, area('D2'), '1\n2\n3', unseen)!;
   assert.deepEqual(three.area, area('D2:D5'));
   const pasted = after(three.changes);
   assert.deepEqual(
@@ -122,7 +126,7 @@ test('what a filter keeps out of sight is neither copied, written to nor cleared
     [1, 2, 3],
   );
   assert.equal(pasted.cell(2, 3)!.f, 'C3*2');
-  const filled = after(pasteCells('s1', area('D2:D4'), '7', unseen)!.changes);
+  const filled = after(pasteCells('one', BOOK, TAB!, area('D2:D4'), '7', unseen)!.changes);
   assert.deepEqual(
     [1, 3].map((r) => filled.cell(r, 3)!.v),
     [7, 7],
@@ -134,8 +138,8 @@ test('what a filter keeps out of sight is neither copied, written to nor cleared
     [1, 2, 3, 4].map((r) => cleared.text(r, 0)),
     ['', '2月', '', ''],
   );
-  copyCells(calc, 0, area('A2:A4'), unseen, true);
-  const cut = after(pasteCells('s1', area('H1'), '1月\n3月')!.changes);
+  copyCells('one', calc, 0, area('A2:A4'), unseen, true);
+  const cut = after(pasteCells('one', BOOK, TAB!, area('H1'), '1月\n3月')!.changes);
   assert.deepEqual(
     [cut.text(0, 7), cut.text(1, 7), cut.text(2, 0), cut.text(3, 0)],
     ['1月', '3月', '2月', ''],
@@ -164,7 +168,7 @@ test('a formula is colored, pointed into, completed and closed while it is writt
     tab: 's1',
     at: { r: 0, c: 0 },
     text: '=SUM(',
-    mode: 'enter' as const,
+    ...{ shape: 0, mode: 'enter' as const },
     pointed: null,
   };
   const once = pointAt(typing, 5, area('C2'), null, { r: 1, c: 2 });
@@ -237,7 +241,7 @@ test('words are found as they are shown, and replaced where they were typed', ()
   assert.equal(act.findInBook(calc, '¥400', false).length, 2);
   const hits = act.findInBook(calc, '月', false);
   assert.equal(hits.length, 5);
-  const { text } = after(act.replaceInBook(BOOK, hits, '月', ' 月份', false));
+  const { text } = after(act.replaceInBook(calc, hits, '月', ' 月份', false));
   assert.deepEqual([text(1, 0), text(0, 0)], ['1 月份', ' 月份份']);
 });
 
@@ -272,14 +276,66 @@ test('the keys move past what is hidden and joined, and within a selection', () 
     { r: 5, c: 0 },
   );
   const pick = pickArea(TAB!, area('A1:B2'));
-  assert.deepEqual(nextWithin({ ...pick, active: { r: 0, c: 1 } }, geometry, false, false), {
+  assert.deepEqual(nextWithin(TAB!, { ...pick, active: { r: 0, c: 1 } }, geometry, false, false), {
     r: 1,
     c: 0,
   });
-  assert.deepEqual(nextWithin({ ...pick, active: { r: 1, c: 1 } }, geometry, false, false), {
+  assert.deepEqual(nextWithin(TAB!, { ...pick, active: { r: 1, c: 1 } }, geometry, false, false), {
     r: 0,
     c: 0,
   });
+});
+
+test('joined cells are one place for pasting and for Return', () => {
+  const { book } = after([{ op: 'merge', tab: 's1', range: 'G1:I1' }]);
+  const tab = book.tabs[0]!;
+  const { changes } = pasteCells('one', book, tab, area('G1:I1'), '5')!;
+  const [row] = applySheetChanges(book, changes).tabs[0]!.cells;
+  assert.deepEqual([row![6]!.v, row![7]?.v, row![8]?.v], [5, undefined, undefined]);
+  const geometry = geometryOf(book, tab, new Set(), 1, { r: 2, c: 8 });
+  const pick = pickArea(tab, area('G1:I2'));
+  assert.deepEqual(nextWithin(tab, pick, geometry, false, false), { r: 1, c: 6 });
+});
+
+test('what was cut is copied instead when it is no longer where it was, or in another workbook', () => {
+  const cut = () => copyCells('one', calc, 0, area('C3'), new Set(), true).text;
+  const { book } = after([{ op: 'insert_rows', tab: 's1', at: 1, count: 1 }]);
+  const text = cut();
+  const moved = pasteCells('one', book, book.tabs[0]!, area('H9'), text)!;
+  assert.deepEqual(
+    moved.changes.map(({ op }) => op),
+    ['put'],
+  );
+  cut();
+  const other = pasteCells('two', BOOK, TAB!, area('H9'), text)!;
+  assert.deepEqual(
+    other.changes.map(({ op }) => op),
+    ['put'],
+  );
+  const listed = copyCells('one', calc, 0, area('B2'), new Set(), false);
+  const [put] = pasteCells('two', BOOK, TAB!, area('H9'), listed.text)!.changes;
+  assert.equal(put!.op === 'put' && put.cells[0]![0]!.look!.list, undefined);
+});
+
+test('the same formula in many cells reads on in each of them', () => {
+  assert.deepEqual([formulaFor('=B2*$C$1', 2, 1), formulaFor('5', 1, 0)], ['=C4*$C$1', '5']);
+});
+
+test('whole columns are added to a selection with the keys', () => {
+  const pick = pickArea(TAB!, area('B:B'), { r: 0, c: 1 });
+  const wider = widened(pick, 'right')!;
+  assert.deepEqual(wider.area, area('B:C'));
+  assert.deepEqual(widened(wider, 'left')!.area, area('B:B'));
+  assert.deepEqual(widened(pick, 'left')!.area, area('A:B'));
+  assert.equal(widened(pick, 'down'), null);
+});
+
+test('days are replaced as they are written, and hidden rows are not deleted', () => {
+  const [change] = act.replaceInBook(calc, [{ tab: 's1', r: 1, c: 4 }], '2026', '2027', false);
+  assert.equal(change!.op === 'write' && change.rows[0]![0], '2027-01-31');
+  const rows = { op: 'delete_rows', tab: 's1', at: 2, count: 4 } as const;
+  const { text } = after(act.exceptRows([rows], new Set([2])));
+  assert.deepEqual([text(1, 0), text(2, 0)], ['2月', '合计']);
 });
 
 test('digits behind the point come and go in any format', () => {

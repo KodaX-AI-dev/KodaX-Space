@@ -29,20 +29,25 @@ function Words({
   readonly lines?: boolean;
   readonly autoFocus?: boolean;
   readonly onDone: (value: string) => void;
-  readonly onEnter?: () => void;
+  /** What Return does with the words, in place of only leaving the field. */
+  readonly onEnter?: (value: string) => void;
 }): JSX.Element {
   const [text, setText] = useState(value);
+  const field = useRef<(HTMLInputElement & HTMLTextAreaElement) | null>(null);
   useEffect(() => setText(value), [value]);
+  useEffect(() => {
+    if (autoFocus) field.current?.focus();
+  }, [autoFocus]);
   const props = {
-    ...{ value: text, placeholder: label, 'aria-label': label, className, autoFocus },
+    ...{ value: text, placeholder: label, 'aria-label': label, className, ref: field },
     onChange: (event: { target: { value: string } }) => setText(event.target.value),
     onBlur: () => text !== value && onDone(text),
     onKeyDown: (event: React.KeyboardEvent<HTMLElement>) => {
       event.stopPropagation();
       if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.shiftKey) return;
       event.preventDefault();
-      event.currentTarget.blur();
-      onEnter?.();
+      if (onEnter) onEnter(text);
+      else event.currentTarget.blur();
     },
   };
   return lines ? (
@@ -184,9 +189,9 @@ function Columns({
   const dragged = useRef<number | null>(null);
   const set = (at: number, edit: Partial<Plan['columns'][number]>): void =>
     onChange(columns.map((column, i) => (i === at ? { ...column, ...edit } : column)));
-  const add = (at: number): void => {
+  const add = (at: number, before = columns.slice(0, at)): void => {
     setAdded(at);
-    onChange([...columns.slice(0, at), { name: '' }, ...columns.slice(at)]);
+    onChange([...before, { name: '' }, ...columns.slice(at)]);
   };
   return (
     <div className="sheet-plan-columns">
@@ -225,7 +230,11 @@ function Columns({
               className="sheet-plan-column-name"
               autoFocus={added === at}
               onDone={(name) => set(at, { name: name.trim() })}
-              onEnter={() => add(at + 1)}
+              // The name and the next column at once: one after the other, the second would undo
+              // the first.
+              onEnter={(name) =>
+                add(at + 1, [...columns.slice(0, at), { ...column, name: name.trim() }])
+              }
             />
             <button
               type="button"

@@ -90,6 +90,7 @@ import {
   pickTo,
   wholeColumns,
   wholeRows,
+  widened,
   type SheetPick,
   type Way,
 } from './sheetPick.js';
@@ -104,6 +105,7 @@ import {
   canPoint,
   closedFormula,
   coloredFormula,
+  formulaFor,
   editText,
   heldNext,
   isFormula,
@@ -160,6 +162,9 @@ const dayButton = ({ rows, columns }: Geometry, { r1, c2 }: Area): Box => ({
   ...{ width: 24, height: 24 },
 });
 
+/** What takes words elsewhere on the page, such as those to the agent. */
+const FIELDS = 'input, textarea, select, [contenteditable="true"]';
+
 const START: SheetPick = {
   ...{ area: { r1: 0, c1: 0, r2: 0, c2: 0 }, active: { r: 0, c: 0 }, far: { r: 0, c: 0 } },
 };
@@ -182,11 +187,12 @@ export function SheetEditor({
   const [picks, setPicks] = useState<Readonly<Record<string, SheetPick>>>({});
   const [typing, setTyping] = useState<SheetTypingState | null>(null);
   const [caret, setCaret] = useState(0);
-  const [open, setOpen] = useState<Open | null>(null);
   const [card, setCard] = useState<SheetCard | null>(null);
   const [ruling, setRuling] = useState(false);
   const [formulas, setFormulas] = useState(false);
-  const [chartId, setChartId] = useState<string | null>(null);
+  // What is open or picked belongs to a table, and is not there in another one.
+  const [opened, setOpened] = useState<{ tab: string; open: Open } | null>(null);
+  const [pickedChart, setPickedChart] = useState<{ tab: string; id: string } | null>(null);
   const [zoom, setZoom] = useState(1);
   const [asking, setAsking] = useState(false);
   const [sizing, setSizing] = useState<{ axis: 'row' | 'column'; at: number; size: number } | null>(
@@ -199,6 +205,13 @@ export function SheetEditor({
     book.tabs.findIndex((tab) => tab.id === tabId),
   );
   const tab = book.tabs[at]!;
+  const open = opened?.tab === tab.id ? opened.open : null;
+  const setOpen = (next: Open | null): void => setOpened(next && { tab: tab.id, open: next });
+  const chart =
+    pickedChart?.tab === tab.id ? tab.charts?.find((one) => one.id === pickedChart.id) : undefined;
+  const chartId = chart?.id ?? null;
+  const setChartId = (next: string | null): void =>
+    setPickedChart(next === null ? null : { tab: tab.id, id: next });
   const calc = useMemo(() => new SheetCalc(book), [book]);
   const pick = picks[tab.id] ?? START;
   const { area, active } = pick;
@@ -227,11 +240,25 @@ export function SheetEditor({
   const holder = useRef<HTMLDivElement | null>(null);
   const askField = useRef<HTMLInputElement | null>(null);
   const pressedOn = useRef<'check' | 'label' | null>(null);
+  const tabbedFrom = useRef<number | null>(null);
 
   const focusGrid = useCallback(() => field.current?.focus({ preventScroll: true }), []);
+  /** Back to the cells, unless the keyboard has gone to a field in the meantime. */
+  const returnToGrid = useCallback(
+    () =>
+      void requestAnimationFrame(() => {
+        if (!document.activeElement?.closest(FIELDS)) focusGrid();
+      }),
+    [focusGrid],
+  );
+  const typingNow = useRef<SheetTypingState | null>(null);
+  typingNow.current = typing;
+  const ending = useRef<() => boolean>(() => true);
   const change = useCallback(
     (changes: readonly SheetChange[]): boolean => {
       if (changes.length === 0) return true;
+      // What is being typed comes first, in the cell it was meant for.
+      if (!ending.current()) return false;
       const trouble = changeBook(id, changes);
       if (trouble) {
         console.warn('[sheets] refused', trouble);
@@ -247,9 +274,11 @@ export function SheetEditor({
   };
   const goTab = (next: string): void => {
     setTabId(next);
-    setChartId(null);
+    if (!typingNow.current) requestAnimationFrame(focusGrid);
+  };
+  const close = (): void => {
     setOpen(null);
-    if (!typing) requestAnimationFrame(focusGrid);
+    returnToGrid();
   };
 
   // ---- who knows what is open and selected
@@ -266,6 +295,17 @@ export function SheetEditor({
       },
     });
   }, [sessionId, id, version, tab.id, tab.name, book.planning]);
+  useEffect(() => {
+    const store = (): void => {
+      ending.current();
+      void bookSaved(id);
+    };
+    window.addEventListener('beforeunload', store);
+    return () => {
+      window.removeEventListener('beforeunload', store);
+      store();
+    };
+  }, [id]);
   useEffect(
     () => () => {
       endCounting(id);
@@ -277,10 +317,10 @@ export function SheetEditor({
   latest.current = { calc, at };
   useEffect(() => {
     const { calc: now, at: place } = latest.current;
-    const chart = chartId && now.book.tabs[place]!.charts?.find((one) => one.id === chartId);
+    const shown = chartId && now.book.tabs[place]!.charts?.find((one) => one.id === chartId);
     useSheetSelection.setState({
-      picked: chart
-        ? { range: chart.names, chart: chart.id, words: chart.title ?? '' }
+      picked: shown
+        ? { range: shown.names, chart: shown.id, words: shown.title ?? '' }
         : isOne
           ? null
           : { range: areaName(area), words: act.wordsOf(now, place, area) },
@@ -291,7 +331,8 @@ export function SheetEditor({
 
   const { appearing, isFollowing } = useAgentTables({
     ...{ arrived, writing, making, isDone: pending.length === 0, count: book.tabs.length },
-    onShow: setTabId,
+    // Nobody is taken away from what they are in the middle of.
+    onShow: (next) => typing === null && open === null && setTabId(next),
   });
   const ask = useAsking(isStreaming);
   useEffect(() => {
@@ -329,7 +370,7 @@ export function SheetEditor({
     const words = text ?? editText(calc, at, active.r, active.c);
     setOpen(null);
     setChartId(null);
-    setTyping({ tab: tab.id, at: active, text: words, mode, pointed: null });
+    setTyping({ tab: tab.id, shape: tab.shape, at: active, text: words, mode, pointed: null });
     grid.current?.show(active);
     if (from === 'cell') {
       focusGrid();
@@ -337,12 +378,9 @@ export function SheetEditor({
     }
   };
   const type = (text: string, place: number): void => {
+    if (!typing) begin(text, 'enter', document.activeElement === line.current ? 'line' : 'cell');
+    else setTyping((now) => now && { ...now, text, pointed: null });
     setCaret(place);
-    setTyping((now) =>
-      now
-        ? { ...now, text, pointed: null }
-        : { tab: tab.id, at: active, text, mode: 'enter', pointed: null },
-    );
   };
   const drop = (): void => {
     if (!typing) return;
@@ -352,35 +390,44 @@ export function SheetEditor({
   };
   /** Takes over what was typed; false when it cannot be, and the typing goes on. */
   const finish = (everywhere = false): boolean => {
-    if (!typing) return true;
-    const place = book.tabs.findIndex((one) => one.id === typing.tab);
-    const text = closedFormula(typing.text);
-    const before = editText(calc, place, typing.at.r, typing.at.c);
-    if (text !== before || everywhere) {
-      const target = everywhere ? area : areaOf(typing.at);
-      const rows = Array.from({ length: target.r2 - target.r1 + 1 }, () =>
-        Array.from({ length: target.c2 - target.c1 + 1 }, () => text),
+    const now = typingNow.current;
+    if (!now) return true;
+    const place = book.tabs.findIndex((one) => one.id === now.tab);
+    const on = book.tabs[place];
+    if (on && on.shape !== now.shape) {
+      // The agent has moved the rows meanwhile, and this may be another cell than it was.
+      setTyping({ ...now, shape: on.shape });
+      grid.current?.show(now.at);
+      pushToast(t('sheets.typing.moved'), 'info', 6000);
+      return false;
+    }
+    const text = closedFormula(now.text);
+    if (on && (everywhere || text !== editText(calc, place, now.at.r, now.at.c))) {
+      const { r1, c1, r2, c2 } = everywhere
+        ? act.inUse(on, (picks[now.tab] ?? START).area)
+        : areaOf(now.at);
+      const rows = Array.from({ length: r2 - r1 + 1 }, (_, y) =>
+        Array.from({ length: c2 - c1 + 1 }, (__, x) =>
+          formulaFor(text, r1 + y - now.at.r, c1 + x - now.at.c),
+        ),
       );
-      const write = {
-        op: 'write',
-        tab: typing.tab,
-        at: cellName(target.r1, target.c1),
-        rows,
-      } as const;
+      const write = { op: 'write', tab: now.tab, at: cellName(r1, c1), rows } as const;
       const trouble = changeBook(
         id,
-        everywhere ? act.exceptRows([write], unseen) : [write],
-        (made) => act.roomFor(made, typing.tab, typing.at),
+        everywhere ? act.exceptRows([write], filteredRows(calc, place)) : [write],
+        (made) => act.roomFor(made, now.tab, now.at),
       );
       if (trouble) {
         pushToast(t(isFormula(text) ? 'sheets.formula.bad' : 'sheets.refused'), 'error', 5000);
         return false;
       }
     }
+    typingNow.current = null;
     setTyping(null);
-    if (typing.tab !== tab.id) setTabId(typing.tab);
+    if (on && now.tab !== tab.id) setTabId(now.tab);
     return true;
   };
+  ending.current = finish;
   const step = (way: Way, far = false): void => {
     const next = cellBeside(tab, geometry, active, way, far);
     setPick(pickOne(tab, next), next);
@@ -389,9 +436,16 @@ export function SheetEditor({
     const isElsewhere = typing !== null && typing.tab !== tab.id;
     if (!finish()) return;
     if (isElsewhere) return void requestAnimationFrame(focusGrid);
-    if (isOne) step(way);
-    else {
+    if (isOne) {
+      // After a row filled in with Tab, Return goes to where the next one begins.
+      const from = way === 'down' ? tabbedFrom.current : null;
+      if (way === 'right') tabbedFrom.current ??= active.c;
+      else if (way !== 'left') tabbedFrom.current = null;
+      const next = cellBeside(tab, geometry, { r: active.r, c: from ?? active.c }, way);
+      setPick(pickOne(tab, next), next);
+    } else {
       const next = nextWithin(
+        tab,
         pick,
         geometry,
         way === 'down' || way === 'up',
@@ -443,6 +497,10 @@ export function SheetEditor({
   const canEdit = !tab.plan;
   const acts: GridActs = {
     press: (hit, event) => {
+      // A field that is still being written in hands over what it has.
+      const now = document.activeElement;
+      if (now instanceof HTMLInputElement) now.blur();
+      tabbedFrom.current = null;
       setChartId(null);
       setOpen(null);
       const target = event.target as HTMLElement;
@@ -538,6 +596,8 @@ export function SheetEditor({
         setPick(pickArea(tab, to, active));
     },
     move: (to) => {
+      for (let { r1 } = area; r1 <= area.r2; r1 += 1)
+        if (unseen.has(r1)) return pushToast(t('sheets.move.filtered'), 'info', 6000);
       if (!change([{ op: 'move', tab: tab.id, from: areaName(area), to: placeName(to) }])) return;
       const next = {
         r1: to.r,
@@ -587,12 +647,7 @@ export function SheetEditor({
     (day === null || typeof day === 'number');
   const rectOf = (some: Area): DOMRect => grid.current!.rect(some);
   const used2 = usedArea(tab, true);
-  /** A whole column reaches no further than the table does. */
-  const inUse = (some: Area): Area => ({
-    ...some,
-    r2: isWholeColumns(some) ? Math.max(some.r1, used2?.r2 ?? 0) : some.r2,
-    c2: isWholeRows(some) ? Math.max(some.c1, used2?.c2 ?? 0) : some.c2,
-  });
+  const inUse = (some: Area): Area => act.inUse(tab, some);
   function toggleChecks(some: Area): void {
     const { r1, c1, r2, c2 } = inUse(some);
     const on = calc.value(at, r1, c1) !== true;
@@ -613,8 +668,10 @@ export function SheetEditor({
   const insert = (axis: 'rows' | 'columns', behind = false): void => {
     const named = axis === 'rows' ? act.rowsNamed(inUse(area)) : act.columnsNamed(inUse(area));
     if (axis === 'rows') {
-      const { at: first, count } = named as ReturnType<typeof act.rowsNamed>;
-      change([{ op: 'insert_rows', tab: tab.id, at: first + (behind ? count : 0), count }]);
+      const { at: first, count: all } = named as ReturnType<typeof act.rowsNamed>;
+      let count = all;
+      for (let r = first - 1; r < first - 1 + all; r += 1) if (unseen.has(r)) count -= 1;
+      change([{ op: 'insert_rows', tab: tab.id, at: first + (behind ? all : 0), count }]);
     } else {
       const { count } = named as ReturnType<typeof act.columnsNamed>;
       change([
@@ -626,6 +683,15 @@ export function SheetEditor({
         },
       ]);
     }
+  };
+  /** Undoes or redoes, and shows the table in which something happened. */
+  const goBack = (go: typeof undoBook): void => {
+    if (!finish()) return;
+    go(id);
+    const now = useSheetDrafts.getState().drafts[id]!.book;
+    const isHere = now.tabs.find((one) => one.id === tab.id) !== tab;
+    const other = now.tabs.find((one) => !book.tabs.includes(one));
+    if (!isHere && other) setTabId(other.id);
   };
   const addChart = (): void => {
     const guess = guessChart(calc, at, area);
@@ -655,6 +721,18 @@ export function SheetEditor({
     const changes = act.sumChanges(calc, at, inUse(area), name);
     if (changes.length === 0) return begin(`=${name}(`, 'enter');
     change(changes);
+  };
+
+  const replace = (
+    hits: readonly act.SheetHitWords[],
+    query: string,
+    by: string,
+    exact: boolean,
+  ): void => {
+    const changes = act.replaceInBook(calc, hits, query, by, exact);
+    const left = hits.length - changes.length;
+    if (change(changes) && left > 0)
+      pushToast(t('sheets.replace.left', { count: left }), 'info', 6000);
   };
 
   // ---- comments
@@ -698,7 +776,7 @@ export function SheetEditor({
       return setChartId(null);
     }
     if (event.key === 'Escape') {
-      if (isCutting()) {
+      if (isCutting(id)) {
         forgetCut();
         setCut(cut + 1);
       }
@@ -713,7 +791,11 @@ export function SheetEditor({
     }
     if (way && !event.altKey) {
       done();
+      setChartId(null);
+      tabbedFrom.current = null;
       if (!event.shiftKey) return step(way, held);
+      const wider = widened(pick, way);
+      if (wider) return setPick(wider);
       const next = cellBeside(tab, geometry, pick.far, way, held);
       return setPick(pickTo(tab, pick, next), next);
     }
@@ -783,8 +865,8 @@ export function SheetEditor({
       r: () =>
         area.c2 > area.c1 &&
         change(act.exceptRows(fillChanges(book, tab, { ...area, c2: area.c1 }, area), unseen)),
-      z: () => (event.shiftKey ? redoBook(id) : undoBook(id)),
-      y: () => redoBook(id),
+      z: () => goBack(event.shiftKey ? redoBook : undoBook),
+      y: () => goBack(redoBook),
       '`': () => setFormulas(!formulas),
       f: () => setCard('find'),
       '/': () => setCard('keys'),
@@ -856,7 +938,7 @@ export function SheetEditor({
     event.preventDefault();
     // A chart is picked; the cells selected before it are not what is meant.
     if (chartId) return;
-    const copied = copyCells(calc, at, inUse(area), unseen, isCut);
+    const copied = copyCells(id, calc, at, inUse(area), unseen, isCut);
     event.clipboardData.setData('text/plain', copied.text);
     event.clipboardData.setData('text/html', copied.html);
     setCut(cut + 1);
@@ -865,7 +947,7 @@ export function SheetEditor({
     if (chartId) return;
     const target =
       isWholeColumns(area) || isWholeRows(area) ? { ...area, r2: area.r1, c2: area.c1 } : area;
-    const pasted = pasteCells(tab.id, target, text, unseen);
+    const pasted = pasteCells(id, book, tab, target, text, unseen);
     if (pasted && change(pasted.changes)) setPick(pickArea(tab, pasted.area), null);
     setCut(cut + 1);
   };
@@ -888,14 +970,12 @@ export function SheetEditor({
     box.dataset.left = String(left + 330 > around.width);
   }, [typing?.at, active, tab]);
   useLayoutEffect(placeField);
-  useEffect(() => {
-    requestAnimationFrame(focusGrid);
-  }, [focusGrid]);
+  // Whoever is writing to the agent when this comes up goes on doing so.
+  useEffect(returnToGrid, [returnToGrid]);
 
   // ---- marks
 
-  const cutting = isCutting();
-  const chart = chartId ? tab.charts?.find((one) => one.id === chartId) : undefined;
+  const cutting = isCutting(id);
   const marks = useMemo((): readonly SheetMark[] => {
     const inFormula = used
       .filter((one) =>
@@ -972,9 +1052,9 @@ export function SheetEditor({
 
   const menu = (hit: SheetHit): readonly (readonly MenuAction[])[] =>
     sheetMenu({
-      ...{ t, calc, at, active, isOne, merged, range, zone: hit.zone, area: inUse(area) },
+      ...{ t, calc, at, active, isOne, merged, range, zone: hit.zone, area: inUse(area), unseen },
       acts: {
-        change,
+        change: (changes) => change(act.exceptRows(changes, unseen)),
         ...{ cut: () => runCommand('cut'), copy: () => runCommand('copy') },
         paste: () =>
           void navigator.clipboard
@@ -993,12 +1073,18 @@ export function SheetEditor({
   const start = (): void => {
     if (change([{ op: 'start' }])) void bookSaved(id).then(() => ask(t('sheets.plan.startAsk')));
   };
-  const changedCount = changed
-    ? Object.values(changed.tabs).reduce((sum, cells) => sum + (cells?.length ?? 1), 0)
-    : 0;
+  const changedCount = Object.values(changed?.tabs ?? {}).reduce(
+    (sum, cells) => sum + (cells?.length ?? 0),
+    0,
+  );
+  const rearranged = book.tabs.filter((one) => changed?.tabs[one.id] === null);
   const nextChange = (): void => {
     const all = book.tabs.flatMap((one) =>
-      (changed?.tabs[one.id] ?? []).map((name) => ({ tab: one.id, name })),
+      // Where rows came or went there are no single cells to show.
+      (changed?.tabs[one.id] === null ? ['A1'] : (changed?.tabs[one.id] ?? [])).map((name) => ({
+        tab: one.id,
+        name,
+      })),
     );
     const now = all.findIndex((one) => one.tab === tab.id && one.name === placeName(active));
     const next = all[(now + 1) % all.length];
@@ -1033,10 +1119,15 @@ export function SheetEditor({
               act: t('slides.comment.send'),
               run: () => sendComments(waiting),
             }
-          : !isStreaming && changedCount > 0
+          : !isStreaming && changed !== null
             ? {
                 ...{
-                  text: t('sheets.change.count', { count: changedCount }),
+                  text:
+                    rearranged.length > 0
+                      ? t('sheets.change.tabs', {
+                          names: rearranged.map((one) => one.name).join('、'),
+                        })
+                      : t('sheets.change.count', { count: changedCount }),
                   act: t('docs.change.next'),
                   run: nextChange,
                 },
@@ -1109,6 +1200,7 @@ export function SheetEditor({
               setPick(pickArea(tab, wanted), { r: wanted.r1, c: wanted.c1 });
               requestAnimationFrame(focusGrid);
             }}
+            onLeave={returnToGrid}
           />
           <SheetFunctions onChoose={putFunction} />
           <div className="relative min-w-0 flex-1">
@@ -1179,7 +1271,7 @@ export function SheetEditor({
                 <SheetField
                   fieldRef={field}
                   value={isTypingHere ? typing.text : ''}
-                  label={t('sheets.cell')}
+                  label={`${t('sheets.cell')} ${placeName(active)} ${calc.shown(at, active.r, active.c).text}`}
                   className="sheet-cell-field"
                   style={{ fontSize: 13 * zoom }}
                   onChange={type}
@@ -1241,7 +1333,13 @@ export function SheetEditor({
                     change([{ op: merged ? 'unmerge' : 'merge', tab: tab.id, range }]);
                   },
                   options: () => setOpen({ what: 'options' }),
-                  check: () => change([{ op: 'check', tab: tab.id, range, on: !look.check }]),
+                  check: () =>
+                    change(
+                      act.exceptRows(
+                        [{ op: 'check', tab: tab.id, range, on: !look.check }],
+                        unseen,
+                      ),
+                    ),
                   rules: () => setRuling(!ruling),
                   chart: addChart,
                   comment: startComment,
@@ -1254,8 +1352,8 @@ export function SheetEditor({
                       ]);
                     else addSum({ sum: 'SUM', average: 'AVERAGE', count: 'COUNTA' }[what]);
                   },
-                  undo: () => undoBook(id),
-                  redo: () => redoBook(id),
+                  undo: () => goBack(undoBook),
+                  redo: () => goBack(redoBook),
                 }}
                 ask={{
                   ...{
@@ -1291,16 +1389,22 @@ export function SheetEditor({
                   requestAnimationFrame(() => grid.current?.show(place, true)),
                 );
               }}
-              onReplace={(hits, _length, by, query, exact) =>
-                change(act.replaceInBook(book, hits, query, by, exact))
-              }
+              onReplace={(hits, _length, by, query, exact) => replace(hits, query, by, exact)}
               onClose={() => {
                 setCard(null);
                 focusGrid();
               }}
             />
           )}
-          {card === 'keys' && <SlideKeys groups={keys()} onClose={() => setCard(null)} />}
+          {card === 'keys' && (
+            <SlideKeys
+              groups={keys()}
+              onClose={() => {
+                setCard(null);
+                returnToGrid();
+              }}
+            />
+          )}
         </div>
         <SheetTabs
           tabs={book.tabs}
@@ -1331,7 +1435,7 @@ export function SheetEditor({
                 goTab(useSheetDrafts.getState().drafts[id]!.book.tabs[at + 1]!.id);
             },
             rename: (one, name) => {
-              if (changeBook(id, [{ op: 'rename_tab', tab: one, name }]))
+              if (finish() && changeBook(id, [{ op: 'rename_tab', tab: one, name }]))
                 pushToast(t('sheets.tab.badName'), 'error');
             },
             copy: (one) => {
@@ -1346,7 +1450,7 @@ export function SheetEditor({
               if (change([{ op: 'remove_tab', tab: one }]))
                 pushToast(t('sheets.tab.removed'), 'info', 6000, {
                   label: t('slides.edit.undo'),
-                  run: () => undoBook(id),
+                  run: () => goBack(undoBook),
                 });
             },
             move: (one, after) => change([{ op: 'move_tab', tab: one, after }]),
@@ -1381,7 +1485,7 @@ export function SheetEditor({
           header,
         )}
       {open?.what === 'menu' && (
-        <SlideMenu x={open.x} y={open.y} groups={menu(open.hit)} onClose={() => setOpen(null)} />
+        <SlideMenu x={open.x} y={open.y} groups={menu(open.hit)} onClose={close} />
       )}
       {open?.what === 'chartMenu' && (
         <SlideMenu
@@ -1402,7 +1506,7 @@ export function SheetEditor({
               },
             ],
           ]}
-          onClose={() => setOpen(null)}
+          onClose={close}
         />
       )}
       {open?.what === 'filter' && tab.filter && (
@@ -1413,7 +1517,7 @@ export function SheetEditor({
           c={open.c}
           near={() => open.button.getBoundingClientRect()}
           onChange={change}
-          onClose={() => setOpen(null)}
+          onClose={close}
         />
       )}
       {open?.what === 'option' && options && (
@@ -1470,10 +1574,10 @@ export function SheetEditor({
             focusGrid();
           }}
           onRemove={() => {
-            setOpen(null);
+            close();
             change([{ op: 'options', tab: tab.id, range, options: [] }]);
           }}
-          onClose={() => setOpen(null)}
+          onClose={close}
         />
       )}
       {talk && (

@@ -8,9 +8,13 @@ import {
   chartData,
   columnName,
   formulaTokens,
+  freeName,
   hiddenRows,
   isFilled,
   isInside,
+  isReadableFormat,
+  mapRefs,
+  needsArray,
   parseArea,
   parseFormula,
   refText,
@@ -23,7 +27,6 @@ import {
   typedValue,
   usedArea,
   type Area,
-  type FormulaNode,
   type SheetBook,
   type SheetCell,
   type SheetChart,
@@ -74,33 +77,44 @@ const formulaXml = (formula: string): string =>
       .join(''),
   );
 
-/** Whether a formula works on many cells at once, which Excel has to be told. */
-function isArray(node: FormulaNode, inside = false): boolean {
-  const isMany = (one: FormulaNode): boolean =>
-    one.t === 'ref'
-      ? one.ref.to !== undefined
-      : one.t === 'pair'
-        ? isMany(one.a) || isMany(one.b)
-        : false;
-  switch (node.t) {
-    case 'pair':
-      return (inside && isMany(node)) || isArray(node.a, inside) || isArray(node.b, inside);
-    case 'minus':
-    case 'percent':
-      return (inside && isMany(node.a)) || isArray(node.a, inside);
-    case 'call':
-      if (node.name === 'SUMPRODUCT') return false;
-      if (inside && node.name === 'IF' && node.args[0] && isMany(node.args[0])) return true;
-      return node.args.some((arg) => isArray(arg, true));
-    default:
-      return false;
-  }
+/** Excel does not open a formula about a table there is no longer; that part of it is lost. */
+function withoutLost(book: SheetBook): SheetBook {
+  const names = new Set(book.tabs.map((tab) => tab.name.toLowerCase()));
+  const kept = (text: string): string =>
+    mapRefs(text.replace(/^=/, ''), (ref) =>
+      ref.tab === undefined || names.has(ref.tab.toLowerCase()) ? ref : null,
+    );
+  const given = <T>(value: T): T | string =>
+    typeof value === 'string' && value.startsWith('=') ? `=${kept(value)}` : value;
+  return {
+    ...book,
+    tabs: book.tabs.map((tab) => ({
+      ...tab,
+      cells: tab.cells.map((row) =>
+        row.some((cell) => cell?.f?.includes('!'))
+          ? row.map((cell) => (cell?.f === undefined ? cell : { ...cell, f: kept(cell.f) }))
+          : row,
+      ),
+      charts: tab.charts?.map((chart) => ({
+        ...chart,
+        names: kept(chart.names),
+        series: chart.series.map(({ name, values }) => ({
+          name: given(name),
+          values: kept(values),
+        })),
+      })),
+      rules: tab.rules?.map(({ when, ...rule }) => ({
+        ...rule,
+        ...(when ? { when: { ...when, value: given(when.value), to: given(when.to) } } : {}),
+      })),
+    })),
+  };
 }
 
 /** A range in a chart, a list or a rule, with the table it is in and held in place. */
 function heldRange(source: string, own: string): string {
   const [token] = formulaTokens(source.replace(/^=/, ''));
-  if (token?.kind !== 'ref') return source;
+  if (token?.kind !== 'ref') return source.replace(/^=/, '');
   const { tab = own, from, to } = token.ref;
   const held = (corner: typeof from) => ({ ...corner, fixedRow: true, fixedColumn: true });
   return refText({ from: held(from), ...(to ? { to: held(to) } : {}) }).replace(
@@ -158,7 +172,8 @@ class Looks {
         )
       : 0;
     const border = look.edges ? this.borders.place(borderXml(look.edges, style)) : 0;
-    const format = look.format ? this.format(look.format) : 0;
+    // One Excel cannot read would keep the whole file from opening.
+    const format = look.format && isReadableFormat(look.format) ? this.format(look.format) : 0;
     const place = [
       look.align ? ` horizontal="${look.align}"` : '',
       indent > 0 ? ` indent="${indent}"` : '',
@@ -257,7 +272,7 @@ function cellXml(
   if (cell.f !== undefined) {
     let many = false;
     try {
-      many = isArray(parseFormula(cell.f));
+      many = needsArray(parseFormula(cell.f));
     } catch {
       // Not to be read here; the file then only has what the cell showed.
       return `${open} t="s"><v>${words.place(`=${cell.f}`)}</v></c>`;
@@ -405,15 +420,19 @@ function filterXml(tab: SheetTab, calc: SheetCalc, at: number): string {
 
 const MAX_LIST = 250;
 /** The words of a list, or where they stand when they are too many to be written into the rule. */
-function listSource(texts: readonly string[], long: string[][]): string {
+function listSource(texts: readonly string[], long: LongLists): string {
   const plain = texts.join(',');
   if (plain.length <= MAX_LIST && texts.every((text) => !/[,"]/.test(text)))
     return xml(`"${plain}"`);
-  long.push([...texts]);
-  const column = columnName(long.length - 1);
-  return `${tabRef(LISTS)}!$${column}$1:$${column}$${texts.length}`;
+  long.lists.push([...texts]);
+  const column = columnName(long.lists.length - 1);
+  return `${tabRef(long.name)}!$${column}$1:$${column}$${texts.length}`;
 }
-const LISTS = '_选项';
+/** Lists that stand on a sheet of their own, out of sight. */
+interface LongLists {
+  readonly name: string;
+  readonly lists: string[][];
+}
 
 function tabXml(
   book: SheetBook,
@@ -421,7 +440,7 @@ function tabXml(
   at: number,
   looks: Looks,
   words: Words,
-  long: string[][],
+  long: LongLists,
 ): string {
   const tab = book.tabs[at]!;
   const style = sheetStyle(book.style);
@@ -635,12 +654,13 @@ function namesXml(tabs: readonly SheetTab[]): string {
   return names.length > 0 ? `<definedNames>${names.join('')}</definedNames>` : '';
 }
 
-export async function writeXlsx(book: SheetBook): Promise<Buffer> {
+export async function writeXlsx(made: SheetBook): Promise<Buffer> {
+  const book = withoutLost(made);
   const zip = new JSZip();
   const calc = new SheetCalc(book);
   const looks = new Looks(sheetStyle(book.style));
   const words = new Words();
-  const long: string[][] = [];
+  const long: LongLists = { name: freeName(book, '_选项'), lists: [] };
   let charts = 0;
   const drawings: number[] = [];
   book.tabs.forEach((tab, at) => {
@@ -662,12 +682,12 @@ export async function writeXlsx(book: SheetBook): Promise<Buffer> {
       zip.file(`xl/charts/chart${charts}.xml`, chartXml(chart, calc, at));
     }
   });
-  const count = book.tabs.length + (long.length > 0 ? 1 : 0);
-  if (long.length > 0) {
-    // Lists too long to be written into a cell stand on a sheet of their own, out of sight.
-    const height = Math.max(...long.map((list) => list.length));
+  const hasLong = long.lists.length > 0;
+  const count = book.tabs.length + (hasLong ? 1 : 0);
+  if (hasLong) {
+    const height = Math.max(...long.lists.map((list) => list.length));
     const rows = Array.from({ length: height }, (_, r) => {
-      const cells = long.map((list, c) =>
+      const cells = long.lists.map((list, c) =>
         list[r] === undefined
           ? ''
           : `<c r="${cellName(r, c)}" t="s"><v>${words.place(list[r]!)}</v></c>`,
@@ -683,8 +703,8 @@ export async function writeXlsx(book: SheetBook): Promise<Buffer> {
     ...book.tabs.map(
       (tab, at) => `<sheet name="${xml(tab.name)}" sheetId="${at + 1}" r:id="rId${at + 1}"/>`,
     ),
-    ...(long.length > 0
-      ? [`<sheet name="${LISTS}" sheetId="${count}" state="hidden" r:id="rId${count}"/>`]
+    ...(hasLong
+      ? [`<sheet name="${long.name}" sheetId="${count}" state="hidden" r:id="rId${count}"/>`]
       : []),
   ];
   zip.file(

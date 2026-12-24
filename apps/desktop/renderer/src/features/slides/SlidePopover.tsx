@@ -91,7 +91,11 @@ export function FloatingPanel({
       // A panel opened from inside this one comes after it in the page, and is part of it.
       const inner = target.closest?.('[data-floating]');
       const after = inner && panel.current?.compareDocumentPosition(inner);
-      if (!after || !(after & Node.DOCUMENT_POSITION_FOLLOWING)) close();
+      if (after && after & Node.DOCUMENT_POSITION_FOLLOWING) return;
+      // A field in it hands over what was written before it goes.
+      const field = document.activeElement;
+      if (field instanceof HTMLElement && panel.current?.contains(field)) field.blur();
+      close();
     };
     const onKey = (event: KeyboardEvent): void => {
       if (event.key !== 'Escape' || event.isComposing) return;

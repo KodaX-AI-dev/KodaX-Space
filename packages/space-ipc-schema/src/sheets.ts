@@ -19,7 +19,8 @@ import {
 export const SHEET_IN_THE_MAKING = 'in-the-making';
 export const MAX_SHEET_CELLS = 100_000;
 export const MAX_SHEET_TABS = 40;
-export const MAX_SHEET_WORDS = 8000;
+/** As many letters as a cell of Excel holds. */
+export const MAX_SHEET_WORDS = 32_767;
 
 export const sheetStyleIdSchema = z.enum(SHEET_STYLE_IDS);
 export type SheetStyleId = z.infer<typeof sheetStyleIdSchema>;
@@ -150,7 +151,8 @@ const sizesSchema = z.record(z.string().regex(/^\d+$/), z.number().min(0).max(20
 
 const tabSchema = z.object({
   id: idSchema,
-  name: z.string().trim().min(1).max(31),
+  /** As it is in formulas, spaces at its ends included. */
+  name: z.string().min(1).max(31),
   /** Widths of columns and heights of rows by their number, in points of the screen; 0 is hidden. */
   widths: sizesSchema.optional(),
   heights: sizesSchema.optional(),
@@ -167,7 +169,7 @@ const tabSchema = z.object({
         .record(
           z.string().regex(/^\d+$/),
           z.object({
-            only: z.array(z.string()).max(5000).optional(),
+            only: z.array(z.string()).max(MAX_SHEET_ROWS).optional(),
             when: sheetTestSchema.optional(),
           }),
         )
@@ -217,7 +219,9 @@ type StoredValue = string | number | boolean | null;
 const storedValue = (cell: SheetCell | null | undefined): StoredValue => {
   if (cell?.f !== undefined) return `=${cell.f}`;
   const value = cell?.v ?? null;
-  return typeof value === 'string' && /^[=']/.test(value) ? `'${value}` : value;
+  if (typeof value !== 'string') return value;
+  const kept = value.slice(0, MAX_SHEET_WORDS);
+  return /^[=']/.test(kept) ? `'${kept}` : kept;
 };
 const valueSchema = z.union([
   z.string().max(MAX_SHEET_WORDS + 1),

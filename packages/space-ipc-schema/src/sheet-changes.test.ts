@@ -358,3 +358,59 @@ test('5 is 5% where shares are shown, and 12/25 a day where days are', () => {
   );
   assert.equal(text(change(book, { op: 'write', at: 'A1', rows: [['0.3']] }), 'A1'), '30%');
 });
+
+test('what is moved takes its charts, rules, filter and comments along', () => {
+  const book = change(
+    BUDGET,
+    {
+      op: 'chart',
+      chart: { kind: 'bar', names: 'A3:A5', series: [{ name: '=C2', values: 'C3:C5' }] },
+    },
+    {
+      op: 'rule',
+      rule: { range: 'E3:E5', when: { is: 'lt', value: '=C3' }, look: { bold: true } },
+    },
+    { op: 'comment', range: 'C4', text: '核对' },
+    { op: 'move', from: 'A2:E6', to: 'B4' },
+  );
+  const [tab] = book.tabs;
+  assert.deepEqual(
+    [tab!.charts![0]!.names, tab!.charts![0]!.series[0]],
+    ['B5:B7', { name: '=D4', values: 'D5:D7' }],
+  );
+  assert.deepEqual([tab!.rules![0]!.range, tab!.rules![0]!.when!.value], ['F5:F7', '=D5']);
+  assert.deepEqual([tab!.filter!.range, book.comments![0]!.range], ['B4:F7', 'D6']);
+  const sum = change(EMPTY, { op: 'write', at: 'A1', rows: [[1, null, '=SUM(A:A)']] });
+  assert.equal(formulaAt(change(sum, { op: 'move', from: 'A:A', to: 'F1' }), 'C1'), 'SUM(F:F)');
+});
+
+test('the value a rule asks for follows rows and names', () => {
+  const book = change(
+    BUDGET,
+    {
+      op: 'rule',
+      rule: { range: 'C3:C5', when: { is: 'gt', value: "='预算'!C6" }, look: { bold: true } },
+    },
+    { op: 'insert_rows', at: 1, count: 1 },
+    { op: 'rename_tab', name: '费用' },
+  );
+  assert.equal(book.tabs[0]!.rules![0]!.when!.value, '=费用!C7');
+});
+
+test('a format has to be a name that is known, or a code', () => {
+  const dress = (format: string) => change(BUDGET, { op: 'format', range: 'C3', format });
+  for (const code of ['#,##0.0"元"', 'yyyy-mm-dd', '[h]:mm', 'h:mm AM/PM', '0.00E+00', '¥0'])
+    assert.equal(lookAt(dress(code), 'C3').format, code);
+  refused(() => dress('currency'), /"currency" is not a number format; use text, integer/);
+});
+
+test('a table from a file, told by its words only, grows as well', () => {
+  const rows = [['订单 2026'], ['月份', '数量'], ['1月', 12], ['2月', 30], [null, '=SUM(B3:B4)']];
+  const book = change(
+    EMPTY,
+    { op: 'write', at: 'A1', rows },
+    { op: 'insert_rows', at: 5, count: 1 },
+    { op: 'write', at: 'A5', rows: [['3月', 8]] },
+  );
+  assert.deepEqual([formulaAt(book, 'B6'), text(book, 'B6')], ['SUM(B3:B5)', '50']);
+});

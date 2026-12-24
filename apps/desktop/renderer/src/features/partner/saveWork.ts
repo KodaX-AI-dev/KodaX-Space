@@ -16,7 +16,8 @@ export async function saveWorkAs(
     const bridge = window.kodaxSpace;
     if (!bridge) throw new Error(translateMessage('artifact.runtimeUnavailable'));
     // What has just been typed belongs in the file.
-    await Promise.all([deckSaved(id), docSaved(id), bookSaved(id)]);
+    const [isStored] = await Promise.all([bookSaved(id), deckSaved(id), docSaved(id)]);
+    if (!isStored) throw new Error(translateMessage('sheets.export.unsaved'));
     // CSV holds one table: the one that is in front.
     const table = useSheetSelection.getState().view?.tab.id;
     const result = await bridge.invoke('artifact.export', {

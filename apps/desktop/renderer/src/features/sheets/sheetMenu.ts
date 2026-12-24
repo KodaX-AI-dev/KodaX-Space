@@ -37,6 +37,7 @@ export function sheetMenu({
   isOne,
   merged,
   zone,
+  unseen,
   acts,
 }: {
   readonly t: ReturnType<typeof useI18n>['t'];
@@ -48,12 +49,17 @@ export function sheetMenu({
   readonly active: CellAt;
   readonly isOne: boolean;
   readonly merged: boolean;
+  /** The rows a filter keeps out of sight, which are not meant. */
+  readonly unseen: ReadonlySet<number>;
   /** What was pressed. */
   readonly zone: SheetHit['zone'];
   readonly acts: SheetMenuActs;
 }): readonly (readonly MenuAction[])[] {
   const tab = calc.book.tabs[at]!;
   const rows = act.rowsNamed(area);
+  const seen = Array.from({ length: rows.count }, (_, y) => area.r1 + y).filter(
+    (r) => !unseen.has(r),
+  ).length;
   const columns = act.columnsNamed(area);
   const clipboard: readonly MenuAction[] = [
     { label: t('sheets.menu.cut'), keys: command('X'), run: acts.cut },
@@ -69,13 +75,13 @@ export function sheetMenu({
     { label: t('slides.comment.add'), keys: alted('M'), run: acts.comment },
   ];
   const rowActs: readonly MenuAction[] = [
-    { label: t('sheets.menu.rowAbove', { count: rows.count }), run: () => acts.insert('rows') },
+    { label: t('sheets.menu.rowAbove', { count: seen }), run: () => acts.insert('rows') },
     {
-      label: t('sheets.menu.rowBelow', { count: rows.count }),
+      label: t('sheets.menu.rowBelow', { count: seen }),
       run: () => acts.insert('rows', true),
     },
     {
-      label: t('sheets.menu.rowDelete', { count: rows.count }),
+      label: t('sheets.menu.rowDelete', { count: seen }),
       run: () => acts.change([{ op: 'delete_rows', tab: tab.id, ...rows }]),
     },
   ];

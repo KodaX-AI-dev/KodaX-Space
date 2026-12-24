@@ -38,13 +38,25 @@ test('rules pick out cells by their value, by their place among the others, and 
   assert.deepEqual(picked({ is: 'between', value: 10, to: 20 }), [1, 3]);
   assert.deepEqual(picked({ is: 'top', value: 1 }), [4]);
   assert.deepEqual(picked({ is: 'below' }), [1, 3]);
-  assert.deepEqual(picked({ is: 'ge', value: '=C3' }), [2, 4]);
+  assert.deepEqual(picked({ is: 'ge', value: '=$C$3' }), [2, 4]);
   const words = new SheetCalc(
     book({ op: 'rule', rule: { range: 'B2:B5', when: { is: 'twice' }, look: { bold: true } } }),
   );
   assert.deepEqual(
     [1, 2, 3, 4].map((r) => ruledLooks(words, 0)(r, 1)?.bold),
     [true, undefined, true, undefined],
+  );
+});
+
+test('a formula in a rule goes along row by row', () => {
+  const rule = {
+    ...{ range: 'C2:C5', look: { bold: true } },
+    when: { is: 'between', value: '=C3', to: '=MAX($C$2:$C$5)' },
+  };
+  const calc = new SheetCalc(book({ op: 'rule', rule }));
+  assert.deepEqual(
+    [1, 2, 3, 4].map((r) => ruledLooks(calc, 0)(r, 2)?.bold),
+    [undefined, true, undefined, true],
   );
 });
 

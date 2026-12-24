@@ -39,12 +39,13 @@ const deck = (title: string, body = 'b'): SlideDeck => ({
 function fakeStore(id: string) {
   const versions = [JSON.stringify(deck('A'))];
   const writes: { baseVersion: number; amend: boolean }[] = [];
-  const state = { failing: false };
+  const state: { failing: boolean; reading?: () => void } = { failing: false };
   const bridge = {
     invoke: async (channel: string, input: Record<string, unknown>) => {
       await Promise.resolve();
       if (state.failing) return { ok: false, error: { message: 'disk full' } };
       const version = versions.length;
+      if (channel === 'artifact.read') state.reading?.();
       if (channel === 'artifact.read')
         return { ok: true, data: { version, content: versions.at(-1) } };
       const { baseVersion, amend, content } = input as {
@@ -194,4 +195,13 @@ test('what the agent changed is marked until its page has been looked at', () =>
   assert.deepEqual(fresh(), ['p1', 'p1/title', 'p2']);
   seePage('marks', 'p1');
   assert.deepEqual(fresh(), ['p2']);
+});
+
+test('what is done while the other version is on its way is kept too', async () => {
+  const store = fakeStore('late');
+  store.versions.push(JSON.stringify({ ...deck('A'), title: 'By the agent' }));
+  say('late', 'title', 'one');
+  store.state.reading = () => void say('late', 'body', 'two');
+  await deckSaved('late');
+  assert.deepEqual(store.words(store.versions.length), ['one', 'two']);
 });

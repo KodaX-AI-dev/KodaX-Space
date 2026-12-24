@@ -55,7 +55,10 @@ function Functions({ onChoose }: { readonly onChoose: (name: string) => void }):
     const by = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
     const items = [...list.current!.querySelectorAll('button')];
     if (event.key === 'Enter' && event.target instanceof HTMLInputElement) {
-      if (!event.nativeEvent.isComposing) items[0]?.click();
+      if (event.nativeEvent.isComposing) return;
+      // The keyboard goes to the cell, which would get the line break as well.
+      event.preventDefault();
+      items[0]?.click();
       return;
     }
     if (by === 0) return;

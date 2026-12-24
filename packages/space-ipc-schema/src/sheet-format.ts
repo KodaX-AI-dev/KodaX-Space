@@ -45,8 +45,12 @@ export interface DayParts {
 export function dayParts(serial: number): DayParts {
   // A second is the smallest step a table shows.
   const date = new Date(START + Math.round(serial * 86_400) * 1000);
+  // Excel has a day before the first, which is also that of an empty cell.
+  const isNone = serial >= 0 && serial < 1;
   return {
-    ...{ year: date.getUTCFullYear(), month: date.getUTCMonth() + 1, day: date.getUTCDate() },
+    year: isNone ? 1900 : date.getUTCFullYear(),
+    month: isNone ? 1 : date.getUTCMonth() + 1,
+    day: isNone ? 0 : date.getUTCDate(),
     ...{ weekday: date.getUTCDay(), hour: date.getUTCHours() },
     ...{ minute: date.getUTCMinutes(), second: date.getUTCSeconds() },
   };
@@ -61,7 +65,7 @@ export const nowSerial = (now = new Date()): number =>
 type Piece =
   | { readonly kind: 'text'; readonly text: string }
   | { readonly kind: 'digit' | 'date'; readonly text: string }
-  | { readonly kind: 'point' | 'group' | 'percent' | 'value' };
+  | { readonly kind: 'point' | 'group' | 'percent' | 'value' | 'power' };
 
 const COLORS: Readonly<Record<string, string>> = {
   ...{ RED: '#D13438', 红色: '#D13438', GREEN: '#1E7B4A', 绿色: '#1E7B4A' },
@@ -71,6 +75,10 @@ interface Section {
   readonly pieces: readonly Piece[];
   readonly color?: string;
   readonly isDate: boolean;
+  /** The numbers it is for, as in "[>=100]". */
+  readonly when?: { readonly sign: string; readonly than: number };
+  /** The number is shown as it is: Excel would not take this, or it is not written here. */
+  readonly odd?: 'wrong' | 'not here';
 }
 
 const DATE_CODE =
@@ -79,6 +87,9 @@ const DATE_CODE =
 function readSection(code: string): Section {
   const pieces: Piece[] = [];
   let [rest, color] = [code, undefined as string | undefined];
+  let when: Section['when'];
+  let odd: Section['odd'];
+  let inWords = false;
   const text = (words: string, length = words.length): void => {
     if (words !== '') pieces.push({ kind: 'text', text: words });
     rest = rest.slice(length);
@@ -87,6 +98,7 @@ function readSection(code: string): Section {
     const first = rest[0]!;
     if (first === '"') {
       const end = rest.indexOf('"', 1);
+      if (end < 0) odd = 'wrong';
       text(rest.slice(1, end < 0 ? undefined : end), end < 0 ? rest.length : end + 1);
     } else if (first === '\\' || first === '!') text(rest.slice(1, 2), 2);
     else if (first === '_') text(' ', 2);
@@ -98,11 +110,19 @@ function readSection(code: string): Section {
       // "[$¥-804]" is a sign with the country it belongs to.
       const money = /^\$([^-\]]*)/.exec(inside)?.[1];
       if (money) pieces.push({ kind: 'text', text: money });
-      if (/^h+$/i.test(inside)) pieces.push({ kind: 'date', text: '[h]' });
+      if (/^(?:h+|m+|s+)$/i.test(inside))
+        pieces.push({ kind: 'date', text: `[${inside[0]!.toLowerCase()}]` });
+      const test = /^(<=|>=|<>|=|<|>)(-?[\d.]+)$/.exec(inside);
+      if (test) when = { sign: test[1]!, than: Number(test[2]) };
+      // Numbers in Chinese words are not written here.
+      if (/^DBNum/i.test(inside)) inWords = true;
       rest = end < 0 ? '' : rest.slice(end + 1);
-    } else if (/^general/i.test(rest)) {
+    } else if (/^(?:general|G\/通用格式)/i.test(rest)) {
       pieces.push({ kind: 'value' });
-      rest = rest.slice(7);
+      rest = rest.replace(/^(?:general|G\/通用格式)/i, '');
+    } else if (/^E[-+]0/i.test(rest) && pieces.some((piece) => piece.kind === 'digit')) {
+      pieces.push({ kind: 'power' });
+      rest = rest.replace(/^E[-+]0+/i, '');
     } else if (first === '@') {
       pieces.push({ kind: 'value' });
       rest = rest.slice(1);
@@ -118,11 +138,20 @@ function readSection(code: string): Section {
       if (date) {
         pieces.push({ kind: 'date', text: date.toLowerCase() });
         rest = rest.slice(date.length);
-      } else text(first);
+      } else {
+        // Letters stand in quotes, and a number as a fraction is not written here.
+        if (/[a-z]/i.test(first)) odd = 'wrong';
+        else if (/^\/ ?[?#\d]/.test(rest)) odd ??= 'not here';
+        text(first);
+      }
     }
   }
-  const isDate = pieces.some((piece) => piece.kind === 'date');
-  return { pieces, isDate, ...(color ? { color } : {}) };
+  if (inWords && pieces.length === 0) pieces.push({ kind: 'value' });
+  const isDate = !odd && pieces.some((piece) => piece.kind === 'date');
+  return {
+    ...{ pieces, isDate, ...(color ? { color } : {}) },
+    ...{ ...(when ? { when } : {}), ...(odd ? { odd } : {}) },
+  };
 }
 
 const known = new Map<string, readonly Section[]>();
@@ -130,7 +159,7 @@ function sectionsOf(code: string): readonly Section[] {
   const found = known.get(code);
   if (found) return found;
   // A semicolon within quotes belongs to the words.
-  const sections = (code.match(/(?:"[^"]*"|\\.|[^;"\\])+|(?<=;|^)(?=;|$)/g) ?? ['']).map(
+  const sections = (code.match(/(?:"[^"]*(?:"|$)|\\.|[^;"\\])+|(?<=;|^)(?=;|$)/g) ?? ['']).map(
     readSection,
   );
   if (known.size > 500) known.clear();
@@ -138,6 +167,9 @@ function sectionsOf(code: string): readonly Section[] {
   return sections;
 }
 
+/** Whether Excel would take it as a number format. */
+export const isReadableFormat = (code: string): boolean =>
+  sectionsOf(code).every(({ odd }) => odd !== 'wrong');
 export const isDateFormat = (code: string | undefined): boolean =>
   code !== undefined && code !== '@' && sectionsOf(code)[0]!.isDate;
 
@@ -198,6 +230,10 @@ function dateText(serial: number, { pieces }: Section): string {
           return WEEKDAYS[at.weekday];
         case '[h]':
           return Math.floor(serial * 24 + 1e-9);
+        case '[m]':
+          return Math.floor(serial * 1440 + 1e-9);
+        case '[s]':
+          return Math.round(serial * 86_400);
         case 'hh':
           return two(hour);
         case 'h':
@@ -227,6 +263,10 @@ export function roundTo(value: number, digits: number): number {
   const [whole, by] = Math.round(moved).toExponential().split('e');
   return Math.sign(value) * Number(`${whole}e${Number(by) - digits}`);
 }
+
+/** Fifteen digits, as many as Excel keeps when a number becomes part of some words. */
+export const wholeNumber = (value: number): string =>
+  String(Number(value.toPrecision(15))).replace('e', 'E');
 
 /** At most eleven digits, as an ordinary cell shows a number. */
 export function plainNumber(value: number): string {
@@ -258,6 +298,11 @@ function numberText(value: number, { pieces }: Section): string {
               : '',
       )
       .join('');
+  if (pieces.some((piece) => piece.kind === 'power')) {
+    const places = part.filter((piece) => piece.kind === 'digit').length;
+    const [size, power] = value.toExponential(places).split('e');
+    return `${size}E${power![0]}${power!.slice(1).padStart(2, '0')}`;
+  }
   // A comma behind the last digit takes three places away; one between them sets groups of three.
   const last = digits.at(-1)!;
   const commas = pieces.flatMap((piece, at) => (piece.kind === 'group' ? [at] : []));
@@ -311,6 +356,18 @@ export interface ShownValue {
   readonly color?: string;
 }
 
+const PASSES: Readonly<Record<string, (value: number, than: number) => boolean>> = {
+  ...{ '<': (value, than) => value < than, '<=': (value, than) => value <= than },
+  ...{ '>': (value, than) => value > than, '>=': (value, than) => value >= than },
+  ...{ '=': (value, than) => value === than, '<>': (value, than) => value !== than },
+};
+/** The part of a format a number is written with: the first that is for it, or the one for its sign. */
+function sectionFor(value: number, sections: readonly Section[]): Section | undefined {
+  if (sections.some(({ when }) => when))
+    return sections.slice(0, 3).find(({ when }) => !when || PASSES[when.sign]!(value, when.than));
+  return sections[value < 0 && sections[1] ? 1 : value === 0 && sections[2] ? 2 : 0];
+}
+
 /** A value as its cell shows it. */
 export function formatValue(value: SheetValue, code?: string): ShownValue {
   if (value === null) return { text: '' };
@@ -327,14 +384,18 @@ export function formatValue(value: SheetValue, code?: string): ShownValue {
       .join('');
     return { text, ...(own.color ? { color: own.color } : {}) };
   }
-  const at = value < 0 && sections[1] ? 1 : value === 0 && sections[2] ? 2 : 0;
-  const section = sections[at]!;
+  const section = sectionFor(value, sections);
+  if (!section || section.odd) return { text: plainNumber(value) };
   const color = section.color ? { color: section.color } : {};
   if (section.isDate)
     return value < 0 ? { text: plainNumber(value) } : { text: dateText(value, section), ...color };
-  const text = numberText(value, section);
+  const text = numberText(Math.abs(value), section);
   // A section of its own for what is below zero says itself how that is shown.
-  const minus = value < 0 && at === 0 && /[1-9]/.test(text);
+  const { when } = section;
+  const isOwn = when
+    ? when.sign.startsWith('<') && when.than <= 0
+    : section === sections[1] && !sections[0]!.when;
+  const minus = value < 0 && !isOwn && /[1-9]/.test(text);
   return { text: minus ? `-${text}` : text, ...color };
 }
 
@@ -375,6 +436,12 @@ const isDay = (year: number, month: number, day: number): boolean => {
 };
 
 function typedDay(text: string, year: number): TypedValue | null {
+  const long = /^(\d{2,4})[:：]([0-5]\d)(?:[:：]([0-5]\d))?$/.exec(text);
+  if (long && Number(long[1]) >= 24)
+    return {
+      value: (Number(long[1]) * 3600 + Number(long[2]) * 60 + Number(long[3] ?? 0)) / 86_400,
+      format: long[3] ? '[h]:mm:ss' : '[h]:mm',
+    };
   const time = /(?:^|[ T])(\d{1,2})[:：](\d{2})(?:[:：](\d{2}))?$/.exec(text);
   const clock =
     time && Number(time[1]) < 24 && Number(time[2]) < 60 && Number(time[3] ?? 0) < 60
@@ -416,6 +483,9 @@ export function typedValue(typed: string, year = new Date().getFullYear()): Type
   if (text === '') return { value: null };
   if (typed.startsWith("'")) return { value: typed.slice(1) };
   if (/^(?:true|false)$/i.test(text)) return { value: text.toLowerCase() === 'true' };
+  // As in accounts; "(1)" alone counts something off.
+  const owed = /^\(([¥￥$€£]?(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+\.\d{2}))\)$/.exec(text)?.[1];
+  if (owed) return typedValue(`-${owed}`);
   const number =
     /^([-+]?)([¥￥$€£]?)([-+]?)((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)(e[-+]?\d+)?\s*(%?)$/i.exec(
       text,
@@ -425,8 +495,8 @@ export function typedValue(typed: string, year = new Date().getFullYear()): Type
     const bare = digits!.replaceAll(',', '');
     const [whole = '', part] = bare.split('.');
     const isCode = (/^0\d/.test(whole) || whole.length > 15) && !sign && !percent;
-    if (!isCode && !(before && behind)) {
-      const size = Number(`${bare}${power ?? ''}`);
+    const size = Number(`${bare}${power ?? ''}`);
+    if (!isCode && !(before && behind) && Number.isFinite(size)) {
       const value = (before === '-' || behind === '-' ? -size : size) / (percent ? 100 : 1);
       const places = part ? `.${'0'.repeat(part.length)}` : '';
       const group = digits!.includes(',') || sign ? '#,##0' : '0';
@@ -436,6 +506,14 @@ export function typedValue(typed: string, year = new Date().getFullYear()): Type
     }
   }
   return typedDay(text, year) ?? { value: typed };
+}
+
+/** The number words stand for within a formula, where zeros in front make no difference. */
+export function numberIn(words: string): number | null {
+  const plain = words.trim().replaceAll(',', '');
+  if (/^[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?$/i.test(plain)) return Number(plain);
+  const { value } = typedValue(words.trim());
+  return typeof value === 'number' ? value : null;
 }
 
 /** The same in a cell that shows its numbers a certain way: 5 is 5 % there, and 12/25 is a day. */

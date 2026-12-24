@@ -1,28 +1,52 @@
 // What rules and filters come to: which cells stand out, and which rows are out of sight.
 
-import { compareValues, SheetCalc } from './sheet-calc.js';
+import type { SheetCalc } from './sheet-calc.js';
+import { compareValues } from './sheet-values.js';
 import { SheetError, typedValue, type SheetValue } from './sheet-format.js';
+import { copiedFormula } from './sheet-formula.js';
 import { isInside, parseArea, type Area } from './sheet-refs.js';
 import { sheetColor, sheetStyle, type SheetStyle } from './sheet-styles.js';
 import type { SheetRule, SheetTab, SheetTest } from './sheets.js';
 
+/** What a value is held against, by how far a cell is from the first one of the rule. */
+type Target = (down: number, across: number) => SheetValue;
 /** Days and numbers may be written as people write them; "=" makes it a formula. */
-function wanted(calc: SheetCalc, tab: number, value: string | number | undefined): SheetValue {
-  if (typeof value !== 'string') return value ?? null;
-  return value.startsWith('=') ? calc.read(value.slice(1), tab) : typedValue(value).value;
+function wanted(
+  calc: SheetCalc,
+  tab: number,
+  value: string | number | undefined,
+  { r1, c1 }: Pick<Area, 'r1' | 'c1'>,
+): Target {
+  if (typeof value !== 'string' || !value.startsWith('=')) {
+    const known = typeof value === 'string' ? typedValue(value).value : (value ?? null);
+    return () => known;
+  }
+  const formula = value.slice(1);
+  // One that does not go along comes to the same for every cell.
+  const isStill = copiedFormula(formula, 1, 1) === formula;
+  let known: SheetValue | undefined;
+  return (down, across) =>
+    isStill
+      ? (known ??= calc.read(formula, tab, r1, c1))
+      : calc.read(copiedFormula(formula, down, across), tab, r1 + down, c1 + across);
 }
 
-/** Whether a value passes; `all` are the values it stands among. */
+/** Whether a value passes; `all` are the values it stands among, `first` where the rule begins. */
 export function sheetTest(
   calc: SheetCalc,
   tab: number,
   test: SheetTest,
   all: () => readonly SheetValue[],
-): (value: SheetValue, shown: () => string) => boolean {
-  const target = wanted(calc, tab, test.value);
+  first: Pick<Area, 'r1' | 'c1'> = { r1: 0, c1: 0 },
+): (value: SheetValue, shown: () => string, down?: number, across?: number) => boolean {
+  const target = wanted(calc, tab, test.value, first);
   const numbers = (): number[] => all().filter((item): item is number => typeof item === 'number');
-  const isAlike = (value: SheetValue): boolean =>
-    value !== null && !(value instanceof SheetError) && typeof value === typeof target;
+  const against =
+    (passes: (by: number) => boolean) =>
+    (value: SheetValue, _: () => string, down = 0, across = 0): boolean =>
+      value !== null && passes(compareValues(value, target(down, across)));
+  const isAlike = (value: SheetValue, other: SheetValue): boolean =>
+    value !== null && !(value instanceof SheetError) && typeof value === typeof other;
   switch (test.is) {
     case 'empty':
       return (value) => value === null || value === '';
@@ -34,9 +58,15 @@ export function sheetTest(
       return (_, shown) => shown().toLowerCase().includes(words) === (test.is === 'contains');
     }
     case 'between': {
-      const to = wanted(calc, tab, test.to);
-      return (value) =>
-        isAlike(value) && compareValues(value, target) >= 0 && compareValues(value, to) <= 0;
+      const to = wanted(calc, tab, test.to, first);
+      return (value, _, down = 0, across = 0) => {
+        const from = target(down, across);
+        return (
+          isAlike(value, from) &&
+          compareValues(value, from) >= 0 &&
+          compareValues(value, to(down, across)) <= 0
+        );
+      };
     }
     case 'twice': {
       const counts = new Map<string, number>();
@@ -48,7 +78,7 @@ export function sheetTest(
     case 'top':
     case 'bottom': {
       const list = numbers().sort((a, b) => (test.is === 'top' ? b - a : a - b));
-      const last = list[Math.max(1, Math.trunc(Number(target) || 10)) - 1] ?? list.at(-1);
+      const last = list[Math.max(1, Math.trunc(Number(target(0, 0)) || 10)) - 1] ?? list.at(-1);
       return (value) =>
         typeof value === 'number' &&
         last !== undefined &&
@@ -62,9 +92,9 @@ export function sheetTest(
         typeof value === 'number' && (test.is === 'above' ? value > middle : value < middle);
     }
     case 'eq':
-      return (value) => value !== null && compareValues(value, target) === 0;
+      return against((by) => by === 0);
     case 'ne':
-      return (value) => value !== null && compareValues(value, target) !== 0;
+      return against((by) => by !== 0);
     default: {
       const passes = {
         gt: (by: number) => by > 0,
@@ -72,7 +102,10 @@ export function sheetTest(
         lt: (by: number) => by < 0,
         le: (by: number) => by <= 0,
       }[test.is];
-      return (value) => isAlike(value) && passes(compareValues(value, target));
+      return (value, _, down = 0, across = 0) => {
+        const other = target(down, across);
+        return isAlike(value, other) && passes(compareValues(value, other));
+      };
     }
   }
 }
@@ -139,7 +172,7 @@ function ruleLook(calc: SheetCalc, tab: number, rule: SheetRule, style: SheetSty
     };
   }
   if (!rule.when || !rule.look) return () => null;
-  const test = sheetTest(calc, tab, rule.when, all);
+  const test = sheetTest(calc, tab, rule.when, all, area);
   const { color, fill, bold, strike } = rule.look;
   const look: RuledLook = {
     ...(bold ? { bold } : {}),
@@ -147,7 +180,10 @@ function ruleLook(calc: SheetCalc, tab: number, rule: SheetRule, style: SheetSty
     ...(color ? { color: sheetColor(color, style) } : {}),
     ...(fill ? { fill: sheetColor(fill, style) } : {}),
   };
-  return (r, c) => (test(calc.value(tab, r, c), () => calc.shown(tab, r, c).text) ? look : null);
+  return (r, c) => {
+    const shown = (): string => calc.shown(tab, r, c).text;
+    return test(calc.value(tab, r, c), shown, r - area.r1, c - area.c1) ? look : null;
+  };
 }
 
 /** What the rules of a table make of each cell. The first one that says something about it counts. */

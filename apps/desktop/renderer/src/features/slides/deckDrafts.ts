@@ -154,12 +154,14 @@ const joined = (first: Unsaved, second: Unsaved): Unsaved =>
   first === 'whole' || second === 'whole' ? 'whole' : [...(first ?? []), ...(second ?? [])];
 
 /** Someone else saved first: their version, with the unsaved edits on top where they still apply. */
-async function catchUp(bridge: KodaXSpaceBridge, id: string, unsaved: Unsaved): Promise<void> {
+async function catchUp(bridge: KodaXSpaceBridge, id: string, sent: Unsaved): Promise<void> {
   const latest = await bridge.invoke('artifact.read', { id });
   const deck = latest.ok ? parseSlideDeck(latest.data.content ?? '') : null;
   if (!latest.ok || !deck) throw new Error(latest.ok ? 'unreadable deck' : latest.error.message);
   const sitting = sittingOf(id);
   const known = draftOf(id)!;
+  // Also what was done while the other version was on its way here.
+  const unsaved = joined(sent, sitting.unsaved);
   const theirs = {
     ...withPast(known, deck),
     version: latest.data.version,
@@ -202,7 +204,7 @@ async function save(id: string): Promise<void> {
       });
       if (!result.ok) throw new Error(result.error.message);
       if (result.data.outdated) {
-        await catchUp(bridge, id, joined(sent, sitting.unsaved));
+        await catchUp(bridge, id, sent);
         continue;
       }
       sitting.own = result.data.version;

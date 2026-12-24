@@ -357,7 +357,7 @@ test('a workbook that starts from an Excel file of the user, which stays as it w
     const own = page.getByTestId('sheet-from-file');
     await expect(own).toContainText('orders 2026.xlsx');
     await own.click();
-    const { line, click, cell } = tableOf(page);
+    const { box, line, click, cell } = tableOf(page);
     await expect(cell('Orders')).toBeVisible({ timeout: 30_000 });
     await click('B4');
     await expect(line).toHaveValue('=SUM(B2:B3)');
@@ -365,6 +365,35 @@ test('a workbook that starts from an Excel file of the user, which stays as it w
     await page.keyboard.type('20');
     await page.keyboard.press('Enter');
     await expect(cell('50')).toBeVisible();
+
+    // A row put in above the total is counted in it.
+    await page.mouse.click((await box('B4')).cx, (await box('B4')).cy, { button: 'right' });
+    await page.getByRole('button', { name: 'Insert 1 rows above' }).click();
+    await click('B4');
+    await page.keyboard.type('8');
+    await page.keyboard.press('Enter');
+    await expect(line).toHaveValue('=SUM(B2:B4)');
+    await expect(cell('58')).toBeVisible();
+
+    // What is being typed stays in its cell when another table comes up, and the keys go there.
+    await click('A6');
+    await page.keyboard.type('note');
+    await page.getByRole('button', { name: 'New table' }).click();
+    await expect(page.locator('.sheet-tab')).toHaveCount(2);
+    await page.keyboard.type('hello');
+    await page.keyboard.press('Enter');
+    await expect(cell('hello')).toBeVisible();
+    await page.locator('.sheet-tab', { hasText: 'Orders' }).locator('button').first().click();
+    await click('A6');
+    await expect(line).toHaveValue('note');
+
+    // A function is found by what it does.
+    await click('C2');
+    await page.getByRole('button', { name: 'Find a function' }).click();
+    await page.getByPlaceholder('What to work out').fill('average');
+    await page.keyboard.press('Enter');
+    await expect(line).toHaveValue('=AVERAGE(');
+    await page.keyboard.press('Escape');
     expect(Buffer.compare(await readFile(file), bytes)).toBe(0);
   } finally {
     await space.close();

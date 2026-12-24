@@ -4,9 +4,12 @@ import {
   areaOf,
   cellName,
   holds,
+  isWholeColumns,
+  isWholeRows,
   joinAreas,
   MAX_SHEET_COLUMNS,
   MAX_SHEET_ROWS,
+  mergeAt,
   overlap,
   parseArea,
   type Area,
@@ -58,6 +61,20 @@ export const wholeColumns = (from: number, to: number): Area => ({
   ...{ c1: Math.min(from, to), c2: Math.max(from, to), r1: 0, r2: MAX_SHEET_ROWS - 1 },
 });
 
+/** Whole columns or rows that are selected, with one more or less of them; null for cells. */
+export function widened({ area, active }: SheetPick, way: Way): SheetPick | null {
+  const by = way === 'up' || way === 'left' ? -1 : 1;
+  const isAcross = way === 'left' || way === 'right';
+  if (isAcross ? !isWholeColumns(area) : !isWholeRows(area)) return null;
+  const [from, first, last] = isAcross
+    ? [active.c, area.c1, area.c2]
+    : [active.r, area.r1, area.r2];
+  const most = (isAcross ? MAX_SHEET_COLUMNS : MAX_SHEET_ROWS) - 1;
+  const to = Math.max(0, Math.min(most, (from === first ? last : first) + by));
+  const next = isAcross ? wholeColumns(from, to) : wholeRows(from, to);
+  return { area: next, active, far: isAcross ? { r: 0, c: to } : { r: to, c: 0 } };
+}
+
 export type Way = 'up' | 'down' | 'left' | 'right';
 export const ARROWS: Readonly<Record<string, Way>> = {
   ...{ ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' },
@@ -105,6 +122,7 @@ export function cellBeside(
 
 /** The next cell within a selection of several, row by row or column by column. */
 export function nextWithin(
+  tab: SheetTab,
   pick: SheetPick,
   geometry: Geometry,
   down: boolean,
@@ -121,7 +139,10 @@ export function nextWithin(
     const at = down
       ? { r: area.r1 + (place % rows), c: area.c1 + Math.floor(place / rows) }
       : { r: area.r1 + Math.floor(place / columns), c: area.c1 + (place % columns) };
-    if (geometry.rows.size(at.r) > 0 && geometry.columns.size(at.c) > 0) return at;
+    // Of joined cells only the first one takes anything.
+    const joined = mergeAt(tab, at.r, at.c);
+    const isBehind = joined !== null && (joined.r1 !== at.r || joined.c1 !== at.c);
+    if (!isBehind && geometry.rows.size(at.r) > 0 && geometry.columns.size(at.c) > 0) return at;
   }
   return active;
 }

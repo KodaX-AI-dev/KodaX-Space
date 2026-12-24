@@ -4,12 +4,14 @@
 import {
   areaName,
   cellName,
+  copiedFormula,
   formulaTokens,
   isDateFormat,
   plainFormula,
   refArea,
   refText,
   SHEET_FORMATS,
+  SheetFormulaError,
   tabRef,
   typedValue,
   type Area,
@@ -20,6 +22,8 @@ import {
 
 export interface SheetTypingState {
   readonly tab: string;
+  /** How often the rows and columns of that table had moved when this was begun. */
+  readonly shape: number;
   readonly at: CellAt;
   readonly text: string;
   /** After F2 or a double click the arrows move within the text; otherwise they leave the cell. */
@@ -184,6 +188,17 @@ export function heldNext(
     at = end;
   }
   return null;
+}
+
+/** The formula as it reads some rows and columns further on. One that cannot be read stays. */
+export function formulaFor(text: string, rows: number, columns: number): string {
+  if (!isFormula(text) || (rows === 0 && columns === 0)) return text;
+  try {
+    return `=${copiedFormula(plainFormula(text.trim()).slice(1), rows, columns)}`;
+  } catch (error) {
+    if (error instanceof SheetFormulaError) return text;
+    throw error;
+  }
 }
 
 /** Puts in the brackets that are still missing at the end. */

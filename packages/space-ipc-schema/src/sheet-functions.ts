@@ -1,12 +1,23 @@
 // The functions a formula can use. They take what Excel and WPS take and say what those say, so a
 // saved file comes to the same numbers when it is opened there.
 
-import { asNumber, asText, asTruth, CellRange, compareValues, FormulaRun } from './sheet-calc.js';
-import type { FormulaResult } from './sheet-calc.js';
+import {
+  asNumber,
+  asText,
+  asTruth,
+  CellRange,
+  compareValues,
+  fifteen,
+  raised,
+  type FormulaResult,
+  type SheetTable,
+} from './sheet-values.js';
+import type { FormulaRun } from './sheet-calc.js';
 import {
   dayParts,
   daySerial,
   formatValue,
+  numberIn,
   roundTo,
   SHEET_ERRORS,
   SheetError,
@@ -19,29 +30,65 @@ type Args = readonly FormulaNode[];
 type SheetFunction = (args: Args, run: FormulaRun) => FormulaResult;
 
 const { divide, missing, number: noNumber, ref: noRef, value: noValue } = SHEET_ERRORS;
+const fail = (error: SheetError): never => {
+  throw error;
+};
 const need = (ok: boolean, error: SheetError = noValue): void => {
   if (!ok) throw error;
 };
 
-/** The numbers in what was given. Words within cells are passed over; an error is not. */
-function numbers(args: Args, run: FormulaRun): number[] {
-  return args.flatMap((arg) => {
+/** Goes through all that was given: every filled cell, and what stands there by itself. */
+function visit(
+  args: Args,
+  run: FormulaRun,
+  act: (value: SheetValue, isWithin: boolean) => void,
+): void {
+  for (const arg of args) {
+    const value = run.all(arg);
+    if (value instanceof CellRange) value.visit((item) => act(item, true));
+    else if (Array.isArray(value)) value.forEach((row) => row.forEach((item) => act(item, true)));
+    else act(value, false);
+  }
+}
+function values(args: Args, run: FormulaRun): SheetValue[] {
+  const list: SheetValue[] = [];
+  visit(args, run, (item) => list.push(item));
+  return list;
+}
+/** The numbers in a range, which many rows may ask for one after another. An error is not passed over. */
+function numbersIn(range: CellRange): readonly number[] {
+  const make = (): number[] => {
+    const list: number[] = [];
+    range.visit((item) => {
+      if (item instanceof SheetError) throw item;
+      if (typeof item === 'number') list.push(item);
+    });
+    return list;
+  };
+  return range.calc.keep(range, 'numbers', make) ?? make();
+}
+/** The numbers in what was given. Words within cells are passed over. */
+function numbers(args: Args, run: FormulaRun): readonly number[] {
+  const lists = args.flatMap((arg): (readonly number[])[] => {
     if (arg.t === 'none') return [];
     const value = run.all(arg);
-    if (value instanceof CellRange || Array.isArray(value)) {
-      const grid = value instanceof CellRange ? value.grid() : value;
-      return grid.flatMap((row) =>
-        row.flatMap((item) => {
-          if (item instanceof SheetError) throw item;
-          return typeof item === 'number' ? [item] : [];
-        }),
-      );
-    }
-    return [asNumber(value)];
+    if (value instanceof CellRange) return [numbersIn(value)];
+    if (!Array.isArray(value)) return [[asNumber(value)]];
+    return value.map((row) =>
+      row.filter((item): item is number => {
+        if (item instanceof SheetError) throw item;
+        return typeof item === 'number';
+      }),
+    );
   });
+  return lists.length === 1 ? lists[0]! : lists.flat();
 }
-const values = (args: Args, run: FormulaRun): SheetValue[] =>
-  args.flatMap((arg) => run.grid(arg).flat());
+function sortedIn(node: FormulaNode | undefined, run: FormulaRun): readonly number[] {
+  need(node !== undefined);
+  const value = run.all(node!);
+  const make = (): number[] => sorted(numbers([node!], run));
+  return (value instanceof CellRange && value.calc.keep(value, 'sorted', make)) || make();
+}
 
 const sum = (list: readonly number[]): number => {
   // Money added up a thousand times should not end in a tiny rest.
@@ -63,16 +110,16 @@ const spread = (list: readonly number[], less: 0 | 1): number => {
   return sum(list.map((item) => (item - middle) ** 2)) / (list.length - less);
 };
 const sorted = (list: readonly number[]): number[] => [...list].sort((a, b) => a - b);
-function percentile(list: readonly number[], share: number): number {
-  need(list.length > 0 && share >= 0 && share <= 1, noNumber);
-  const all = sorted(list);
+/** The list is in rising order. */
+function percentile(all: readonly number[], share: number): number {
+  need(all.length > 0 && share >= 0 && share <= 1, noNumber);
   const at = (all.length - 1) * share;
   const [low, high] = [all[Math.floor(at)]!, all[Math.ceil(at)]!];
   return low + (high - low) * (at - Math.floor(at));
 }
 
 const overNumbers =
-  (act: (list: number[]) => number): SheetFunction =>
+  (act: (list: readonly number[]) => number): SheetFunction =>
   (args, run) =>
     act(numbers(args, run));
 const ofNumber =
@@ -98,26 +145,33 @@ const ofValue =
 // ---- what a cell is asked, as in ">=100" or "张*"
 
 const escaped = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-/** Words with * and ? in them as a pattern; null when there are none. */
-function pattern(text: string): RegExp | null {
-  if (!/[*?]/.test(text)) return null;
+/** Words with * and ? in them as a pattern, of the whole or of a part; null when there are none. */
+function pattern(text: SheetValue, isPart = false): RegExp | null {
+  if (typeof text !== 'string' || !/[*?]/.test(text)) return null;
   const source = text.replace(/~[*?~]|[*?]|[^*?~]+|~/g, (part) =>
     part === '*' ? '.*' : part === '?' ? '.' : escaped(part.replace(/^~(?=.)/, '')),
   );
-  return new RegExp(`^${source}$`, 'is');
+  return new RegExp(isPart ? source : `^${source}$`, 'is');
 }
 
-export function criterion(asked: SheetValue): (value: SheetValue) => boolean {
-  if (asked instanceof SheetError) return (value) => value === asked;
-  if (typeof asked !== 'string')
-    return (value) => (asked === null ? value === 0 : sameKind(value, asked));
+interface Asked {
+  readonly sign: string;
+  readonly target: SheetValue;
+  readonly like: RegExp | null;
+}
+function askedFor(asked: SheetValue): Asked {
+  if (typeof asked !== 'string') return { sign: '', target: asked ?? 0, like: null };
   const [, sign = '', rest = ''] = /^(<=|>=|<>|=|<|>)?(.*)$/s.exec(asked)!;
   const target = rest === '' ? '' : typedValue(rest).value;
+  return { sign, target, like: pattern(target) };
+}
+export function criterion(asked: SheetValue): (value: SheetValue) => boolean {
+  if (asked instanceof SheetError) return (value) => value === asked;
+  const { sign, target, like } = askedFor(asked);
   if (sign === '' || sign === '=' || sign === '<>') {
-    const like = typeof target === 'string' ? pattern(target) : null;
     const same = (value: SheetValue): boolean =>
       target === ''
-        ? value === null || (sign !== '=' && value === '')
+        ? value === null || (sign === '' && value === '')
         : like
           ? typeof value === 'string' && like.test(value)
           : sameKind(value, target);
@@ -131,41 +185,85 @@ export function criterion(asked: SheetValue): (value: SheetValue) => boolean {
   };
 }
 /** "5" typed as words and the number 5 count as the same when something is looked for. */
-const sameKind = (value: SheetValue, target: SheetValue): boolean =>
-  value !== null &&
-  !(value instanceof SheetError) &&
-  (compareValues(value, target) === 0 ||
-    (typeof value === 'string' &&
-      typeof target === 'number' &&
-      Number(value) === target &&
-      value.trim() !== ''));
+const sameKind = (value: SheetValue, target: SheetValue): boolean => {
+  if (value === null || value instanceof SheetError) return false;
+  if (typeof value === typeof target) return compareValues(value, target) === 0;
+  return typeof target === 'number' && typeof value === 'string' && numberOf(value) === target;
+};
+const numberOf = (words: string): number => (words.trim() === '' ? NaN : Number(words));
 
+/** Where each value stands in a range, by its place from the first cell on, row by row. */
+interface Places {
+  readonly same: ReadonlyMap<SheetValue, readonly number[]>;
+  /** Numbers that were typed as words. */
+  readonly words: ReadonlyMap<number, readonly number[]>;
+}
+/** Values that count as the same have the same key. */
+const keyOf = (value: SheetValue): SheetValue =>
+  typeof value === 'number'
+    ? fifteen(value)
+    : typeof value === 'string'
+      ? value.toLowerCase()
+      : value;
+function placesIn(range: CellRange): Places {
+  const [same, words] = [new Map<SheetValue, number[]>(), new Map<number, number[]>()];
+  const add = <K>(map: Map<K, number[]>, key: K, place: number): void => {
+    const known = map.get(key);
+    if (known) known.push(place);
+    else map.set(key, [place]);
+  };
+  const { asked, width } = range;
+  range.visit((value, r, c) => {
+    if (value === null || value instanceof SheetError) return;
+    const place = (r - asked.r1) * width + c - asked.c1;
+    add(same, keyOf(value), place);
+    if (typeof value === 'string' && !Number.isNaN(numberOf(value)))
+      add(words, numberOf(value), place);
+  });
+  return { same, words };
+}
+const placesOf = (range: CellRange): Places | null =>
+  range.calc.keep(range, 'places', () => placesIn(range));
+
+const NOWHERE: readonly number[] = [];
+/** The places in a range of what is asked for. */
+function matching(range: CellRange, asked: SheetValue): readonly number[] {
+  const test = criterion(asked);
+  const { sign, target, like } = askedFor(asked);
+  const isPlain = (sign === '' || sign === '=') && target !== '' && !like;
+  const known = isPlain && !(asked instanceof SheetError) ? placesOf(range) : null;
+  if (known) {
+    const same = known.same.get(keyOf(target)) ?? NOWHERE;
+    const words = (typeof target === 'number' && known.words.get(target)) || NOWHERE;
+    return words.length === 0 ? same : [...same, ...words].sort((a, b) => a - b);
+  }
+  // The cells below the last filled one are empty, which may be what is asked for.
+  const size = (test(null) ? range.height : range.filled) * range.width;
+  const hits: number[] = [];
+  for (let place = 0; place < size; place += 1) if (test(valueAt(range, place))) hits.push(place);
+  return hits;
+}
+const valueAt = (range: CellRange, place: number): SheetValue =>
+  range.at(Math.floor(place / range.width), place % range.width);
+
+const rangeIn = (node: FormulaNode, run: FormulaRun): CellRange => {
+  const range = run.all(node);
+  return range instanceof CellRange ? range : fail(noValue);
+};
 /** The places where every one of the pairs "cells, what is asked" holds. */
 function passing(
   pairs: Args,
   run: FormulaRun,
-): { readonly hits: number[]; readonly width: number } {
-  need(pairs.length >= 2 && pairs.length % 2 === 0);
-  let [hits, size, width]: [number[] | null, number, number] = [null, 0, 1];
-  for (let at = 0; at < pairs.length; at += 2) {
-    const range = run.all(pairs[at]!);
-    need(range instanceof CellRange);
-    const { asked, area } = range as CellRange;
-    width = asked.c2 - asked.c1 + 1;
-    const cells = (range as CellRange).grid();
-    // The cells beyond the last filled one are empty; one of them can still be what is asked for.
-    const height = area.r2 - area.r1 + 1;
-    need(size === 0 || size === (asked.r2 - asked.r1 + 1) * width);
-    size = (asked.r2 - asked.r1 + 1) * width;
+): { readonly hits: readonly number[]; readonly width: number } {
+  const first = rangeIn(pairs[0]!, run);
+  let hits = matching(first, run.one(pairs[1]!));
+  for (let at = 2; at < pairs.length; at += 2) {
+    const range = rangeIn(pairs[at]!, run);
+    need(range.width === first.width && range.height === first.height);
     const test = criterion(run.one(pairs[at + 1]!));
-    const last = Math.min(asked.r2 - asked.r1 + 1, Math.max(height, 0));
-    const passes = (index: number): boolean =>
-      test(cells[Math.floor(index / width)]?.[index % width] ?? null);
-    hits = hits
-      ? hits.filter(passes)
-      : Array.from({ length: last * width }, (_, index) => index).filter(passes);
+    hits = hits.filter((place) => test(valueAt(range, place)));
   }
-  return { hits: hits ?? [], width };
+  return { hits, width: first.width };
 }
 function picked(
   node: FormulaNode,
@@ -173,95 +271,113 @@ function picked(
   width: number,
   run: FormulaRun,
 ): number[] {
-  const range = run.all(node);
-  need(range instanceof CellRange);
-  const { calc, tab, asked } = range as CellRange;
-  return hits.flatMap((index) => {
-    const value = calc.value(tab, asked.r1 + Math.floor(index / width), asked.c1 + (index % width));
+  const range = rangeIn(node, run);
+  const list: number[] = [];
+  for (const place of hits) {
+    const value = range.at(Math.floor(place / width), place % width);
     if (value instanceof SheetError) throw value;
-    return typeof value === 'number' ? [value] : [];
-  });
+    if (typeof value === 'number') list.push(value);
+  }
+  return list;
 }
 /** SUMIF and its like: the cells to add up come last there, and first in SUMIFS. */
 const ifOne =
   (act: (list: number[]) => number): SheetFunction =>
   ([range, asked, source], run) => {
-    need(range !== undefined && asked !== undefined);
     const { hits, width } = passing([range!, asked!], run);
     return act(picked(source ?? range!, hits, width, run));
   };
 const ifAll =
   (act: (list: number[]) => number): SheetFunction =>
   ([source, ...pairs], run) => {
-    need(source !== undefined);
     const { hits, width } = passing(pairs, run);
     return act(picked(source!, hits, width, run));
   };
 
 // ---- looking things up
 
-function found(list: readonly SheetValue[], wanted: SheetValue, mode: number): number {
+type List = CellRange | readonly SheetValue[];
+function listed(list: List): readonly SheetValue[] {
+  if (!(list instanceof CellRange)) return list;
+  const make = (): SheetValue[] => {
+    const all: SheetValue[] = [];
+    list.visit((value) => all.push(value));
+    return all;
+  };
+  return list.calc.keep(list, 'cells', make) ?? make();
+}
+/** Where the very same value stands, or one like the pattern; the first one or the last. */
+function findSame(list: List, wanted: SheetValue, like: RegExp | null, isLast = false): number {
   if (wanted instanceof SheetError) throw wanted;
-  if (mode === 0) {
-    const like = typeof wanted === 'string' ? pattern(wanted) : null;
-    return list.findIndex((item) =>
-      like
-        ? typeof item === 'string' && like.test(item)
-        : item !== null && !(item instanceof SheetError) && compareValues(item, wanted) === 0,
-    );
-  }
-  // The largest that is not above it in a rising list, or the smallest not below it in a falling one.
+  const target = wanted ?? 0;
+  const known = !like && list instanceof CellRange ? placesOf(list) : null;
+  if (known) return known.same.get(keyOf(target))?.at(isLast ? -1 : 0) ?? -1;
+  const all = listed(list);
+  const isIt = (item: SheetValue): boolean =>
+    like
+      ? typeof item === 'string' && like.test(item)
+      : typeof item === typeof target && compareValues(item, target) === 0;
+  if (!isLast) return all.findIndex(isIt);
+  for (let at = all.length - 1; at >= 0; at -= 1) if (isIt(all[at]!)) return at;
+  return -1;
+}
+/** The largest that is not above it in a rising list, or the smallest not below it in a falling one. */
+function findNear(list: List, wanted: SheetValue, isRising: boolean): number {
+  if (wanted instanceof SheetError) throw wanted;
   let last = -1;
-  for (let at = 0; at < list.length; at += 1) {
-    const item = list[at]!;
+  const all = listed(list);
+  for (let at = 0; at < all.length; at += 1) {
+    const item = all[at]!;
     if (item === null || item instanceof SheetError || typeof item !== typeof wanted) continue;
     const by = compareValues(item, wanted);
-    if (mode > 0 ? by <= 0 : by >= 0) last = at;
+    if (isRising ? by <= 0 : by >= 0) last = at;
     else break;
   }
   return last;
+}
+/** The one closest to it from below or from above, in whatever order they are. */
+function findClosest(list: List, wanted: SheetValue, isBelow: boolean): number {
+  const all = listed(list);
+  let best = -1;
+  all.forEach((item, at) => {
+    if (typeof item !== typeof wanted || item === null || item instanceof SheetError) return;
+    const by = compareValues(item, wanted) * (isBelow ? 1 : -1);
+    if (by > 0) return;
+    if (best < 0 || compareValues(item, all[best]!) * (isBelow ? 1 : -1) > 0) best = at;
+  });
+  return best;
 }
 
 const lookup =
   (across: boolean): SheetFunction =>
   ([wanted, table, index, near], run) => {
-    need(wanted !== undefined && index !== undefined);
-    const grid = run.grid(table);
+    const source = run.table(table);
     const place = Math.trunc(run.number(index)) - 1;
     need(place >= 0);
-    need(place < (across ? grid.length : (grid[0]?.length ?? 0)), noRef);
-    const list = across ? (grid[0] ?? []) : grid.map((row) => row[0] ?? null);
-    const at = found(list, run.one(wanted!), run.truth(near, true) ? 1 : 0);
+    need(place < (across ? source.height : source.width), noRef);
+    const [list, target] = [source.line(across), run.one(wanted!)];
+    const at = run.truth(near, true)
+      ? findNear(list, target, true)
+      : findSame(list, target, pattern(target));
     need(at >= 0, missing);
-    return (across ? grid[place]![at] : grid[at]![place]) ?? 0;
+    return (across ? source.at(place, at) : source.at(at, place)) ?? 0;
   };
+/** The only row of a table, or its first column. */
+const lineOf = (table: SheetTable): List => table.line(table.height === 1);
 
-const xlookup: SheetFunction = ([wanted, where, from, otherwise, mode], run) => {
-  need(wanted !== undefined && from !== undefined);
-  const grid = run.grid(where);
-  const flat = grid.length === 1 ? grid[0]! : grid.map((row) => row[0] ?? null);
-  const target = run.one(wanted!);
-  const how = run.number(mode, 0);
-  let at = found(flat, target, 0);
-  if (at < 0 && (how === -1 || how === 1)) {
-    const near = flat
-      .map((item, index) => ({ item, index }))
-      .filter(
-        ({ item }) =>
-          item !== null &&
-          !(item instanceof SheetError) &&
-          typeof item === typeof target &&
-          (how === -1 ? compareValues(item, target) < 0 : compareValues(item, target) > 0),
-      )
-      .sort((a, b) => compareValues(a.item, b.item) * -how);
-    at = near.at(-1)?.index ?? -1;
-  }
+const xlookup: SheetFunction = ([wanted, where, from, otherwise, mode, order], run) => {
+  const table = run.table(where);
+  const [list, target] = [lineOf(table), run.one(wanted!)];
+  const [how, way] = [run.number(mode, 0), run.number(order, 1)];
+  need([0, -1, 1, 2].includes(how) && [1, -1, 2, -2].includes(way));
+  let at = findSame(list, target, how === 2 ? pattern(target) : null, way < 0);
+  if (at < 0 && (how === -1 || how === 1)) at = findClosest(list, target, how === -1);
   if (at < 0) {
     if (otherwise && otherwise.t !== 'none') return run.one(otherwise);
     throw missing;
   }
-  const values = run.grid(from);
-  return (grid.length === 1 && values.length === 1 ? values[0]![at] : values[at]?.[0]) ?? 0;
+  const values = run.table(from);
+  return (table.height === 1 && values.height === 1 ? values.at(0, at) : values.at(at, 0)) ?? 0;
 };
 
 const index: SheetFunction = ([table, row, column], run) => {
@@ -286,26 +402,16 @@ const index: SheetFunction = ([table, row, column], run) => {
 };
 
 const placeIn: SheetFunction = ([wanted, where, mode], run) => {
-  need(wanted !== undefined);
-  const grid = run.grid(where);
-  const flat = grid.length === 1 ? grid[0]! : grid.map((row) => row[0] ?? null);
-  const at = found(flat, run.one(wanted!), run.number(mode, 1));
+  const [list, target] = [lineOf(run.table(where)), run.one(wanted!)];
+  const how = run.number(mode, 1);
+  const at = how === 0 ? findSame(list, target, pattern(target)) : findNear(list, target, how > 0);
   need(at >= 0, missing);
   return at + 1;
 };
 
 // ---- days
 
-const dayOf = (value: SheetValue): number => {
-  if (typeof value !== 'string') return asNumber(value);
-  const typed = typedValue(value).value;
-  need(typeof typed === 'number');
-  return typed as number;
-};
-const day = (node: FormulaNode | undefined, run: FormulaRun): number => {
-  need(node !== undefined);
-  return dayOf(run.one(node!));
-};
+const day = (node: FormulaNode | undefined, run: FormulaRun): number => run.number(node);
 const ofDay =
   (act: (parts: ReturnType<typeof dayParts>) => number): SheetFunction =>
   ([a], run) =>
@@ -343,12 +449,21 @@ function between(from: number, to: number, unit: string): number {
 
 const freeDays = (node: FormulaNode | undefined, run: FormulaRun): ReadonlySet<number> =>
   new Set(
-    node
-      ? run
-          .grid(node)
-          .flatMap((row) => row.flatMap((item) => (item === null ? [] : [Math.floor(dayOf(item))])))
-      : [],
+    (node ? values([node], run) : []).flatMap((item) =>
+      item === null ? [] : [Math.floor(asNumber(item))],
+    ),
   );
+/** The day of the week, 0 to 6, that a week begins on, by the numbers Excel has for it. */
+function weekStart(kind: number): number {
+  if (kind === 1 || kind === 2) return kind - 1;
+  need(kind >= 11 && kind <= 17, noNumber);
+  return (kind - 10) % 7;
+}
+/** The week of the year as in ISO 8601: the first is the one with a Thursday in it. */
+function isoWeek(serial: number): number {
+  const thursday = serial - ((dayParts(serial).weekday + 6) % 7) + 3;
+  return Math.floor((thursday - daySerial(dayParts(thursday).year, 1, 1)) / 7) + 1;
+}
 const isWorkday = (serial: number, free: ReadonlySet<number>): boolean =>
   ![0, 6].includes(dayParts(serial).weekday) && !free.has(serial);
 
@@ -375,19 +490,32 @@ function rateOf(worth: (rate: number) => number, guess: number): number {
   return (low + high) / 2;
 }
 
+const lengthIn = (node: FormulaNode | undefined, run: FormulaRun): number => {
+  const length = Math.trunc(run.number(node, 1));
+  return length >= 0 ? length : fail(noValue);
+};
 const cut = (text: string, from: number, to?: number): string => [...text].slice(from, to).join('');
 const step = (value: number, by: number, round: (value: number) => number): number =>
   by === 0 ? 0 : roundTo(round(roundTo(value / by, 10)) * by, 10);
 
+/** How many of a rising list are below a value, or not above it. */
+function countBelow(list: readonly number[], value: number, orSame: boolean): number {
+  let [low, high] = [0, list.length];
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (orSame ? list[middle]! <= value : list[middle]! < value) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
 const rankOf =
   (middle: boolean): SheetFunction =>
   ([value, range, order], run) => {
-    const list = numbers(range ? [range] : [], run);
-    const own = run.number(value);
-    const rising = run.number(order, 0) !== 0;
-    const same = list.filter((item) => item === own).length;
+    const [list, own] = [sortedIn(range, run), run.number(value)];
+    const [below, upTo] = [countBelow(list, own, false), countBelow(list, own, true)];
+    const same = upTo - below;
     need(same > 0, missing);
-    const before = list.filter((item) => (rising ? item < own : item > own)).length;
+    const before = run.number(order, 0) !== 0 ? below : list.length - upTo;
     return before + 1 + (middle ? (same - 1) / 2 : 0);
   };
 
@@ -395,6 +523,20 @@ const SUBTOTALS: Readonly<Record<number, string>> = {
   ...{ 1: 'AVERAGE', 2: 'COUNT', 3: 'COUNTA', 4: 'MAX', 5: 'MIN', 6: 'PRODUCT' },
   ...{ 7: 'STDEV', 8: 'STDEVP', 9: 'SUM', 10: 'VAR', 11: 'VARP' },
 };
+/** What a subtotal goes over: the rows in sight, without the subtotals among them. */
+function inSight(range: CellRange, isByHand: boolean): FormulaNode {
+  const { calc, tab } = range;
+  const { cells, heights } = calc.book.tabs[tab]!;
+  const [out, row] = [calc.filtered(tab), [] as FormulaNode[]];
+  range.visit((value, r, c) => {
+    if (value === null || out.has(r) || (isByHand && heights?.[r] === 0)) return;
+    if (/\bSUBTOTAL\s*\(/i.test(cells[r]?.[c]?.f ?? '')) return;
+    row.push(
+      value instanceof SheetError ? { t: 'error', code: value.code } : { t: 'value', value },
+    );
+  });
+  return { t: 'list', rows: [row] };
+}
 
 export const SHEET_FUNCTIONS: Readonly<Record<string, SheetFunction>> = {
   // ---- adding up and counting
@@ -417,9 +559,13 @@ export const SHEET_FUNCTIONS: Readonly<Record<string, SheetFunction>> = {
   },
   SUMSQ: overNumbers((list) => sum(list.map((item) => item ** 2))),
   SUBTOTAL: ([kind, ...rest], run) => {
-    const name = SUBTOTALS[Math.trunc(run.number(kind)) % 100];
-    need(name !== undefined);
-    return SHEET_FUNCTIONS[name!]!(rest, run);
+    const which = Math.trunc(run.number(kind));
+    const name = SUBTOTALS[which % 100];
+    need(name !== undefined && which < 112);
+    return SHEET_FUNCTIONS[name!]!(
+      rest.map((arg) => inSight(rangeIn(arg, run), which > 100)),
+      run,
+    );
   },
   AVERAGE: overNumbers(average),
   AVERAGEIF: ifOne(average),
@@ -427,25 +573,17 @@ export const SHEET_FUNCTIONS: Readonly<Record<string, SheetFunction>> = {
   COUNT: (args, run) => values(args, run).filter((item) => typeof item === 'number').length,
   COUNTA: (args, run) => values(args, run).filter((item) => item !== null).length,
   COUNTBLANK: ([range], run) => {
-    need(range !== undefined);
-    const value = run.all(range!);
-    const all = run.grid(range).flat();
-    const { r1, r2, c1, c2 } =
-      value instanceof CellRange ? value.asked : { r1: 0, r2: 0, c1: 0, c2: 0 };
-    return (
-      (r2 - r1 + 1) * (c2 - c1 + 1) - all.filter((item) => item !== null && item !== '').length
-    );
+    const { r1, r2, c1, c2 } = rangeIn(range!, run).asked;
+    const filled = values([range!], run).filter((item) => item !== null && item !== '').length;
+    return (r2 - r1 + 1) * (c2 - c1 + 1) - filled;
   },
-  COUNTIF: ([range, asked], run) => {
-    need(range !== undefined && asked !== undefined);
-    return passing([range!, asked!], run).hits.length;
-  },
+  COUNTIF: (args, run) => passing(args, run).hits.length,
   COUNTIFS: (args, run) => passing(args, run).hits.length,
   MAX: overNumbers((list) => list.reduce((most, item) => Math.max(most, item), list[0] ?? 0)),
   MIN: overNumbers((list) => list.reduce((least, item) => Math.min(least, item), list[0] ?? 0)),
   MAXIFS: ifAll((list) => list.reduce((most, item) => Math.max(most, item), list[0] ?? 0)),
   MINIFS: ifAll((list) => list.reduce((least, item) => Math.min(least, item), list[0] ?? 0)),
-  MEDIAN: overNumbers((list) => percentile(list, 0.5)),
+  MEDIAN: overNumbers((list) => percentile(sorted(list), 0.5)),
   MODE: overNumbers((list) => {
     const counts = new Map<number, number>();
     for (const item of list) counts.set(item, (counts.get(item) ?? 0) + 1);
@@ -454,11 +592,10 @@ export const SHEET_FUNCTIONS: Readonly<Record<string, SheetFunction>> = {
     return list.find((item) => counts.get(item) === most)!;
   }),
   LARGE: ([range, at], run) => {
-    const list = sorted(numbers([range!], run));
+    const list = sortedIn(range, run);
     return list[list.length - Math.trunc(run.number(at))] ?? noNumber;
   },
-  SMALL: ([range, at], run) =>
-    sorted(numbers([range!], run))[Math.trunc(run.number(at)) - 1] ?? noNumber,
+  SMALL: ([range, at], run) => sortedIn(range, run)[Math.trunc(run.number(at)) - 1] ?? noNumber,
   RANK: rankOf(false),
   'RANK.EQ': rankOf(false),
   'RANK.AVG': rankOf(true),
@@ -470,10 +607,10 @@ export const SHEET_FUNCTIONS: Readonly<Record<string, SheetFunction>> = {
   'VAR.S': overNumbers((list) => spread(list, 1)),
   VARP: overNumbers((list) => spread(list, 0)),
   'VAR.P': overNumbers((list) => spread(list, 0)),
-  PERCENTILE: ([range, share], run) => percentile(numbers([range!], run), run.number(share)),
-  'PERCENTILE.INC': ([range, share], run) => percentile(numbers([range!], run), run.number(share)),
-  QUARTILE: ([range, part], run) => percentile(numbers([range!], run), run.number(part) / 4),
-  'QUARTILE.INC': ([range, part], run) => percentile(numbers([range!], run), run.number(part) / 4),
+  PERCENTILE: ([range, share], run) => percentile(sortedIn(range, run), run.number(share)),
+  'PERCENTILE.INC': ([range, share], run) => percentile(sortedIn(range, run), run.number(share)),
+  QUARTILE: ([range, part], run) => percentile(sortedIn(range, run), run.number(part) / 4),
+  'QUARTILE.INC': ([range, part], run) => percentile(sortedIn(range, run), run.number(part) / 4),
   CORREL: ([a, b], run) => {
     const [x, y] = [run.grid(a).flat(), run.grid(b).flat()];
     const both = x.flatMap((item, at) =>
@@ -492,17 +629,17 @@ export const SHEET_FUNCTIONS: Readonly<Record<string, SheetFunction>> = {
   ABS: ofNumber(Math.abs),
   SIGN: ofNumber(Math.sign),
   INT: ofNumber((value) => Math.floor(roundTo(value, 12))),
-  SQRT: ofNumber((value) => (value < 0 ? NaN : Math.sqrt(value))),
+  SQRT: ofNumber(Math.sqrt),
   EXP: ofNumber(Math.exp),
-  LN: ofNumber((value) => (value <= 0 ? NaN : Math.log(value))),
-  LOG10: ofNumber((value) => (value <= 0 ? NaN : Math.log10(value))),
+  LN: ofNumber(Math.log),
+  LOG10: ofNumber(Math.log10),
   LOG: ([value, base], run) => {
     const [x, by] = [run.number(value), run.number(base, 10)];
     need(x > 0 && by > 0 && by !== 1, noNumber);
     return roundTo(Math.log(x) / Math.log(by), 14);
   },
   PI: () => Math.PI,
-  POWER: ([a, b], run) => run.number(a) ** run.number(b),
+  POWER: ([a, b], run) => raised(run.number(a), run.number(b)),
   ROUND: ([value, digits], run) => roundTo(run.number(value), Math.trunc(run.number(digits, 0))),
   ROUNDUP: ([value, digits], run) => away(run.number(value), run.number(digits, 0), Math.ceil),
   ROUNDDOWN: ([value, digits], run) => away(run.number(value), run.number(digits, 0), Math.floor),
@@ -529,20 +666,8 @@ export const SHEET_FUNCTIONS: Readonly<Record<string, SheetFunction>> = {
 
   // ---- one or the other
   IF: ([test, yes, no], run) => {
-    need(test !== undefined);
-    const asked = run.all(test!);
-    const isMany =
-      Array.isArray(asked) ||
-      (asked instanceof CellRange &&
-        (asked.asked.r1 < asked.asked.r2 || asked.asked.c1 < asked.asked.c2));
-    // One or the other for each of many, as in =SUM(IF(A1:A9>0,A1:A9)).
-    if (isMany)
-      return run.each(
-        [asked, yes ? run.all(yes) : true, no ? run.all(no) : false],
-        (passes = null, then = null, otherwise = null) => (asTruth(passes) ? then : otherwise),
-      );
     const chosen = run.truth(test) ? yes : no;
-    return chosen ? run.one(chosen) : run.truth(test);
+    return chosen ? run.one(chosen) : false;
   },
   IFS: (args, run) => {
     for (let at = 0; at + 1 < args.length; at += 2)
@@ -571,13 +696,12 @@ export const SHEET_FUNCTIONS: Readonly<Record<string, SheetFunction>> = {
   HLOOKUP: lookup(true),
   XLOOKUP: xlookup,
   LOOKUP: ([wanted, where, from], run) => {
-    need(wanted !== undefined);
-    const grid = run.grid(where);
-    const flat = grid.length === 1 ? grid[0]! : grid.map((row) => row[0] ?? null);
-    const at = found(flat, run.one(wanted!), 1);
+    const table = run.table(where);
+    const at = findNear(lineOf(table), run.one(wanted!), true);
     need(at >= 0, missing);
-    const source = from ? run.grid(from) : grid;
-    return (source.length === 1 ? source[0]![at] : source[at]!.at(from ? 0 : -1)) ?? 0;
+    const source = from ? run.table(from) : table;
+    if (source.height === 1) return source.at(0, at) ?? 0;
+    return source.at(at, from ? 0 : source.width - 1) ?? 0;
   },
   INDEX: index,
   MATCH: placeIn,
@@ -586,8 +710,16 @@ export const SHEET_FUNCTIONS: Readonly<Record<string, SheetFunction>> = {
     need(chosen !== undefined);
     return run.one(chosen!);
   },
-  ROW: ([a], run) => (a ? cornerOf(a, run).r1 : run.r) + 1,
-  COLUMN: ([a], run) => (a ? cornerOf(a, run).c1 : run.c) + 1,
+  ROW: ([a], run) => {
+    if (!a) return run.r + 1;
+    const { asked, height } = rangeIn(a, run);
+    return Array.from({ length: height }, (_, r) => [asked.r1 + r + 1]);
+  },
+  COLUMN: ([a], run) => {
+    if (!a) return run.c + 1;
+    const { asked, width } = rangeIn(a, run);
+    return [Array.from({ length: width }, (_, c) => asked.c1 + c + 1)];
+  },
   ROWS: ([a], run) => {
     const area = cornerOf(a, run);
     return area.r2 - area.r1 + 1;
@@ -599,15 +731,15 @@ export const SHEET_FUNCTIONS: Readonly<Record<string, SheetFunction>> = {
 
   // ---- words
   LEN: ofText((text) => [...text].length),
-  LEFT: ([a, count], run) => cut(run.text(a), 0, run.number(count, 1)),
+  LEFT: ([a, count], run) => cut(run.text(a), 0, lengthIn(count, run)),
   RIGHT: ([a, count], run) => {
-    const [text, last] = [run.text(a), run.number(count, 1)];
-    return last <= 0 ? '' : cut(text, Math.max(0, [...text].length - last));
+    const [text, last] = [run.text(a), lengthIn(count, run)];
+    return cut(text, Math.max(0, [...text].length - last));
   },
   MID: ([a, from, count], run) => {
     const start = run.number(from) - 1;
     need(start >= 0);
-    return cut(run.text(a), start, start + run.number(count));
+    return cut(run.text(a), start, start + lengthIn(count, run));
   },
   LOWER: ofText((text) => text.toLowerCase()),
   UPPER: ofText((text) => text.toUpperCase()),
@@ -616,10 +748,7 @@ export const SHEET_FUNCTIONS: Readonly<Record<string, SheetFunction>> = {
   ),
   TRIM: ofText((text) => text.trim().replace(/ +/g, ' ')),
   CLEAN: ofText((text) => text.replace(/[\u0000-\u001f]/g, '')),
-  VALUE: ofText((text) => {
-    const { value } = typedValue(text);
-    return typeof value === 'number' ? value : noValue;
-  }),
+  VALUE: ofText((text) => numberIn(text) ?? noValue),
   EXACT: ([a, b], run) => run.text(a) === run.text(b),
   REPT: ([a, count], run) => {
     const [text, times] = [run.text(a), Math.trunc(run.number(count))];
@@ -629,17 +758,20 @@ export const SHEET_FUNCTIONS: Readonly<Record<string, SheetFunction>> = {
   CONCAT: (args, run) => values(args, run).map(asText).join(''),
   CONCATENATE: (args, run) => args.map((arg) => run.text(arg)).join(''),
   TEXTJOIN: ([by, skip, ...rest], run) => {
-    const all = values(rest, run).map(asText);
+    const all = rest.flatMap((arg) => run.grid(arg).flat()).map(asText);
     return (run.truth(skip, true) ? all.filter((text) => text !== '') : all).join(run.text(by, ''));
   },
   FIND: ([wanted, within, from], run) =>
     placeOf(run.text(wanted), run.text(within), run.number(from, 1)),
-  SEARCH: ([wanted, within, from], run) =>
-    placeOf(run.text(wanted).toLowerCase(), run.text(within).toLowerCase(), run.number(from, 1)),
+  SEARCH: ([wanted, within, from], run) => {
+    const words = run.text(wanted).toLowerCase();
+    const start = run.number(from, 1);
+    return placeOf(pattern(words, true) ?? words, run.text(within).toLowerCase(), start);
+  },
   SUBSTITUTE: ([a, before, after, which], run) => {
     const [text, old, next] = [run.text(a), run.text(before), run.text(after)];
     if (old === '') return text;
-    if (!which) return text.replaceAll(old, next);
+    if (!which) return text.replaceAll(old, () => next);
     const parts = text.split(old);
     const at = Math.trunc(run.number(which));
     need(at >= 1);
@@ -651,10 +783,10 @@ export const SHEET_FUNCTIONS: Readonly<Record<string, SheetFunction>> = {
     return `${cut(text, 0, start)}${run.text(by)}${cut(text, start + run.number(count))}`;
   },
   TEXT: ([value, code], run) => {
-    need(value !== undefined);
-    const shown = run.one(value!);
+    const [shown, format] = [run.one(value!), run.text(code)];
     if (shown instanceof SheetError) throw shown;
-    return formatValue(shown, run.text(code)).text;
+    const isWords = typeof shown !== 'string' || format.includes('@');
+    return formatValue(isWords ? shown : (numberIn(shown) ?? shown), format).text;
   },
   CHAR: ofNumber0((value) => String.fromCodePoint(value)),
   CODE: ofText((text) => text.codePointAt(0) ?? noValue),
@@ -679,13 +811,14 @@ export const SHEET_FUNCTIONS: Readonly<Record<string, SheetFunction>> = {
   SECOND: ofDay((parts) => parts.second),
   WEEKDAY: ([a, kind], run) => {
     const at = dayParts(day(a, run)).weekday;
-    const how = run.number(kind, 1);
-    return how === 2 ? ((at + 6) % 7) + 1 : how === 3 ? (at + 6) % 7 : at + 1;
+    const how = Math.trunc(run.number(kind, 1));
+    return how === 3 ? (at + 6) % 7 : ((at - weekStart(how) + 7) % 7) + 1;
   },
   WEEKNUM: ([a, kind], run) => {
-    const serial = Math.floor(day(a, run));
+    const [serial, how] = [Math.floor(day(a, run)), Math.trunc(run.number(kind, 1))];
+    if (how === 21) return isoWeek(serial);
     const first = daySerial(dayParts(serial).year, 1, 1);
-    const lead = (dayParts(first).weekday + (run.number(kind, 1) === 2 ? 6 : 0)) % 7;
+    const lead = (dayParts(first).weekday - weekStart(how) + 7) % 7;
     return Math.floor((serial - first + lead) / 7) + 1;
   },
   EDATE: ([a, months], run) => monthsLater(day(a, run), Math.trunc(run.number(months)), false),
@@ -733,9 +866,10 @@ export const SHEET_FUNCTIONS: Readonly<Record<string, SheetFunction>> = {
     const grown = (1 + by) ** n;
     return -(end + (each * (1 + by * run.number(early, 0)) * (grown - 1)) / by) / grown;
   },
-  NPER: ([rate, paid, now, later], run) => {
-    const [by, each, start] = [run.number(rate), run.number(paid), run.number(now)];
-    const end = run.number(later, 0);
+  NPER: ([rate, paid, now, later, early], run) => {
+    const [by, start, end] = [run.number(rate), run.number(now), run.number(later, 0)];
+    // A payment at the start of a term bears interest for one term more.
+    const each = run.number(paid) * (1 + by * run.number(early, 0));
     if (by === 0) return -(start + end) / each;
     return Math.log((each - end * by) / (each + start * by)) / Math.log(1 + by);
   },
@@ -751,16 +885,16 @@ export const SHEET_FUNCTIONS: Readonly<Record<string, SheetFunction>> = {
       run.number(guess, 0.1),
     );
   },
-  RATE: ([count, paid, now, later], run) => {
-    const [n, each, start, end] = [
-      ...[run.number(count), run.number(paid), run.number(now), run.number(later, 0)],
-    ] as [number, number, number, number];
+  RATE: ([count, paid, now, later, early, guess], run) => {
+    const [n, each, start] = [run.number(count), run.number(paid), run.number(now)];
+    const [end, atStart] = [run.number(later, 0), run.number(early, 0)];
     return rateOf(
-      (rate) =>
-        Math.abs(rate) < 1e-12
-          ? start + each * n + end
-          : start * (1 + rate) ** n + (each * ((1 + rate) ** n - 1)) / rate + end,
-      0.1,
+      (rate) => {
+        if (Math.abs(rate) < 1e-12) return start + each * n + end;
+        const grown = (1 + rate) ** n;
+        return start * grown + (each * (1 + rate * atStart) * (grown - 1)) / rate + end;
+      },
+      run.number(guess, 0.1),
     );
   },
 
@@ -795,7 +929,6 @@ function caught(
   run: FormulaRun,
   isMeant: (error: SheetError) => boolean,
 ): SheetValue {
-  need(value !== undefined && otherwise !== undefined);
   let result: SheetValue;
   try {
     result = run.one(value!);
@@ -807,32 +940,26 @@ function caught(
   return isMeant(result) ? run.one(otherwise!) : result;
 }
 function truths(args: Args, run: FormulaRun): boolean[] {
-  const all = args.flatMap((arg) => {
-    const value = run.all(arg);
-    if (value instanceof CellRange || Array.isArray(value))
-      // Words within cells say nothing here.
-      return run
-        .grid(arg)
-        .flat()
-        .flatMap((item) => (item === null || typeof item === 'string' ? [] : [asTruth(item)]));
-    return [asTruth(value)];
+  const list: boolean[] = [];
+  visit(args, run, (item, isWithin) => {
+    // Words within cells say nothing here.
+    if (!isWithin || (item !== null && typeof item !== 'string')) list.push(asTruth(item));
   });
-  need(all.length > 0);
-  return all;
+  need(list.length > 0);
+  return list;
 }
-function placeOf(wanted: string, within: string, from: number): number {
+function placeOf(wanted: string | RegExp, within: string, from: number): number {
   const [letters, start] = [[...within], Math.trunc(from) - 1];
   need(start >= 0 && start <= letters.length);
-  const at = letters.slice(start).join('').indexOf(wanted);
+  const rest = letters.slice(start).join('');
+  const at = typeof wanted === 'string' ? rest.indexOf(wanted) : rest.search(wanted);
   need(at >= 0);
-  return [...letters.slice(start).join('').slice(0, at)].length + start + 1;
+  return [...rest.slice(0, at)].length + start + 1;
 }
 function cornerOf(node: FormulaNode | undefined, run: FormulaRun): CellRange['asked'] {
-  need(node !== undefined);
-  const value = run.all(node!);
+  const value = run.table(node);
   if (value instanceof CellRange) return value.asked;
-  const grid = Array.isArray(value) ? value : [[value]];
-  return { r1: 0, c1: 0, r2: grid.length - 1, c2: (grid[0]?.length ?? 1) - 1 };
+  return { r1: 0, c1: 0, r2: value.height - 1, c2: value.width - 1 };
 }
 
 export const isSheetFunction = (name: string): boolean => name.toUpperCase() in SHEET_FUNCTIONS;

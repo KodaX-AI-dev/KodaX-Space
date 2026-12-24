@@ -7,11 +7,13 @@ import {
   isFilled,
   isInside,
   isWholeColumns,
+  isWholeRows,
   lookOf,
   MOST_WIDTH,
   parseArea,
   parseCell,
   SheetCalc,
+  usedArea,
   USUAL_WIDTH,
   wordsWidth,
   type Area,
@@ -22,6 +24,7 @@ import {
   type SheetTab,
 } from '@kodax-space/space-ipc-schema';
 import { regionAround } from './sheetGeometry.js';
+import { editText } from './sheetTyping.js';
 
 const isAmount = (calc: SheetCalc, at: number, r: number, c: number): boolean =>
   typeof calc.value(at, r, c) === 'number';
@@ -149,6 +152,16 @@ export interface SheetHitWords {
   readonly r: number;
   readonly c: number;
 }
+/** What is meant by a whole column reaches no further than the table does. */
+export function inUse(tab: SheetTab, some: Area): Area {
+  const used = usedArea(tab, true);
+  return {
+    ...some,
+    r2: isWholeColumns(some) ? Math.max(some.r1, used?.r2 ?? 0) : some.r2,
+    c2: isWholeRows(some) ? Math.max(some.c1, used?.c2 ?? 0) : some.c2,
+  };
+}
+
 /** Every cell in which some words stand, as it is shown or as it was typed. */
 export function findInBook(
   calc: SheetCalc,
@@ -171,7 +184,7 @@ export function findInBook(
 
 /** Other words in place of some, in cells that hold words or numbers; formulas stay as they are. */
 export function replaceInBook(
-  book: SheetBook,
+  calc: SheetCalc,
   hits: readonly SheetHitWords[],
   query: string,
   by: string,
@@ -179,12 +192,12 @@ export function replaceInBook(
 ): readonly SheetChange[] {
   const pattern = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), exact ? 'g' : 'gi');
   return hits.flatMap(({ tab, r, c }): SheetChange[] => {
-    const cell = book.tabs.find((one) => one.id === tab)?.cells[r]?.[c];
-    if (cell?.v === undefined || typeof cell.v === 'boolean') return [];
-    const next = String(cell.v).replace(pattern, () => by);
-    return next === String(cell.v)
-      ? []
-      : [{ op: 'write', tab, at: cellName(r, c), rows: [[next]] }];
+    const at = calc.book.tabs.findIndex((one) => one.id === tab);
+    if (calc.book.tabs[at]?.cells[r]?.[c]?.v === undefined) return [];
+    // In a day or an amount, what is meant is what one would see when editing it.
+    const words = editText(calc, at, r, c);
+    const next = words.replace(pattern, () => by);
+    return next === words ? [] : [{ op: 'write', tab, at: cellName(r, c), rows: [[next]] }];
   });
 }
 
@@ -260,7 +273,14 @@ export function exceptRows(
           : { ...change, at, rows: change.rows.slice(...part) };
       });
     }
-    if (change.op !== 'clear' && change.op !== 'format' && change.op !== 'options') return [change];
+    if (change.op === 'delete_rows') {
+      const from = change.at - 1;
+      // From the bottom up, so that the rows above keep their numbers.
+      const parts = [...spans(from, from + change.count - 1)].reverse();
+      return parts.map(([r1, r2]) => ({ ...change, at: r1 + 1, count: r2 - r1 + 1 }));
+    }
+    const isDress = change.op === 'format' || change.op === 'options' || change.op === 'check';
+    if (change.op !== 'clear' && !isDress) return [change];
     const area = parseArea(change.range)!;
     // A whole column is dressed as a whole.
     if (isWholeColumns(area)) return [change];

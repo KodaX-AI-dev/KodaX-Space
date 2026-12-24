@@ -154,13 +154,15 @@ export function endWriting(id: string): void {
 async function catchUp(
   bridge: KodaXSpaceBridge,
   id: string,
-  unsaved: Sitting['unsaved'],
+  sent: Sitting['unsaved'],
 ): Promise<void> {
   const latest = await bridge.invoke('artifact.read', { id });
   const doc = latest.ok ? parseDoc(latest.data.content ?? '') : null;
   if (!latest.ok || !doc) throw new Error(latest.ok ? 'unreadable document' : latest.error.message);
   const sitting = sittingOf(id);
   const known = draftOf(id)!;
+  // Also what was typed while the other version was on its way here.
+  const unsaved = joined(sent, sitting.unsaved);
   const theirs: DocDraft = {
     ...known,
     ...{ doc, version: latest.data.version, turn: known.turn + 1 },
@@ -213,7 +215,7 @@ async function save(id: string): Promise<void> {
       });
       if (!result.ok) throw new Error(result.error.message);
       if (result.data.outdated) {
-        await catchUp(bridge, id, joined(sent, sitting.unsaved));
+        await catchUp(bridge, id, sent);
         continue;
       }
       sitting.own = result.data.version;

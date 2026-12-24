@@ -2,7 +2,7 @@
 // changes, so an edit in one place never undoes what the other did elsewhere.
 
 import { z } from 'zod';
-import { SHEET_FORMATS, typedFor, type SheetFormatName } from './sheet-format.js';
+import { isReadableFormat, SHEET_FORMATS, typedFor, type SheetFormatName } from './sheet-format.js';
 import {
   copiedFormula,
   followedFormula,
@@ -32,7 +32,8 @@ import {
   type Shift,
 } from './sheet-refs.js';
 import { optionColor, sheetStyle } from './sheet-styles.js';
-import { SheetCalc, compareValues } from './sheet-calc.js';
+import { SheetCalc } from './sheet-calc.js';
+import { compareValues } from './sheet-values.js';
 import { carriedOn, rowsAdded, stretched, tableOf } from './sheet-table.js';
 import {
   bookProblem,
@@ -54,6 +55,7 @@ import {
   type SheetOption,
   type SheetRow,
   type SheetTab,
+  type SheetTest,
 } from './sheets.js';
 
 const id = z.string().min(1).max(40);
@@ -217,7 +219,7 @@ export const sheetChangeSchema = z.discriminatedUnion('op', [
       op: z.literal('filter_by'),
       tab: id,
       column: z.string(),
-      only: z.array(z.string()).max(5000).optional(),
+      only: z.array(z.string()).max(MAX_SHEET_ROWS).optional(),
       when: sheetTestSchema.optional(),
     })
     .strict(),
@@ -409,8 +411,15 @@ function putRows(
 
 // ---- how cells look
 
-export const sheetFormat = (format: string): string =>
-  format in SHEET_FORMATS ? SHEET_FORMATS[format as SheetFormatName] : format;
+/** The code of a format given by its name, or by the code itself. */
+export function sheetFormat(format: string): string {
+  if (format in SHEET_FORMATS) return SHEET_FORMATS[format as SheetFormatName];
+  if (!isReadableFormat(format))
+    refuse(
+      `"${format}" is not a number format; use ${Object.keys(SHEET_FORMATS).join(', ')} or a code such as #,##0.00`,
+    );
+  return format;
+}
 
 function dress(
   book: SheetBook,
@@ -660,10 +669,39 @@ const shiftSizes = (
 };
 
 /** A reference as it stands in a chart, which may name another table. */
-const shiftSource = (source: string, own: string, tab: string, shift: Shift): string => {
-  const next = shiftedFormula(source.replace(/^=/, ''), own, tab, shift);
-  return source.startsWith('=') ? `=${next}` : next;
-};
+/** Changes every reference in a table: in its formulas, its charts, its rules and its filter. */
+function mapReferences(tab: SheetTab, change: (formula: string) => string): SheetTab {
+  const next = mapFormulas(tab, change);
+  const { charts, rules, filter } = next;
+  const source = (text: string): string =>
+    text.startsWith('=') ? `=${change(text.slice(1))}` : change(text);
+  const given = <T>(value: T): T | string =>
+    typeof value === 'string' && value.startsWith('=') ? source(value) : value;
+  const asks = (when: SheetTest | undefined): { readonly when?: SheetTest } =>
+    when ? { when: { ...when, value: given(when.value), to: given(when.to) } } : {};
+  return {
+    ...next,
+    ...(charts && {
+      charts: charts.map((chart) => ({
+        ...chart,
+        names: source(chart.names),
+        series: chart.series.map(({ name: called, values }) => ({
+          name: given(called),
+          values: source(values),
+        })),
+      })),
+    }),
+    ...(rules && { rules: rules.map((rule) => ({ ...rule, ...asks(rule.when) })) }),
+    ...(filter?.by && {
+      filter: {
+        ...filter,
+        by: Object.fromEntries(
+          Object.entries(filter.by).map(([c, one]) => [c, { ...one, ...asks(one.when) }]),
+        ),
+      },
+    }),
+  };
+}
 
 function shiftTab(book: SheetBook, tab: SheetTab, shift: Shift): SheetBook {
   const { axis, at, count: by } = shift;
@@ -736,25 +774,11 @@ function shiftTab(book: SheetBook, tab: SheetTab, shift: Shift): SheetBook {
         }
       : {}),
   };
-  const tabs = book.tabs.map((one) => {
-    const base = one.id === tab.id ? moved : one;
-    const next = mapFormulas(base, (formula) => shiftedFormula(formula, one.name, tab.name, shift));
-    return next.charts
-      ? {
-          ...next,
-          charts: next.charts.map((chart) => ({
-            ...chart,
-            names: shiftSource(chart.names, one.name, tab.name, shift),
-            series: chart.series.map((series) => ({
-              name: series.name.startsWith('=')
-                ? shiftSource(series.name, one.name, tab.name, shift)
-                : series.name,
-              values: shiftSource(series.values, one.name, tab.name, shift),
-            })),
-          })),
-        }
-      : next;
-  });
+  const tabs = book.tabs.map((one) =>
+    mapReferences(one.id === tab.id ? moved : one, (formula) =>
+      shiftedFormula(formula, one.name, tab.name, shift),
+    ),
+  );
   const comments = book.comments?.flatMap((comment) => {
     if (comment.tab !== tab.id) return [comment];
     const next = shiftRange(comment.range, shift);
@@ -825,7 +849,8 @@ function sortRows(book: SheetBook, tab: SheetTab, change: Of<'sort'>): SheetTab 
 }
 
 function moveCells(book: SheetBook, tab: SheetTab, change: Of<'move'>): SheetBook {
-  const from = within(tab, areaIn(change.from));
+  const asked = areaIn(change.from);
+  const from = within(tab, asked);
   const target = parseCell(change.to.split(':')[0]!) ?? refuse(`"${change.to}" is not a cell`);
   const [rows, columns] = [target.r - from.r1, target.c - from.c1];
   if (rows === 0 && columns === 0) return book;
@@ -834,24 +859,56 @@ function moveCells(book: SheetBook, tab: SheetTab, change: Of<'move'>): SheetBoo
   const source = tab.cells;
   const emptied = eachCell(tab, from, () => null);
   const filled = eachCell(emptied, to, (_, r, c) => source[r - rows]?.[c - columns] ?? null);
+  const along = (area: Area): string =>
+    areaName({
+      ...{ r1: area.r1 + rows, r2: area.r2 + rows },
+      ...{ c1: area.c1 + columns, c2: area.c2 + columns },
+    });
+  /** What lies in the moved cells as a whole goes with them. */
+  const follow = (range: string): string => {
+    const area = parseArea(range)!;
+    return holds(from, area) ? along(area) : range;
+  };
   const merges = (tab.merges ?? []).flatMap((merge) => {
     const area = parseArea(merge)!;
     if (!holds(from, area)) return overlap(to, area) ? [] : [merge];
-    return [
-      areaName({
-        ...{ r1: area.r1 + rows, r2: area.r2 + rows },
-        ...{ c1: area.c1 + columns, c2: area.c2 + columns },
-      }),
-    ];
+    return [along(area)];
   });
-  const moved = { ...filled, shape: tab.shape + 1, ...(tab.merges ? { merges } : {}) };
+  const { filter } = tab;
+  const isFilterIn = filter !== undefined && follow(filter.range) !== filter.range;
+  const by = Object.entries(filter?.by ?? {}).map(
+    ([c, one]) => [Number(c) + columns, one] as const,
+  );
+  const moved = {
+    ...filled,
+    shape: tab.shape + 1,
+    ...(tab.merges ? { merges } : {}),
+    ...(tab.rules
+      ? { rules: tab.rules.map((rule) => ({ ...rule, range: follow(rule.range) })) }
+      : {}),
+    ...(isFilterIn
+      ? {
+          filter: {
+            range: follow(filter.range),
+            ...(filter.by ? { by: Object.fromEntries(by) } : {}),
+          },
+        }
+      : {}),
+  };
+  // References to whole columns go along when those are moved sideways as a whole.
+  const meant = isWholeColumns(asked) && rows === 0 ? asked : from;
   return {
     ...book,
     tabs: book.tabs.map((one) =>
-      mapFormulas(one.id === tab.id ? moved : one, (formula) =>
-        followedFormula(formula, one.name, tab.name, from, rows, columns),
+      mapReferences(one.id === tab.id ? moved : one, (formula) =>
+        followedFormula(formula, one.name, tab.name, meant, rows, columns),
       ),
     ),
+    ...(book.comments && {
+      comments: book.comments.map((comment) =>
+        comment.tab === tab.id ? { ...comment, range: follow(comment.range) } : comment,
+      ),
+    }),
   };
 }
 
@@ -976,22 +1033,9 @@ function changeTabs(
       const rename = (text: string): string => renamedFormula(text, tab.name, change.name);
       return {
         ...book,
-        tabs: tabs.map((one) => {
-          const next = mapFormulas(one.id === tab.id ? { ...one, name: change.name } : one, rename);
-          return next.charts
-            ? {
-                ...next,
-                charts: next.charts.map((chart) => ({
-                  ...chart,
-                  names: rename(chart.names),
-                  series: chart.series.map(({ name: called, values }) => ({
-                    name: called.startsWith('=') ? `=${rename(called.slice(1))}` : called,
-                    values: rename(values),
-                  })),
-                })),
-              }
-            : next;
-        }),
+        tabs: tabs.map((one) =>
+          mapReferences(one.id === tab.id ? { ...one, name: change.name } : one, rename),
+        ),
       };
     }
     case 'remove_tab': {
@@ -1271,8 +1315,53 @@ export function applySheetChanges(book: SheetBook, changes: readonly SheetChange
   return next;
 }
 
-/** One table as it is in another state of the workbook, with whatever its cells need to look alike. */
-export function withTabFrom(book: SheetBook, other: SheetBook, tab: string): SheetBook {
+/** What differs between two states of a table, put on a third one whose rows are the same. */
+function laidOver(
+  now: SheetTab,
+  [was, is]: readonly [SheetTab, SheetTab],
+  [wasLooks, isLooks]: readonly [readonly SheetLook[], readonly SheetLook[]],
+  made: readonly SheetRow[],
+): SheetTab {
+  const isSame = (a: unknown, b: unknown): boolean =>
+    a === b || JSON.stringify(a) === JSON.stringify(b);
+  const isSameCell = (a: SheetCell | null | undefined, b: SheetCell | null | undefined): boolean =>
+    a === b || (a?.v === b?.v && a?.f === b?.f && isSame(wasLooks[a?.l ?? 0], isLooks[b?.l ?? 0]));
+  const cells: SheetRow[] = [];
+  for (let r = 0; r < Math.max(now.cells.length, was.cells.length, is.cells.length); r += 1) {
+    const [before, after, row] = [was.cells[r] ?? [], is.cells[r] ?? [], now.cells[r] ?? []];
+    const width = before === after ? 0 : Math.max(before.length, after.length, row.length);
+    const next = Array.from({ length: width }, (_, c) =>
+      isSameCell(before[c], after[c]) ? row[c] : made[r]?.[c],
+    );
+    while (next.length > 0 && !next.at(-1)) next.pop();
+    cells.push(before === after ? row : next);
+  }
+  while (cells.length > 0 && cells.at(-1)!.length === 0) cells.pop();
+  const [old, rest] = [
+    { ...was, cells },
+    { ...is, cells },
+  ] as Record<string, unknown>[];
+  const differing = Object.keys({ ...old, ...rest }).filter(
+    (key) => !isSame(old![key], rest![key]),
+  );
+  const next: Record<string, unknown> = { ...now, cells };
+  for (const key of differing) {
+    if (rest![key] === undefined) delete next[key];
+    else next[key] = rest![key];
+  }
+  return next as unknown as SheetTab;
+}
+
+/**
+ * One table as it is in another state of the workbook, with whatever its cells need to look alike.
+ * Given the state that one is told from, only what differs between the two is taken over.
+ */
+export function withTabFrom(
+  book: SheetBook,
+  other: SheetBook,
+  tab: string,
+  since?: SheetBook,
+): SheetBook {
   const source = other.tabs.find((one) => one.id === tab);
   if (!source) return book;
   let next = book;
@@ -1285,16 +1374,22 @@ export function withTabFrom(book: SheetBook, other: SheetBook, tab: string): She
     [list, next] = listOf(next, options);
     return draft.place({ ...look, list });
   });
-  const cells = source.cells.map((row) =>
-    row.map((cell) =>
-      cell?.l && places[cell.l] !== cell.l ? { ...cell, l: places[cell.l]! } : cell,
-    ),
-  );
-  const made = { ...source, cells };
-  const known = next.tabs.some((one) => one.id === tab);
+  const isAlike = places.every((place, at) => place === at);
+  const cells = isAlike
+    ? source.cells
+    : source.cells.map((row) =>
+        row.map((cell) =>
+          cell?.l && places[cell.l] !== cell.l ? { ...cell, l: places[cell.l]! } : cell,
+        ),
+      );
+  const [now, was] = [next, since].map((one) => one?.tabs.find((each) => each.id === tab));
+  const lies = now && was && now.shape === source.shape && was.shape === source.shape;
+  const made = lies
+    ? laidOver(now, [was, source], [since!.looks, other.looks], cells)
+    : { ...source, cells };
   return {
     ...next,
     looks: draft.looks,
-    tabs: known ? next.tabs.map((one) => (one.id === tab ? made : one)) : [...next.tabs, made],
+    tabs: now ? next.tabs.map((one) => (one.id === tab ? made : one)) : [...next.tabs, made],
   };
 }

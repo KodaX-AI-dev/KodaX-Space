@@ -5,9 +5,11 @@ import { useI18n } from '../../i18n/I18nProvider.js';
 export function PlaceField({
   value,
   onGo,
+  onLeave,
 }: {
   readonly value: string;
   readonly onGo: (text: string) => void;
+  readonly onLeave: () => void;
 }): JSX.Element {
   const { t } = useI18n();
   const [text, setText] = useState<string | null>(null);
@@ -25,7 +27,10 @@ export function PlaceField({
       onBlur={() => setText(null)}
       onKeyDown={(event) => {
         event.stopPropagation();
-        if (event.key === 'Escape') event.currentTarget.blur();
+        if (event.key === 'Escape') {
+          event.currentTarget.blur();
+          onLeave();
+        }
         if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
         const wanted = event.currentTarget.value;
         event.currentTarget.blur();

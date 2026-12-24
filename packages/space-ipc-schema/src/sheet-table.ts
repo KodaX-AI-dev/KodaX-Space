@@ -47,28 +47,40 @@ function isTotals(tab: SheetTab, r: number, { r1, c1, c2 }: Area): boolean {
   return false;
 }
 
-/** The table of a tab: where its filter is, or below the first row that is dressed as names. */
-export function tableOf(book: SheetBook, tab: SheetTab): SheetTableArea | null {
-  if (tab.filter) {
-    const area = parseArea(tab.filter.range)!;
-    return { area, totals: isTotals(tab, area.r2 + 1, area) };
-  }
+/** The table below the first row in which cells beside each other are names. */
+function tableBelow(
+  tab: SheetTab,
+  isName: (cell: SheetCell | null | undefined) => boolean,
+  least: number,
+): SheetTableArea | null {
   for (let r1 = 0; r1 < Math.min(tab.cells.length, 40); r1 += 1) {
     const row = tab.cells[r1]!;
-    const isName = (c: number): boolean =>
-      isFilled(row[c]) &&
-      lookOf(book, row[c]).fill === 'head' &&
-      lookOf(book, row[c]).bold === true;
-    const c1 = row.findIndex((_, c) => isName(c));
+    const c1 = row.findIndex(isName);
     if (c1 < 0) continue;
     let c2 = c1;
-    while (isName(c2 + 1)) c2 += 1;
+    while (isName(row[c2 + 1])) c2 += 1;
+    if (c2 - c1 + 1 < least) continue;
     let area = { r1, c1, r2: r1, c2 };
     while (filledIn(tab.cells[area.r2 + 1], c1, c2) && !isTotals(tab, area.r2 + 1, area))
       area = { ...area, r2: area.r2 + 1 };
     return area.r2 > r1 ? { area, totals: isTotals(tab, area.r2 + 1, area) } : null;
   }
   return null;
+}
+
+/** The table of a tab: where its filter is, or below its row of names. */
+export function tableOf(book: SheetBook, tab: SheetTab): SheetTableArea | null {
+  if (tab.filter) {
+    const area = parseArea(tab.filter.range)!;
+    return { area, totals: isTotals(tab, area.r2 + 1, area) };
+  }
+  const isDressed = (cell: SheetCell | null | undefined): boolean =>
+    isFilled(cell) && lookOf(book, cell).fill === 'head' && lookOf(book, cell).bold === true;
+  // One from a file is told by its words only.
+  return (
+    tableBelow(tab, isDressed, 1) ??
+    tableBelow(tab, (cell) => typeof cell?.v === 'string' && cell.f === undefined, 2)
+  );
 }
 
 const NOTE = /^\s*(?:备注|说明|注[:：]|注释|数据来源|来源|notes?\b|sources?\b)/i;

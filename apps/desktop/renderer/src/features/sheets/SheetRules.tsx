@@ -50,14 +50,21 @@ const FIELD =
 export function TestFields({
   test,
   none,
+  live = false,
   onChange,
 }: {
   readonly test: SheetTest | null;
   /** Offered where there does not have to be a test. */
   readonly none?: string;
+  /** Handed over with every letter, and not only when the field is left. */
+  readonly live?: boolean;
   readonly onChange: (test: SheetTest | null) => void;
 }): JSX.Element {
   const { t } = useI18n();
+  const take = (key: 'value' | 'to', words: string): void => {
+    const typed = words.trim();
+    if (typed !== String(test![key] ?? '')) onChange({ ...test!, [key]: typed });
+  };
   const field = (key: 'value' | 'to'): JSX.Element => (
     <input
       key={`${test!.is} ${key}`}
@@ -70,10 +77,8 @@ export function TestFields({
         event.stopPropagation();
         if (event.key === 'Enter' && !event.nativeEvent.isComposing) event.currentTarget.blur();
       }}
-      onBlur={(event) => {
-        const typed = event.target.value.trim();
-        if (typed !== String(test![key] ?? '')) onChange({ ...test!, [key]: typed });
-      }}
+      onChange={(event) => live && take(key, event.target.value)}
+      onBlur={(event) => take(key, event.target.value)}
       className={FIELD}
     />
   );
@@ -323,7 +328,7 @@ function RuleForm({
       {kind === 'when' && (
         <>
           {title('sheets.test.title')}
-          <TestFields test={test} onChange={(next) => next && setTest(next)} />
+          <TestFields live test={test} onChange={(next) => next && setTest(next)} />
           {title('sheets.rules.look')}
           <div className="grid grid-cols-3 gap-1.5">
             {LOOKS.map((item) =>

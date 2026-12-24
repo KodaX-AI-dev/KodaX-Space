@@ -174,8 +174,8 @@ export function regionAround(tab: SheetTab, r: number, c: number): Area {
         if (filled(row, column)) return true;
       return false;
     };
-    if (area.r1 > 0 && inRow(area.r1 - 1)) [area, grown] = [{ ...area, r1: area.r1 - 1 }, true];
-    if (area.r2 < tab.cells.length && inRow(area.r2 + 1))
+    while (area.r1 > 0 && inRow(area.r1 - 1)) [area, grown] = [{ ...area, r1: area.r1 - 1 }, true];
+    while (area.r2 < tab.cells.length && inRow(area.r2 + 1))
       [area, grown] = [{ ...area, r2: area.r2 + 1 }, true];
     if (area.c1 > 0 && inColumn(area.c1 - 1)) [area, grown] = [{ ...area, c1: area.c1 - 1 }, true];
     if (area.c2 < MAX_SHEET_COLUMNS - 1 && inColumn(area.c2 + 1))

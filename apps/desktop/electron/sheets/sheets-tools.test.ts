@@ -169,6 +169,16 @@ test('the agent and the user can work in different cells at the same time', asyn
     await update(3, { op: 'write', tab: 's1', at: 'D9', rows: [[1]] }),
     /at version 4, not 3/,
   );
+  // Behind a row it puts in itself, the address means another cell than the one the user changed.
+  await update(4, { op: 'write', tab: 's1', at: 'A4', rows: [['用户又改的']] });
+  assert.match(
+    await update(
+      4,
+      { op: 'insert_rows', tab: 's1', at: 1 },
+      { op: 'write', tab: 's1', at: 'A5', rows: [['AI']] },
+    ),
+    /at version 5, not 4/,
+  );
 });
 
 test('the file is Excel\u2019s own: formulas, lists, rules, a filter, held rows and a chart', async () => {
