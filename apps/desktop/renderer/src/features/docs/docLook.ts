@@ -23,10 +23,12 @@ export type DocThing = Extract<
   { type: 'chart' | 'image' | 'rule' | 'break' | 'toc' | 'pending' }
 >;
 
-const TAGS = { heading: ['h1', 'h2', 'h3', 'h4'], text: 'p', item: 'div', note: 'div' } as const;
+const TAGS = {
+  ...{ heading: ['h1', 'h2', 'h3', 'h4'], text: 'p', quote: 'blockquote' },
+  ...{ item: 'div', note: 'div', code: 'div' },
+} as const;
 export function lineTag(line: DocLine): string {
-  if (line.type === 'heading') return TAGS.heading[line.level]!;
-  return line.type === 'quote' ? 'blockquote' : TAGS[line.type];
+  return line.type === 'heading' ? TAGS.heading[line.level]! : TAGS[line.type];
 }
 
 /** What the style sheet goes by. Undefined ones are left out. */

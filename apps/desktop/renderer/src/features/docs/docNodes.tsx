@@ -43,15 +43,18 @@ import {
 } from 'lexical';
 import { getStyleObjectFromCSS, getCSSFromStyleObject } from '@lexical/selection';
 import {
+  endsFoot,
   isWritten,
+  MAX_DOC_FOOT,
   sameBlock,
   tidyRuns,
+  withFoot,
   type DocAlign,
   type DocBlock,
   type DocLooks,
   type DocRun,
 } from '@kodax-space/space-ipc-schema';
-import { DocObject } from './DocObject.js';
+import { DocFoot, DocObject } from './DocObject.js';
 import {
   cssLooks,
   lineData,
@@ -215,6 +218,79 @@ export class DocObjectNode extends DecoratorNode<JSX.Element> {
 export const $isDocObject = (node: LexicalNode | null | undefined): node is DocObjectNode =>
   node instanceof DocObjectNode;
 
+type SerializedFoot = Spread<{ foot: string }, SerializedLexicalNode>;
+
+/** The number of a footnote, behind the character it belongs to. The style sheet counts them. */
+export class DocFootNode extends DecoratorNode<JSX.Element> {
+  __foot: string;
+
+  static getType(): string {
+    return 'doc-foot';
+  }
+  static clone(node: DocFootNode): DocFootNode {
+    return new DocFootNode(node.__foot, node.__key);
+  }
+  constructor(foot: string, key?: NodeKey) {
+    super(key);
+    this.__foot = foot;
+  }
+  static importJSON({ foot }: SerializedFoot): DocFootNode {
+    return new DocFootNode(foot);
+  }
+  exportJSON(): SerializedFoot {
+    return { ...super.exportJSON(), foot: this.getFoot() };
+  }
+  getFoot(): string {
+    return this.getLatest().__foot;
+  }
+  setFoot(foot: string): this {
+    const self = this.getWritable();
+    self.__foot = foot.slice(0, MAX_DOC_FOOT);
+    return self;
+  }
+  createDOM(): HTMLElement {
+    return document.createElement('span');
+  }
+  updateDOM(): false {
+    return false;
+  }
+  getTextContent(): string {
+    return '';
+  }
+  isInline(): true {
+    return true;
+  }
+  /** The arrows go past it, as past a character. */
+  isKeyboardSelectable(): false {
+    return false;
+  }
+  decorate(): JSX.Element {
+    return <DocFoot nodeKey={this.__key} foot={this.__foot} />;
+  }
+}
+export const $isDocFoot = (node: LexicalNode | null | undefined): node is DocFootNode =>
+  node instanceof DocFootNode;
+/** It goes with the words before it; two that come to stand together become one. */
+export function $keepFoot(node: DocFootNode): void {
+  const before = node.getPreviousSibling();
+  if ($isDocFoot(before)) before.setFoot(`${before.getFoot()}\n${node.getFoot()}`);
+  if (!before || $isDocFoot(before)) node.remove();
+}
+
+/** Right before a number is behind the words too: what is typed there goes on after the number. */
+export function $passFoot(): void {
+  const selection = $getSelection();
+  if (!$isRangeSelection(selection) || !selection.isCollapsed()) return;
+  const { focus } = selection;
+  const node = focus.getNode();
+  let next = $isElementNode(node) ? node.getChildAtIndex(focus.offset) : null;
+  if ($isTextNode(node) && focus.offset === node.getTextContentSize()) {
+    const link = node.getParent();
+    next = node.getNextSibling() ?? ($isLinkNode(link) ? link.getNextSibling() : null);
+  }
+  if ($isDocFoot(next)) next.selectNext(0, 0);
+}
+
 const tableId = createState('blockId', {
   parse: (value) => (typeof value === 'string' ? value : ''),
 });
@@ -247,22 +323,23 @@ function $textOf(text: string, looks: DocLooks): TextNode {
 }
 
 export function $wordsOf(runs: readonly DocRun[]): LexicalNode[] {
-  return runs.flatMap((run): LexicalNode[] => {
-    const { text, link, ...looks } = run;
+  return runs.flatMap((run, at): LexicalNode[] => {
+    const { text, link, foot, ...looks } = run;
+    const behind = foot && endsFoot(runs, at) ? [new DocFootNode(foot)] : [];
     const nodes = text
       .split('\n')
-      .flatMap((part, at) => [
-        ...(at > 0 ? [$createLineBreakNode()] : []),
+      .flatMap((part, line) => [
+        ...(line > 0 ? [$createLineBreakNode()] : []),
         ...(part === '' ? [] : [$textOf(part, looks)]),
       ]);
-    if (link === undefined) return nodes;
+    if (link === undefined) return [...nodes, ...behind];
     const anchor = $createLinkNode(link);
     anchor.append(...nodes);
-    return [anchor];
+    return [anchor, ...behind];
   });
 }
 
-const looksOfText = (node: TextNode): DocLooks => ({
+export const $looksOf = (node: TextNode): DocLooks => ({
   ...(Object.fromEntries(
     FORMATS.flatMap(([look, format]) => (node.hasFormat(format) ? [[look, true]] : [])),
   ) as DocLooks),
@@ -270,12 +347,13 @@ const looksOfText = (node: TextNode): DocLooks => ({
 });
 
 export function $runsOf(element: ElementNode, more: DocLooks = {}): DocRun[] {
-  const runs = element.getChildren().flatMap((node): DocRun[] => {
-    if ($isTextNode(node)) return [{ ...looksOfText(node), ...more, text: node.getTextContent() }];
-    if ($isLineBreakNode(node)) return [{ ...more, text: '\n' }];
-    if ($isLinkNode(node)) return $runsOf(node, { ...more, link: node.getURL() });
-    return $isElementNode(node) ? $runsOf(node, more) : [];
-  });
+  let runs: DocRun[] = [];
+  for (const node of element.getChildren())
+    if ($isTextNode(node)) runs.push({ ...$looksOf(node), ...more, text: node.getTextContent() });
+    else if ($isLineBreakNode(node)) runs.push({ ...more, text: '\n' });
+    else if ($isDocFoot(node)) runs = withFoot(runs, node.getFoot());
+    else if ($isLinkNode(node)) runs.push(...$runsOf(node, { ...more, link: node.getURL() }));
+    else if ($isElementNode(node)) runs.push(...$runsOf(node, more));
   return tidyRuns(runs);
 }
 
@@ -367,7 +445,8 @@ export function $topOf(node: LexicalNode): LexicalNode | null {
 
 /** What a document is made of in the editor. */
 export const DOC_NODES = [
-  ...[DocLineNode, DocObjectNode, TableNode, TableRowNode, TableCellNode, LinkNode],
+  ...[DocLineNode, DocObjectNode, DocFootNode, LinkNode],
+  ...[TableNode, TableRowNode, TableCellNode],
   // Every plain paragraph the editor makes by itself is a line of ours.
   { replace: ParagraphNode, with: () => $createDocLine(), withKlass: DocLineNode },
 ];

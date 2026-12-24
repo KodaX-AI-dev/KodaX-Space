@@ -12,6 +12,8 @@ export interface DocView {
 export interface DocPick {
   readonly blocks: readonly string[];
   readonly words: string;
+  /** Not marked, but where the caret is, for something to be written; the words are those before. */
+  readonly here?: true;
 }
 export interface DocContext extends DocView {
   readonly picked: DocPick | null;
@@ -36,9 +38,11 @@ export function docContextPrompt({ artifactId, version, picked, planning }: DocC
     `words=${quoted}`,
     planning
       ? 'The outline of this document is in front of the user and nothing of it is written. Read it with read_doc; they may have changed it. Change it with update_doc, and only when they say it is fine, {op:"start"}.'
-      : picked
-        ? 'The user marked these words; their message is about nothing else. Change only them, with update_doc.'
-        : 'The user has this document open in the editor, with nothing marked. "Here" and "this document" mean it. Their message may just as well be about something else.',
+      : picked?.here
+        ? 'The caret is on this empty line, behind these words, and their message says what to write there. Put it in the place of the line with update_doc {op:"write"}, and change nothing else.'
+        : picked
+          ? 'The user marked these words; their message is about nothing else. Change only them, with update_doc.'
+          : 'The user has this document open in the editor, with nothing marked. "Here" and "this document" mean it. Their message may just as well be about something else.',
     '</doc_selection>',
   ].join('\n');
 }

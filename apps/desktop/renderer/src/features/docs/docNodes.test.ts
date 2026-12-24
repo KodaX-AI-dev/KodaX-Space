@@ -9,9 +9,33 @@ import {
   createEditor,
   type LexicalEditor,
 } from 'lexical';
-import { blockWords, docDifference, type Doc, type DocBlock } from '@kodax-space/space-ipc-schema';
-import { $blockById, $changeTable, $insertBlocks } from './docCommands.js';
-import { $docBlocks, $isDocLine, $showBlocks, DOC_NODES } from './docNodes.js';
+import {
+  blockWords,
+  DOC_MARKS,
+  docDifference,
+  docWordsMarkdown,
+  isWritten,
+  type Doc,
+  type DocBlock,
+} from '@kodax-space/space-ipc-schema';
+import {
+  $blockById,
+  $changeLabel,
+  $changeTable,
+  $insertBlocks,
+  $insertLabel,
+  $insertWords,
+  $setFoot,
+} from './docCommands.js';
+import {
+  $docBlocks,
+  $isDocLine,
+  $keepFoot,
+  $passFoot,
+  $showBlocks,
+  DOC_NODES,
+  DocFootNode,
+} from './docNodes.js';
 import { DOC_TEMPLATES, docOfTemplate } from './templates/index.js';
 
 function editorWith(blocks: readonly DocBlock[]): LexicalEditor {
@@ -131,4 +155,78 @@ test('after putting something in, writing goes on where one expects', () => {
     true,
   );
   assert.equal(read(editor).at(-1)!.type, 'text');
+});
+
+test('a footnote stays with its words, whatever is done around it', () => {
+  const editor = editorWith([
+    { type: 'text', id: 'b1', runs: [{ text: '收入增长' }] },
+    {
+      type: 'table',
+      id: 'b2',
+      rows: [[[{ text: '门店' }], [{ link: 'https://a.b', text: '见' }]]],
+    },
+  ]);
+  editor.registerNodeTransform(DocFootNode, $keepFoot);
+  const act = (change: () => void): void => editor.update(change, { discrete: true });
+  const words = (at = 0): string => {
+    const block = read(editor)[at]!;
+    const runs = isWritten(block)
+      ? block.runs
+      : block.type === 'table'
+        ? block.rows[0]!.flat()
+        : [];
+    return docWordsMarkdown(runs);
+  };
+  const [first, , link] = editor.getEditorState().read(() => $getRoot().getAllTextNodes());
+  act(() => {
+    first!.select(2, 2);
+    $setFoot('不含税');
+  });
+  assert.equal(words(), '收入^[不含税]增长');
+  // Where the caret is right before the number, writing goes on behind it.
+  act(() => {
+    $getRoot().getAllTextNodes()[0]!.select(2, 2);
+    $passFoot();
+    $insertWords('同比');
+  });
+  assert.equal(words(), '收入^[不含税]同比增长');
+  act(() => {
+    link!.selectEnd();
+    $setFoot('附表');
+  });
+  assert.equal(words(1), '门店[见](https://a.b)^[附表]');
+  // With the words between them gone, two become one; with all words before it gone, it goes too.
+  act(() => {
+    $getRoot().getAllTextNodes()[1]!.select(2, 2);
+    $setFoot('按季');
+    $getRoot().getAllTextNodes()[1]!.remove();
+  });
+  assert.equal(words(), '收入^[不含税<br>按季]增长');
+  act(() => $getRoot().getAllTextNodes()[0]!.remove());
+  assert.equal(words(), '增长');
+  // The document says the same after it was drawn anew.
+  const noted: DocBlock[] = [
+    { type: 'text', id: 'b1', runs: [{ text: '增' }, { text: '长', foot: 'x' }, { text: '。' }] },
+  ];
+  assert.deepEqual(read(editorWith(noted)), noted);
+});
+
+test('a label has room behind it, and can say something else', () => {
+  const editor = editorWith([{ type: 'text', id: 'b1', runs: [{ text: '进度：' }] }]);
+  const act = (change: () => void): void => editor.update(change, { discrete: true });
+  const words = (): string => {
+    const [block] = read(editor);
+    return block && isWritten(block) ? docWordsMarkdown(block.runs) : '';
+  };
+  act(() => {
+    $getRoot().selectEnd();
+    $insertLabel('进行中', DOC_MARKS.blue);
+    $insertWords('下周再看');
+  });
+  assert.equal(words(), '进度：==进行中=={blue} 下周再看');
+  const key = editor.getEditorState().read(() => $getRoot().getAllTextNodes()[1]!.getKey());
+  act(() => $changeLabel(key, '已完成', DOC_MARKS.green));
+  assert.equal(words(), '进度：==已完成=={green} 下周再看');
+  act(() => $changeLabel(key, '已完成', null));
+  assert.equal(words(), '进度：已完成 下周再看');
 });

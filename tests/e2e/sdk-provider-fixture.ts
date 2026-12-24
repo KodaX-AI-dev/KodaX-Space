@@ -599,6 +599,10 @@ export async function createLocalSdkProvider() {
             find: JSON.parse(at?.[4] ?? '""') as string,
           },
         ]);
+      if (prompt.startsWith('DOC_HERE'))
+        return change(Number(at?.[2]), [
+          { op: 'write', block: at?.[3], markdown: 'Written at the caret^[Counted by hand].' },
+        ]);
       if (prompt.startsWith('Please go through my comments')) {
         if (answers.length === 0) return script('doc-read', 'read_doc', { artifactId: at?.[1] });
         const comment = /comment (c\d+)/.exec(last)?.[1];

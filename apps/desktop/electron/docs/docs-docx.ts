@@ -13,6 +13,8 @@ import {
   docNumbers,
   docStyle,
   docTableSize,
+  endsFoot,
+  plainWords,
   type Doc,
   type DocAlign,
   type DocBlock,
@@ -43,7 +45,8 @@ const FACES: Readonly<Record<SlideTypeface, readonly [latin: string, chinese: st
   serif: ['Times New Roman', 'SimSun'],
   kai: ['Times New Roman', 'KaiTi'],
   fangsong: ['Times New Roman', 'FangSong'],
-  mono: ['Consolas', 'Microsoft YaHei'],
+  // On Windows and on a Mac alike; another in its place would not be of one width.
+  mono: ['Courier New', 'Microsoft YaHei'],
 };
 const fonts = (face: SlideTypeface): string => {
   const [latin, chinese] = FACES[face];
@@ -75,6 +78,8 @@ const tableBorders = (line: string): string =>
     .map((where) => side(where, line, 4, 0))
     .join('')}</w:tblBorders>`;
 
+/** What code stands on. */
+const CODE = '#F2F3F5';
 const HEADING_STYLES = ['Title', 'Heading1', 'Heading2', 'Heading3'] as const;
 
 function stylesXml(style: DocStyle): string {
@@ -129,6 +134,9 @@ function stylesXml(style: DocStyle): string {
 ${headings}
 ${paragraph('ListParagraph', 'List Paragraph', spacing(0, body * 0.25, leading), '')}
 ${paragraph('Quote', 'Quote', `<w:pBdr>${side('left', line, 18, 10)}</w:pBdr>${spacing(after, after * 1.6, leading)}<w:ind w:left="${twips(12)}"/>`, color(muted))}
+${paragraph('Code', 'Code', `${shade(CODE)}${spacing(after, after * 1.6, 1.4)}<w:ind w:left="${twips(6)}" w:right="${twips(6)}"/>`, `${fonts('mono')}${size(Math.max(9, body - 1.5))}`)}
+${paragraph('FootnoteText', 'footnote text', spacing(0, 2, 1.3), size(9), '')}
+<w:style w:type="character" w:styleId="FootnoteReference"><w:name w:val="footnote reference"/><w:rPr><w:vertAlign w:val="superscript"/></w:rPr></w:style>
 ${paragraph('Small', 'Small', spacing(0, after, 1.5), `${color(muted)}${size(Math.max(9, body - 1.5))}`)}
 ${paragraph('Caption', 'caption', `${spacing(3, body, 1.4)}${aligned('center')}`, `${color(muted)}${size(Math.max(9, body - 2))}`)}
 ${paragraph('TableText', 'Table Text', spacing(2, 2, 1.4), size(docTableSize(style)))}
@@ -213,8 +221,26 @@ function numberedLists(blocks: readonly DocBlock[]) {
 type Relation = { readonly type: string; readonly target: string; readonly external?: true };
 const OFFICE = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 
+/** What the words of the document refer to outside of it. */
 class Relations {
   readonly #known: Relation[] = [];
+  readonly #feet: string[] = [];
+  /** Word's own footnotes: it numbers them and puts them at the foot of the right page. */
+  foot(text: string): string {
+    const id = this.#feet.push(text);
+    return `<w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:footnoteReference w:id="${id}"/></w:r>`;
+  }
+  /** Null when there are none. */
+  feetXml(): string | null {
+    if (this.#feet.length === 0) return null;
+    const line = (id: number, sign: string): string =>
+      `<w:footnote w:type="${sign}" w:id="${id}"><w:p><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr><w:r><w:${sign}/></w:r></w:p></w:footnote>`;
+    const notes = this.#feet.map(
+      (text, at) =>
+        `<w:footnote w:id="${at + 1}">${paragraphXml('FootnoteText', '', `<w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:footnoteRef/></w:r><w:r>${linesXml(` ${text}`)}</w:r>`)}</w:footnote>`,
+    );
+    return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<w:footnotes ${NAMESPACES}>${line(-1, 'separator')}${line(0, 'continuationSeparator')}${notes.join('')}</w:footnotes>`;
+  }
   add(type: string, target: string, external?: true): string {
     this.#known.push({ type, target, ...(external ? { external } : {}) });
     return `rId${this.#known.length}`;
@@ -233,6 +259,12 @@ class Relations {
 /** Only addresses that open a page or a letter; anything else is written as plain words. */
 const isAddress = (link: string): boolean => /^(https?:\/\/|mailto:)/i.test(link);
 
+const linesXml = (text: string): string =>
+  text
+    .split('\n')
+    .map((line) => `<w:t xml:space="preserve">${xml(line)}</w:t>`)
+    .join('<w:br/>');
+
 function runsXml(
   runs: readonly DocRun[],
   style: DocStyle,
@@ -241,7 +273,7 @@ function runsXml(
   head = false,
 ): string {
   return runs
-    .map((run) => {
+    .map((run, at) => {
       const looks = [
         run.code ? fonts('mono') : run.face ? fonts(run.face) : '',
         run.bold || head ? '<w:b/><w:bCs/>' : '',
@@ -250,17 +282,14 @@ function runsXml(
         run.color ? color(docColor(style, run.color)) : '',
         run.size ? size(run.size) : '',
         run.underline ? '<w:u w:val="single"/>' : '',
-        run.highlight ? shade(docColor(style, run.highlight)) : run.code ? shade('#F2F3F5') : '',
+        run.highlight ? shade(docColor(style, run.highlight)) : run.code ? shade(CODE) : '',
       ].join('');
       const linked = run.link !== undefined && isAddress(run.link);
-      const words = run.text
-        .split('\n')
-        .map((line) => `<w:t xml:space="preserve">${xml(line)}</w:t>`)
-        .join('<w:br/>');
-      const written = `<w:r><w:rPr>${linked ? '<w:rStyle w:val="Hyperlink"/>' : ''}${looks}</w:rPr>${words}</w:r>`;
+      const written = `<w:r><w:rPr>${linked ? '<w:rStyle w:val="Hyperlink"/>' : ''}${looks}</w:rPr>${linesXml(run.text)}</w:r>`;
+      const foot = endsFoot(runs, at) ? relations.foot(run.foot!) : '';
       return linked
-        ? `<w:hyperlink r:id="${relations.add('hyperlink', run.link!, true)}" w:history="1">${written}</w:hyperlink>`
-        : written;
+        ? `<w:hyperlink r:id="${relations.add('hyperlink', run.link!, true)}" w:history="1">${written}</w:hyperlink>${foot}`
+        : written + foot;
     })
     .join('');
 }
@@ -401,6 +430,8 @@ export async function writeDocx(doc: Doc, readPicture: ReadPicture): Promise<Buf
         const room = `${spacing(style.size * 0.4, style.size * 0.8, lead ?? style.leading)}<w:ind w:left="${twips(10)}" w:right="${twips(4)}"/>`;
         return paragraphXml('Normal', box + room, runsXml(block.runs, style, relations));
       }
+      case 'code':
+        return paragraphXml('Code', led, `<w:r>${linesXml(plainWords(block.runs))}</w:r>`);
       case 'table':
         return tableXml(block, style, relations);
       case 'chart': {
@@ -475,12 +506,17 @@ export async function writeDocx(doc: Doc, readPicture: ReadPicture): Promise<Buf
   relations.add('styles', 'styles.xml');
   relations.add('numbering', 'numbering.xml');
   relations.add('settings', 'settings.xml');
+  const feet = relations.feetXml();
+  if (feet) {
+    relations.add('footnotes', 'footnotes.xml');
+    zip.file('word/footnotes.xml', feet);
+  }
   zip.file('word/_rels/document.xml.rels', relations.xml());
   zip.file('word/styles.xml', stylesXml(style));
   zip.file('word/numbering.xml', numberingXml(lists));
   zip.file(
     'word/settings.xml',
-    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:defaultTabStop w:val="420"/><w:characterSpacingControl w:val="compressPunctuation"/><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>`,
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:defaultTabStop w:val="420"/><w:characterSpacingControl w:val="compressPunctuation"/>${feet ? '<w:footnotePr><w:footnote w:id="-1"/><w:footnote w:id="0"/></w:footnotePr>' : ''}<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>`,
   );
   if (doc.header)
     zip.file(
@@ -500,6 +536,7 @@ export async function writeDocx(doc: Doc, readPicture: ReadPicture): Promise<Buf
     ...['styles', 'numbering', 'settings'].map((name) => [name, name]),
     ['footer1', 'footer'],
     ...(doc.header ? [['header1', 'header']] : []),
+    ...(feet ? [['footnotes', 'footnotes']] : []),
   ];
   zip.file(
     '[Content_Types].xml',

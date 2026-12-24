@@ -28,6 +28,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Strikethrough,
+  Superscript,
   Table2,
   Trash2,
   Underline,
@@ -58,7 +59,7 @@ import {
   type TableAct,
 } from './docCommands.js';
 import { ALIGNMENTS, DocColors, KindMenu, LinkField, LISTS } from './DocControls.js';
-import type { DocInsert } from './docInserts.js';
+import { DOC_INSERTS, type DocInsert } from './docInserts.js';
 
 const [GAP, EDGE, TOP, FOOT] = [10, 8, 58, 62];
 
@@ -157,6 +158,7 @@ export function DocWordsBar({
   onLinking,
   onAskAgent,
   onComment,
+  onFoot,
 }: {
   readonly now: DocNow;
   readonly styleId: string;
@@ -166,6 +168,7 @@ export function DocWordsBar({
   readonly onLinking: (on: boolean) => void;
   readonly onAskAgent: () => void;
   readonly onComment: () => void;
+  readonly onFoot: () => void;
 }): JSX.Element {
   const { t } = useI18n();
   const [editor] = useLexicalComposerContext();
@@ -221,6 +224,7 @@ export function DocWordsBar({
             pressed={now.looks.link !== undefined}
             onClick={() => onLinking(true)}
           />
+          <Tool label={t('docs.foot.title')} Icon={Superscript} onClick={onFoot} />
           <Divider />
           {LISTS.map(([kind, Icon, label]) => (
             <Tool
@@ -365,8 +369,18 @@ function AskAgent({
   );
 }
 
+/** What has no button of its own: neither here nor in the menu of kinds. */
+const REST = DOC_INSERTS.map((group) =>
+  group.filter(({ insert }) =>
+    insert.what === 'line'
+      ? !/^h\d$/.test(insert.kind)
+      : insert.what === 'panel'
+        ? insert.panel !== 'image'
+        : insert.what !== 'table' && insert.what !== 'chart',
+  ),
+).filter((group) => group.length > 0);
+
 export function DocToolbar({
-  inserts,
   now,
   canUndo,
   canRedo,
@@ -374,12 +388,6 @@ export function DocToolbar({
   onComment,
   ask,
 }: {
-  /** What the menu of things to put in has besides a table, a picture and a chart. */
-  readonly inserts: readonly {
-    readonly name: string;
-    readonly insert: DocInsert;
-    readonly Icon: LucideIcon;
-  }[];
   readonly now: DocNow | null;
   readonly canUndo: boolean;
   readonly canRedo: boolean;
@@ -449,25 +457,30 @@ export function DocToolbar({
         label={t('docs.insert.title')}
         side="above"
         testId="doc-insert-menu"
-        className="min-w-[176px] !p-1.5"
+        className="!p-0"
         button={icon(Plus)}
       >
-        {(close) =>
-          inserts.map(({ name, insert, Icon }) => (
-            <button
-              key={name}
-              type="button"
-              onClick={() => {
-                close();
-                onInsert(insert);
-              }}
-              className="flex h-8 w-full items-center gap-2.5 rounded-md px-2.5 text-left text-[13px] text-fg-primary hover:bg-hover-bg"
-            >
-              <Icon className="h-4 w-4 text-fg-muted" strokeWidth={1.75} aria-hidden />
-              {name}
-            </button>
-          ))
-        }
+        {(close) => (
+          <div className="doc-slash-list">
+            {REST.flatMap((group, at) =>
+              group.map(({ name, insert, Icon, sign }, place) => (
+                <button
+                  key={name}
+                  type="button"
+                  data-apart={at > 0 && place === 0}
+                  onClick={() => {
+                    close();
+                    onInsert(insert);
+                  }}
+                >
+                  <Icon className="h-4 w-4" strokeWidth={1.75} aria-hidden />
+                  <span className="min-w-0 flex-1 truncate">{t(name)}</span>
+                  {sign && <kbd aria-hidden>{sign}</kbd>}
+                </button>
+              )),
+            )}
+          </div>
+        )}
       </SlidePopover>
       <Tool label={t('slides.comment.add')} Icon={MessageSquarePlus} onClick={onComment} />
       <Divider />

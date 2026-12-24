@@ -53,6 +53,61 @@ function Shown({
 }
 
 /** The user's own pictures, a new one from the computer, which is kept with them, or Space's. */
+export function SlidePictures({
+  onChoose,
+}: {
+  readonly onChoose: (picture: Picture) => void;
+}): JSX.Element {
+  const { t } = useI18n();
+  const { assets } = useAssets();
+  const [adding, setAdding] = useState(false);
+  const input = useRef<HTMLInputElement | null>(null);
+  const pictures = assets?.filter((asset) => asset.kind === 'image') ?? [];
+  return (
+    <>
+      <button
+        type="button"
+        disabled={adding}
+        onClick={() => input.current?.click()}
+        className="flex h-9 w-full items-center justify-center gap-2 rounded-lg border border-dashed border-border-strong text-xs text-fg-secondary hover:border-accent-ink hover:text-fg-primary disabled:opacity-60"
+      >
+        <ImagePlus className="h-4 w-4" strokeWidth={1.75} aria-hidden />
+        {t(adding ? 'assets.adding' : 'slides.edit.fromComputer')}
+      </button>
+      <input
+        ref={input}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        tabIndex={-1}
+        data-testid="slide-picture-input"
+        onChange={(event) => {
+          const file = event.target.files?.[0];
+          event.target.value = '';
+          if (!file) return;
+          setAdding(true);
+          void addAsset(file).then((asset) => {
+            setAdding(false);
+            if (asset) onChoose(asset);
+          });
+        }}
+      />
+      <div className="mt-1 max-h-[300px] overflow-y-auto">
+        {pictures.length > 0 && (
+          <Choices pictures={pictures} nameOf={(asset) => asset.name} onChoose={onChoose} />
+        )}
+        <p className="mt-3 text-xs text-fg-muted">{t('slides.edit.spacePictures')}</p>
+        <Choices
+          fill
+          pictures={SPACE_PICTURES}
+          nameOf={(_, at) => t('slides.edit.spacePicture', { number: at + 1 })}
+          onChoose={onChoose}
+        />
+      </div>
+    </>
+  );
+}
+
 export function SlidePictureMenu({
   label,
   button,
@@ -66,11 +121,6 @@ export function SlidePictureMenu({
   readonly buttonClass?: string;
   readonly onChoose: (picture: Picture) => void;
 }): JSX.Element {
-  const { t } = useI18n();
-  const { assets } = useAssets();
-  const [adding, setAdding] = useState(false);
-  const input = useRef<HTMLInputElement | null>(null);
-  const pictures = assets?.filter((asset) => asset.kind === 'image') ?? [];
   return (
     <SlidePopover
       label={label}
@@ -81,59 +131,12 @@ export function SlidePictureMenu({
       className="w-[300px]"
     >
       {(close) => (
-        <>
-          <button
-            type="button"
-            disabled={adding}
-            onClick={() => input.current?.click()}
-            className="flex h-9 w-full items-center justify-center gap-2 rounded-lg border border-dashed border-border-strong text-xs text-fg-secondary hover:border-accent-ink hover:text-fg-primary disabled:opacity-60"
-          >
-            <ImagePlus className="h-4 w-4" strokeWidth={1.75} aria-hidden />
-            {t(adding ? 'assets.adding' : 'slides.edit.fromComputer')}
-          </button>
-          <input
-            ref={input}
-            type="file"
-            accept="image/*"
-            className="hidden"
-            tabIndex={-1}
-            data-testid="slide-picture-input"
-            onChange={(event) => {
-              const file = event.target.files?.[0];
-              event.target.value = '';
-              if (!file) return;
-              setAdding(true);
-              void addAsset(file).then((asset) => {
-                setAdding(false);
-                if (!asset) return;
-                close();
-                onChoose(asset);
-              });
-            }}
-          />
-          <div className="mt-1 max-h-[300px] overflow-y-auto">
-            {pictures.length > 0 && (
-              <Choices
-                pictures={pictures}
-                nameOf={(asset) => asset.name}
-                onChoose={(picture) => {
-                  close();
-                  onChoose(picture);
-                }}
-              />
-            )}
-            <p className="mt-3 text-xs text-fg-muted">{t('slides.edit.spacePictures')}</p>
-            <Choices
-              fill
-              pictures={SPACE_PICTURES}
-              nameOf={(_, at) => t('slides.edit.spacePicture', { number: at + 1 })}
-              onChoose={(picture) => {
-                close();
-                onChoose(picture);
-              }}
-            />
-          </div>
-        </>
+        <SlidePictures
+          onChoose={(picture) => {
+            close();
+            onChoose(picture);
+          }}
+        />
       )}
     </SlidePopover>
   );

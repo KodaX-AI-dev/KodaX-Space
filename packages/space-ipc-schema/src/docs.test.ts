@@ -17,7 +17,17 @@ import {
   parseDocMarkdown,
   parseDocWords,
 } from './doc-markdown.js';
-import { blockWords, docSchema, parseDoc, plainWords, type Doc, type DocBlock } from './docs.js';
+import {
+  blockWords,
+  docFeet,
+  docSchema,
+  parseDoc,
+  plainWords,
+  replaceInRuns,
+  withFoot,
+  type Doc,
+  type DocBlock,
+} from './docs.js';
 
 const doc = (markdown: string): Doc => ({
   ...{ version: 1, title: 'Doc', style: 'plain' },
@@ -146,6 +156,42 @@ test('a note, a quote and a chart keep what they are', () => {
   assert.equal(chart?.type, 'chart');
   assert.throws(() => parseDocMarkdown('```chart\n{"chart":"bar"}\n```'), /chart categories/);
   assert.throws(() => parseDocMarkdown('```chart\nnope\n```'), /one JSON object/);
+});
+
+test('a footnote stands behind a character, and stays when the words around it change', () => {
+  const said = '收入^[不含税，见 \\[附表\\]] **增长**^[同比] 了';
+  const runs = parseDocWords(said);
+  assert.deepEqual(runs, [
+    ...[{ text: '收' }, { text: '入', foot: '不含税，见 [附表]' }, { text: ' ' }],
+    ...[{ bold: true, text: '增' }, { bold: true, text: '长', foot: '同比' }, { text: ' 了' }],
+  ]);
+  assert.equal(plainWords(runs), '收入 增长 了');
+  assert.equal(docWordsMarkdown(runs), said);
+  for (const foot of ['a [b](c) \\] ^[d', 'x\ny', '*q* `r`', '\\'])
+    assert.equal(parseDocWords(docWordsMarkdown(withFoot([{ text: 'w' }], foot)))[0]!.foot, foot);
+  // Without words before it there is nothing it could belong to.
+  assert.deepEqual(parseDocWords('^[x] y'), [{ text: '^[x] y' }]);
+  assert.deepEqual(parseDocWords('a^[x]^[y]'), [{ text: 'a', foot: 'x\ny' }]);
+  assert.deepEqual(replaceInRuns(runs, 0, 2, '营收'), [
+    ...[{ text: '营' }, { text: '收', foot: '不含税，见 [附表]' }],
+    ...runs.slice(2),
+  ]);
+  const { blocks } = doc('a^[one]\n| h |\n| --- |\n| c^[two] |\n- d');
+  assert.deepEqual(docFeet(blocks), [
+    { block: 'b1', text: 'one' },
+    { block: 'b2', text: 'two' },
+  ]);
+  assert.equal(
+    docMarkdown(blocks),
+    'a[^1]\n\n| h |\n| --- |\n| c[^2] |\n\n- d\n\n[^1]: one\n[^2]: two\n',
+  );
+});
+
+test('code keeps its lines, its signs and its spaces', () => {
+  const text = 'if (a) {\n  **b**\n}\n```\n# c';
+  const [block] = doc(`\`\`\`\`js\n${text}\n\`\`\`\``).blocks;
+  assert.deepEqual(block, { type: 'code', id: 'b1', runs: [{ text }] });
+  assert.deepEqual(doc(docBlockMarkdown(block!)).blocks, [block]);
 });
 
 test('a document reads the same after it was written as Markdown', () => {

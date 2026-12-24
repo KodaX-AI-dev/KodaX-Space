@@ -29,6 +29,7 @@ export const KINDS: readonly (readonly [LineKind, MessageKey, string])[] = [
   ['small', 'docs.kind.small', 'text-xs text-fg-muted'],
   ['quote', 'docs.kind.quote', 'text-[13px] italic'],
   ['note', 'docs.kind.note', 'text-[13px]'],
+  ['code', 'docs.kind.code', 'text-[13px] font-mono'],
 ];
 export const LISTS: readonly (readonly [DocList, typeof List, MessageKey])[] = [
   ['bullet', List, 'docs.list.bullet'],

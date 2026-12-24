@@ -38,8 +38,8 @@ const STYLE_LIST = [
 const MARKDOWN = [
   'Markdown here: one line is one paragraph. "# " is the title of the document, "## ", "### " and "#### " are its headings.',
   'Lists: "- ", "1. ", "- [ ] "; three more spaces go one level in. Tables: |a|b| with a |---|---:| line under the header; the dashes set the alignment, and <br> breaks a line in a cell. Quote: "> ". Set apart in a box: "> [!INFO] ", "> [!TIP] " or "> [!WARNING] ".',
-  'Words: **bold**, *italic*, <u>underline</u>, ==marked==, ~~struck~~, and a state in a table as a label: ==Done=={green}, ==At risk=={red}, ==In progress=={blue}, ==Not started=={gray}, ==Waiting=={amber}, [link](https://…). A line that starts with {center}, {right} or {small} is set that way; {small} is for who wrote it and when, {right} for a signature and date.',
-  'On a line of its own: [[toc]] a table of contents, for five sections or more; [[pagebreak]]; --- a rule; ![caption](picture id){60%} a picture from list_assets.',
+  'Words: **bold**, *italic*, <u>underline</u>, ==marked==, ~~struck~~, and a state in a table as a label: ==Done=={green}, ==At risk=={red}, ==In progress=={blue}, ==Not started=={gray}, ==Waiting=={amber}, [link](https://…). A footnote for a source or a definition, right behind the words: ^[what it says]. A line that starts with {center}, {right} or {small} is set that way; {small} is for who wrote it and when, {right} for a signature and date.',
+  'Code or a command: ``` and ``` around it. On a line of its own: [[toc]] a table of contents, for five sections or more; [[pagebreak]]; --- a rule; ![caption](picture id){60%} a picture from list_assets.',
   'Chart: ```chart, then one JSON object {"chart":"bar"|"line"|"area"|"pie"|"donut","categories":[…],"series":[{"name":…,"values":[…]}],"mark"?: a category to call out,"caption"?} and ```.',
 ].join('\n');
 

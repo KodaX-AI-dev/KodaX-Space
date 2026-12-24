@@ -34,6 +34,8 @@ export interface DocPlace {
   /** Another word on what a part will say. */
   readonly onAbout: (nodeKey: NodeKey, about: string) => void;
   readonly onGo: (block: string) => void;
+  /** To read a footnote, or to change it. */
+  readonly onFoot: (nodeKey: NodeKey, foot: string, dom: HTMLElement) => void;
 }
 export const DocPlaceContext = createContext<DocPlace | null>(null);
 
@@ -117,6 +119,26 @@ function Drawn({ block, nodeKey }: { block: DocThing; nodeKey: NodeKey }): JSX.E
     case 'pending':
       return <Pending nodeKey={nodeKey} block={block} />;
   }
+}
+
+export function DocFoot({
+  nodeKey,
+  foot,
+}: {
+  readonly nodeKey: NodeKey;
+  readonly foot: string;
+}): JSX.Element {
+  const { onFoot } = useContext(DocPlaceContext)!;
+  return (
+    <span
+      role="button"
+      className="doc-foot"
+      title={foot}
+      aria-label={foot}
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={(event) => onFoot(nodeKey, foot, event.currentTarget)}
+    />
+  );
 }
 
 /** Press to pick, Delete to take away, Return to go on writing below. */

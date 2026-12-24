@@ -50,7 +50,15 @@ import {
   type DocCard,
   type DocTab,
 } from './DocBars.js';
-import { $changeBlock, $setAbout, type DocNow } from './docCommands.js';
+import {
+  $changeBlock,
+  $emptyLine,
+  $isBehindWords,
+  $pickedLines,
+  $setAbout,
+  $wordsBefore,
+  type DocNow,
+} from './docCommands.js';
 import { $topOf } from './docNodes.js';
 import {
   acceptChanges,
@@ -62,16 +70,20 @@ import {
   useDocDrafts,
 } from './docDrafts.js';
 import { findInDoc, replaceInDoc } from './docFind.js';
-import { DOC_INSERTS, type DocInsert } from './docInserts.js';
+import type { DocInsert, DocPanel } from './docInserts.js';
+import { caretRect, DocHere, useTouched, type DocHereAt, type DocTouched } from './DocHere.js';
 import { DocInspector } from './DocInspector.js';
 import { DocMargin, type DocCommentPlace } from './DocMargin.js';
-import { DocHandle, DocSlashMenu, DocTableEdges, insertInto } from './DocMenus.js';
+import { DocHandle, DocTableEdges } from './DocMenus.js';
 import { useDocHeader } from './docHeader.js';
+import { docVars } from './docLook.js';
 import { glide, smoothly, stopGliding } from './docMotion.js';
 import { DocPlaceContext } from './DocObject.js';
 import { DocOutline, sectionsOf } from './DocOutline.js';
-import { useDocSelection } from './docSelection.js';
+import { useDocSelection, type DocPick } from './docSelection.js';
+import { DocSlashMenu, insertInto } from './DocSlash.js';
 import { DocComposer, DocPaper, type DocStage } from './DocSurface.js';
+import { DocFeet } from './DocView.js';
 
 const keys = (): KeyGroups => [
   [
@@ -333,6 +345,9 @@ function Editor({ id, sessionId }: DocEditorProps): JSX.Element {
   const [zoom, setZoom] = useState(1);
   const [tab, setTab] = useState<DocTab | null>(null);
   const [asking, setAsking] = useState(false);
+  const [here, setHere] = useState<DocHereAt | null>(null);
+  /** The line the agent was asked to write in. */
+  const [lineInWork, setLineInWork] = useState<string | null>(null);
   const root = useRef<HTMLDivElement | null>(null);
   const desk = useRef<HTMLDivElement | null>(null);
   const sheet = useRef<HTMLDivElement | null>(null);
@@ -409,7 +424,12 @@ function Editor({ id, sessionId }: DocEditorProps): JSX.Element {
   const [following, setFollowing] = useState(true);
   const isFollowing = useRef(following);
   isFollowing.current = following;
-  const stage = useMemo<DocStage>(() => ({ desk, caret, following: isFollowing }), []);
+  const lineNow = useRef(lineInWork);
+  lineNow.current = lineInWork;
+  const stage = useMemo<DocStage>(
+    () => ({ desk, caret, following: isFollowing, lineInWork: lineNow }),
+    [],
+  );
   const nowWriting = useRef(writing);
   nowWriting.current = writing;
   const wasMaking = useRef(making);
@@ -499,19 +519,83 @@ function Editor({ id, sessionId }: DocEditorProps): JSX.Element {
     setTimeout(() => setShown(next), 460);
   };
 
+  // ---- at the caret
+
+  const openHere = useCallback(
+    (panel: DocPanel, on?: DocTouched, at?: DOMRect): void => {
+      // The slash that opened it has to be off the page before the caret is measured.
+      if (!at) editor.read(() => {});
+      const { left, top, bottom } = at ?? caretRect(editor);
+      const scrolled = desk.current?.scrollTop ?? 0;
+      setHere({ panel, ...(on ? { on } : {}), rect: { left, top, bottom }, scrolled });
+    },
+    [editor],
+  );
+  useTouched(editor, (on, rect) => {
+    if (!doc.planning) openHere(on.panel, on, rect);
+  });
+  /** The words go to the agent with the line they are for, which shows that it is being written. */
+  const writeHere = (text: string): void => {
+    editor.update(() => void $emptyLine(), { discrete: true });
+    const picked = editor.read((): DocPick => {
+      const line = $pickedLines()[0]!;
+      return { here: true, blocks: [line.getId()], words: $wordsBefore(line).slice(0, 60) };
+    });
+    setLineInWork(picked.blocks[0]!);
+    void docSaved(id).then(() => {
+      useDocSelection.setState({ picked });
+      ask(text);
+    });
+  };
+  const wasStreaming = useRef(isStreaming);
+  useEffect(() => {
+    // It was for that one message only.
+    if (isStreaming && useDocSelection.getState().picked?.here)
+      useDocSelection.setState({ picked: null });
+    if (!isStreaming && wasStreaming.current) setLineInWork(null);
+    wasStreaming.current = isStreaming;
+  }, [isStreaming]);
+  useEffect(() => {
+    if (!lineInWork) return;
+    const draw = (): void => {
+      const dom = domOf(lineInWork);
+      if (dom?.textContent?.trim() === '') dom.dataset.awaited = t('docs.here.writing');
+      else delete dom?.dataset.awaited;
+    };
+    draw();
+    const off = editor.registerUpdateListener(draw);
+    return () => {
+      off();
+      delete domOf(lineInWork)?.dataset.awaited;
+    };
+  }, [lineInWork, editor, domOf, t]);
+
   const place = useMemo(
     () => ({
       ...{ id, writing },
       onData: setData,
       onAbout: (nodeKey: string, about: string) => editor.update(() => $setAbout(nodeKey, about)),
       onGo: (block: string) => goTo(block),
+      onFoot: (key: string, foot: string, dom: HTMLElement) =>
+        openHere('foot', { panel: 'foot', key, foot }, dom.getBoundingClientRect()),
     }),
-    [id, writing, editor, goTo],
+    [id, writing, editor, goTo, openHere],
   );
-  const insert = (what: DocInsert): void => insertInto(editor, what, t('slides.edit.newSeries'));
-  const inserts = DOC_INSERTS.filter(
-    ([, , { what }]) => what !== 'table' && what !== 'chart' && what !== 'image',
-  ).map(([name, , what, Icon]) => ({ name: t(name), insert: what, Icon }));
+  const insert = (what: DocInsert, prompt?: string): void => {
+    if (what.what !== 'panel') return insertInto(editor, what, t('slides.edit.newSeries'));
+    if (prompt) return writeHere(prompt);
+    if (what.panel === 'foot' && !editor.read($isBehindWords))
+      return pushToast(t('docs.foot.where'), 'info', 4000);
+    openHere(what.panel);
+  };
+  /** From the list below the text to the number in it. */
+  const goToFoot = (at: number): void => {
+    const dom = editor.getRootElement()?.querySelectorAll<HTMLElement>('.doc-foot')[at];
+    const block = dom?.closest<HTMLElement>('.doc-body > [data-doc-block]')?.dataset.docBlock;
+    if (!dom || !block) return;
+    goTo(block, 'center');
+    setTimeout(() => dom.click(), 460);
+  };
   const closeCard = (): void => {
     setCard(null);
     editor.focus();
@@ -624,6 +708,9 @@ function Editor({ id, sessionId }: DocEditorProps): JSX.Element {
               }}
             >
               <DocPaper id={id} stage={stage} onNow={report} onLink={startLink} />
+              <div className="doc-body" style={docVars(doc.style)}>
+                <DocFeet blocks={doc.blocks} onGo={goToFoot} />
+              </div>
               <span ref={caret} className="doc-agent-caret" aria-hidden>
                 <span className="doc-agent-tag">AI</span>
               </span>
@@ -689,6 +776,7 @@ function Editor({ id, sessionId }: DocEditorProps): JSX.Element {
               onLinking={setLinking}
               onAskAgent={askHere}
               onComment={() => startComment()}
+              onFoot={() => openHere('foot')}
             />
           )}
           {now?.table && !wordsBar && settled && !placing && card === null && (
@@ -696,7 +784,6 @@ function Editor({ id, sessionId }: DocEditorProps): JSX.Element {
           )}
           {!doc.planning && !making && (
             <DocToolbar
-              inserts={inserts}
               canUndo={can.undo}
               canRedo={can.redo}
               onInsert={insert}
@@ -712,7 +799,19 @@ function Editor({ id, sessionId }: DocEditorProps): JSX.Element {
               }}
             />
           )}
-          <DocSlashMenu series={t('slides.edit.newSeries')} />
+          <DocSlashMenu canAsk={!doc.planning && !isStreaming} onChoose={insert} />
+          {here && (
+            <DocHere
+              key={`${here.panel} ${here.on?.key} ${here.rect.left} ${here.rect.top}`}
+              at={here}
+              desk={desk}
+              blocks={doc.blocks}
+              working={isStreaming}
+              onAsk={writeHere}
+              onPicture={(asset) => insert({ what: 'image', asset })}
+              onClose={() => setHere(null)}
+            />
+          )}
           {card === 'find' && (
             <SlideFindCard
               within='[data-testid="doc-body"]'

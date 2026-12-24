@@ -1,14 +1,16 @@
 // A document to look at: the small ones on cards, earlier versions, and the print. The one being
 // written in is drawn by the text editor, with the same classes.
 
-import { createElement, type CSSProperties, type ReactNode } from 'react';
+import { createElement, Fragment, type CSSProperties, type ReactNode } from 'react';
 import {
   blockWords,
   DOC_CHART,
   docChartStyle,
+  docFeet,
   docItemSign,
   docNumbers,
   docStyle,
+  endsFoot,
   isWritten,
   type Doc,
   type DocBlock,
@@ -39,12 +41,19 @@ function Words({ runs }: { readonly runs: readonly DocRun[] }): JSX.Element {
         };
         const plain = Object.keys(css).length === 0 && lines.length === 0;
         if (!plain) words = <span style={style}>{words}</span>;
+        const foot = endsFoot(runs, at) && <span className="doc-foot" title={run.foot} />;
         return link && isAddress(link) ? (
-          <a key={at} className="doc-link" href={link} target="_blank" rel="noreferrer">
-            {words}
-          </a>
+          <Fragment key={at}>
+            <a className="doc-link" href={link} target="_blank" rel="noreferrer">
+              {words}
+            </a>
+            {foot}
+          </Fragment>
         ) : (
-          <span key={at}>{words}</span>
+          <span key={at}>
+            {words}
+            {foot}
+          </span>
         );
       })}
     </>
@@ -118,6 +127,28 @@ export function DocContents({
           : [],
       )}
     </div>
+  );
+}
+
+/** What the footnotes say, below everything. In the Word file each is at the foot of its page. */
+export function DocFeet({
+  blocks,
+  onGo,
+}: {
+  readonly blocks: readonly DocBlock[];
+  /** In the editor a press leads to the number in the text. */
+  readonly onGo?: (at: number) => void;
+}): JSX.Element | null {
+  const feet = docFeet(blocks);
+  if (feet.length === 0) return null;
+  return (
+    <ol className="doc-feet" data-testid="doc-feet">
+      {feet.map(({ text }, at) => (
+        <li key={at} {...(onGo ? { role: 'link', onClick: () => onGo(at) } : {})}>
+          {text}
+        </li>
+      ))}
+    </ol>
   );
 }
 
@@ -202,6 +233,7 @@ export function DocBody({
       {doc.blocks.slice(0, most).map((block) => (
         <Block key={block.id} block={block} doc={doc} number={numbers.get(block.id)} />
       ))}
+      {most === undefined && <DocFeet blocks={doc.blocks} />}
     </div>
   );
 }

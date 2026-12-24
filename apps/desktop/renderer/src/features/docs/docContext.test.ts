@@ -16,6 +16,15 @@ test('the message keeps the words that were marked and loses the address', () =>
     text: '改短一点',
     about: { words },
   });
+  const here = docContextPrompt({
+    ...{ sessionId: 's', artifactId: 'a-1', version: 3 },
+    picked: { here: true, blocks: ['b4'], words: '上一段' },
+  });
+  assert.match(here, /blocks=b4\nwords="上一段"\nThe caret is on this empty line/);
+  assert.deepEqual(splitDocSelection(`写一段总结\n\n${here}`), {
+    text: '写一段总结',
+    about: { words: '上一段' },
+  });
   const open = docContextPrompt({
     ...{ sessionId: 's', artifactId: 'a-1', version: 3, picked: null },
   });

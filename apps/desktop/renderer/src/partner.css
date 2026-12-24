@@ -1816,6 +1816,60 @@ html.dark .doc-ticks > i[data-now='true'] {
 .doc-line[data-tone='warn']::before {
   --doc-sign: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 4 2.8 19.5h18.4zM12 10.5v4M12 17v.01'/%3E%3C/svg%3E");
 }
+.doc-line[data-line='code'] {
+  margin: 1em 0;
+  border-radius: calc(8 * var(--doc-u));
+  background: #f2f3f5;
+  padding: 0.85em 1.1em;
+  font-family: 'SF Mono', Menlo, Consolas, 'PingFang SC', monospace;
+  font-size: calc((var(--doc-size) - 1.5) * var(--doc-pt));
+  line-height: 1.6;
+  tab-size: 2;
+}
+/* The numbers count themselves, in the order they stand in. */
+.doc-body {
+  counter-reset: doc-foot;
+}
+.doc-foot {
+  counter-increment: doc-foot;
+  color: var(--doc-main);
+  font-size: 0.72em;
+  font-weight: 500;
+  line-height: 0;
+  text-indent: 0;
+  vertical-align: super;
+}
+.doc-foot::before {
+  padding: 0 0.12em;
+  content: counter(doc-foot);
+}
+.doc-body--open .doc-foot {
+  border-radius: 4px;
+  cursor: pointer;
+}
+.doc-body--open .doc-foot:hover {
+  background: rgb(47 111 214 / 0.14);
+}
+.doc-feet {
+  margin: 2.6em 0 0;
+  padding: 0.9em 0 0 1.9em;
+  background: linear-gradient(var(--doc-line) 0 0) 0 0 / 9em calc(1 * var(--doc-u)) no-repeat;
+  color: var(--doc-muted);
+  font-size: calc((var(--doc-size) - 2) * var(--doc-pt));
+  line-height: 1.6;
+  list-style: decimal;
+  white-space: pre-wrap;
+}
+.doc-feet > li {
+  margin-bottom: 0.25em;
+  padding-left: 0.2em;
+}
+.doc-feet > li[role='link'] {
+  cursor: pointer;
+}
+.doc-feet > li[role='link']:hover {
+  color: var(--doc-ink);
+}
 /* Marked words are a small label, which is what a state in a table looks like. */
 .doc-body span[style*='background-color'],
 .doc-body strong[style*='background-color'],
@@ -2023,6 +2077,19 @@ html.dark .doc-ticks > i[data-now='true'] {
   pointer-events: none;
   text-indent: 0;
 }
+/* Where the agent was asked to write. */
+.doc-line[data-awaited]::after {
+  position: absolute;
+  top: 0;
+  left: 0;
+  background: linear-gradient(100deg, #6b9be8 30%, #bcd3f7 50%, #6b9be8 70%) 0 0 / 220% 100%;
+  background-clip: text;
+  color: transparent;
+  content: attr(data-awaited);
+  pointer-events: none;
+  text-indent: 0;
+  animation: doc-writing 1.8s linear infinite;
+}
 .doc-object {
   position: relative;
   margin: 0.8em 0 1em;
@@ -2189,18 +2256,140 @@ html.dark .doc-ticks > i[data-now='true'] {
   pointer-events: none;
 }
 .doc-slash {
-  position: absolute;
+  position: fixed;
   z-index: 60;
-  top: 6px;
-  width: 200px;
-  max-height: 290px;
-  overflow-y: auto;
+  width: 244px;
+  overflow: hidden;
   border: 1px solid rgb(var(--border-default));
   border-radius: 12px;
   background: rgb(var(--surface-4));
-  padding: 6px;
   box-shadow: 0 8px 28px rgb(20 28 40 / 0.16);
   animation: slide-panel-in 0.13s ease-out;
+}
+/* As long as there is more below, the list fades out there. */
+@property --doc-below {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+@keyframes doc-below {
+  from,
+  90% {
+    --doc-below: 34px;
+  }
+  to {
+    --doc-below: 0px;
+  }
+}
+.doc-slash-list {
+  width: 100%;
+  min-width: 232px;
+  max-height: var(--most, 334px);
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  padding: 6px;
+  animation: doc-below linear both;
+  animation-timeline: scroll(self);
+  mask: linear-gradient(#000 calc(100% - var(--doc-below)), transparent);
+}
+.doc-slash-list > button {
+  display: flex;
+  width: 100%;
+  height: 32px;
+  align-items: center;
+  gap: 10px;
+  border-radius: 7px;
+  padding: 0 10px;
+  color: rgb(var(--fg-primary));
+  font-size: 13px;
+  text-align: left;
+  scroll-margin: 6px;
+}
+.doc-slash-list > button:is([aria-selected='true'], :not([role='option']):hover) {
+  background: rgb(var(--hover-bg));
+}
+.doc-slash-list > button > :is(svg, kbd) {
+  flex: none;
+  color: rgb(var(--fg-muted));
+}
+.doc-slash-list > button > kbd {
+  font: 11px/1 var(--font-mono, monospace);
+  opacity: 0.75;
+}
+/* Room and a line between the groups, outside of the button that comes next. */
+.doc-slash-list > button[data-apart='true'] {
+  position: relative;
+  margin-top: 11px;
+}
+.doc-slash-list > button[data-apart='true']::before {
+  position: absolute;
+  top: -6px;
+  right: 8px;
+  left: 8px;
+  border-top: 1px solid rgb(var(--border-default));
+  content: '';
+}
+/* —— what opens at the caret —— */
+.doc-here {
+  padding: 10px;
+}
+.doc-label,
+.doc-label-color {
+  border-radius: 6px;
+  outline: 0 solid #2f6fd6;
+  outline-offset: 1px;
+}
+.doc-label {
+  padding: 3px 8px;
+  color: #24282e;
+  font-size: 13px;
+  line-height: 20px;
+}
+.doc-label-color {
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+}
+.doc-label:is(:hover, :focus-visible, [aria-pressed='true']),
+.doc-label-color:is(:hover, :focus-visible, [aria-pressed='true']) {
+  outline-width: 2px;
+}
+.doc-days {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  color: rgb(var(--fg-primary));
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.doc-days > span {
+  color: rgb(var(--fg-muted));
+  font-size: 11px;
+  line-height: 26px;
+}
+.doc-days > button {
+  height: 30px;
+  border-radius: 8px;
+  outline: none;
+}
+.doc-days > button[data-other='true'] {
+  color: rgb(var(--fg-muted));
+  opacity: 0.6;
+}
+.doc-days > button[data-today='true'] {
+  color: #2f6fd6;
+  font-weight: 600;
+}
+.doc-days > button:is(:hover, :focus-visible) {
+  background: rgb(var(--hover-bg));
+}
+.doc-days > button[aria-pressed='true'] {
+  background: #2f6fd6;
+  color: #fff;
+  opacity: 1;
+}
+.doc-days > button[aria-pressed='true']:focus-visible {
+  box-shadow: 0 0 0 2px rgb(47 111 214 / 0.35);
 }
 /* The headings: a few short lines at the edge, which grow into a list under the pointer. */
 .doc-outline {

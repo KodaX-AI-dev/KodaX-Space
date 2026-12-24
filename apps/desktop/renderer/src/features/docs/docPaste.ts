@@ -123,8 +123,8 @@ function blocksIn(nodes: Iterable<Node>, level = 0): DocContent[] {
     else if (tagName === 'TABLE') blocks.push(...tableOf(node));
     else if (tagName === 'PRE')
       blocks.push({
-        type: 'text',
-        runs: [{ code: true, text: (node.textContent ?? '').trimEnd() }],
+        type: 'code',
+        runs: [{ text: (node.textContent ?? '').trimEnd() }],
       });
     else if (tagName === 'UL' || tagName === 'OL')
       for (const item of node.children) {

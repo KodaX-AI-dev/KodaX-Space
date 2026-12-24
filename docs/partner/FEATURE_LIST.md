@@ -295,14 +295,17 @@ Integration evidence: PF001–PF013 existing implementations entered `main` in [
 - Dev Status: InProgress
 - Integration Status: Local
 - Space Feature: —
-- Design: 文档是一串带编号的段落（`packages/space-ipc-schema/src/docs.ts`：标题、正文、列表、引用、提示框、表格、图表、图片、分隔线、分页、目录、未写的一节），保存为 `doc` 类型 Artifact，沿用现有版本、右侧面板和另存为。两者都在共享包中，主进程与渲染进程使用同一份。
+- Design: 文档是一串带编号的段落（`packages/space-ipc-schema/src/docs.ts`：标题、正文、列表、引用、提示框、代码、表格、图表、图片、分隔线、分页、目录、未写的一节），保存为 `doc` 类型 Artifact，沿用现有版本、右侧面板和另存为。两者都在共享包中，主进程与渲染进程使用同一份。
   - Agent 的写法：`create_doc` / `read_doc` / `update_doc`（`electron/docs/docs-tools.ts`）。内容用 Markdown 交流（`doc-markdown.ts`，一行一段，另有目录、分页、图表、提示框的写法），修改用按编号的改法（`doc-changes.ts`），全部成功或全部不改，手动编辑也用同一套。提纲里未写的节是 `pending`；用户确认前 Agent 不能写内容。
   - 同时修改：用户在一段里打字时，Agent 仍可以改别的段落——工具比较它要改的几段从它读过的版本到现在有没有变，没变就直接改上去，变了才要求重新读取。反过来，手动修改会加在 Agent 的新版本之上（`docDrafts.ts`）。Agent 改过的段落记下改之前的样子，供对比和恢复；第一次写成的内容不算修改。
   - 编辑器：文字编辑用项目里已有的 Lexical（`docNodes.tsx`、`DocSurface.tsx`、`docCommands.ts`），每段是一个带编号的节点；`DocEditor.tsx` 组装目录、页面、选字工具条、表格工具条、插入菜单、段落手柄、批注与对比（`DocMargin.tsx`）和设置面板。查找替换、图表数据、批注卡片、弹出面板与 PPT 共用同一组件。编辑器出错时只关掉文档这一块，内容在编辑器之外保存，可以重新打开（`DocGuard.tsx`）。
   - 布局与动效（2026-12-24 按 Open Artifacts 的文档重做）：页面是一整片白，正文居中，没有灰底和纸边（深色主题保留白纸）。目录平时是左侧几道短横线，指过去原地长成列表（`DocOutline.tsx`），点了就收。整份文档的工具（样子、设置、查找、缩放、字数）放进标签那一行（`docHeader.ts` 提供位置），底部只留一行图标，打字时隐去。打开批注或对比时正文整体左移，卡片落在旁边空白处，放不下才浮在下方。`docMotion.ts` 管所有动作：跳转滑动；AI 的内容跟着光标逐字出现，只是还没画出来，不改文字，随时可以保存和编辑；改过的段落亮一下；换样子和占满窗口用浏览器的界面过渡。系统设置为减少动态效果或 Space 为极简档时全部直接到位。
+  - 插入菜单（2026-12-24 对照 Open Artifacts 重做）：`docInserts.ts` 列出能放的内容和找它用的词（中文、拼音、首字母、英文），`DocSlash.tsx` 是输入 `/` 后的菜单，底部“＋”用同一份清单。菜单高度不超过光标上方或下方的空间；键盘带动列表时，停在上面的鼠标不算选择。句子中间和单元格里只列放得进去的（标签、日期、脚注）；空行里 `/` 后面写的话找不到对应内容时，就是让 AI 写的内容。需要先选或先写的内容（标签、日期、脚注、图片、让 AI 写）在光标处开小面板（`DocHere.tsx`），点已有的标签、日期、脚注编号打开同一个面板来改。
+  - 标签与日期没有自己的格式：标签是带底色的几个字（`docLabels.ts`），日期是写全的文字（`docDates.ts` 识别并按原写法改写）。脚注是文字的一个属性，跟着它前面那个字走，编号由样式表计数，正文、查找和批注都不受影响；AI 的写法是 `^[说明]`，Word 里是原生脚注，PDF 和页面列在文末，Markdown 用 `[^1]`。
+  - 在光标处让 AI 写：消息带上那个空行的编号和它前面的话（`docSelection.ts` 的 `here`），AI 写在这一行的位置，写的过程和写好后的恢复与别处相同。
   - 样子：`doc-styles.ts` 六种（简洁、报告、书卷、公文、合同、清新），决定字体、字号、标题编排、缩进和图表颜色；页面、Word 和 PDF 用同一份。模版在 `features/docs/templates/`，是示例内容加样子，不是另一种格式；选中后只把结构写进 `<doc_template>` 送出，不带示例数字。
   - 导出：`electron/docs/docs-docx.ts` 写原生 Word（标题样式、目录域、列表编号、表格、图表、链接、页眉和页码），图表与 PPT 共用 `writeCharts`；PDF 与 PPT 共用不显示的打印窗口，按 A4 分页；Markdown 只留通用写法。
-- Not yet: 多人同时编辑、一份文档多个标签页、把自己打的字记为修订、脚注与公式、合并单元格、导入别人的 Word（由 Space 的文档能力负责，之后接入）、把用户自己的 Word 变成模版。
+- Not yet: 多人同时编辑、一份文档多个标签页、把自己打的字记为修订、公式、合并单元格、折叠列表和视频链接（进不了 Word 和纸面）、导入别人的 Word（由 Space 的文档能力负责，之后接入）、把用户自己的 Word 变成模版。
 - Created: 2026-12-23
 - Updated: 2026-12-24
 - Evidence: `packages/space-ipc-schema/src/docs.test.ts`、`electron/docs/docs-tools.test.ts`、`features/docs/*.test.ts`、`tests/e2e/partner-docs.spec.ts`（真实 Electron 窗口，模型调用为脚本，含三种导出文件的内容检查）。六种样子的 Word 文件都通过了公开的 Office 文件格式校验，并在 macOS 的 WPS 中打开核对过标题大纲、目录、页眉、表格、图表和公文排版。尚未在 Microsoft Word 中打开，尚未用真实模型验收内容质量，未在 Windows 上试过。
@@ -317,4 +320,4 @@ Integration evidence: PF001–PF013 existing implementations entered `main` in [
 - Ready: 0
 - Proposed: 0
 - Integrated: 14
-- Next PF ID: PF017
+- Next PF ID: PF018

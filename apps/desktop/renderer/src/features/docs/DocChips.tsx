@@ -19,7 +19,7 @@ export function DocSelectionChip({
   const { t } = useI18n();
   const { view, picked } = useDocSelection();
   if (!view || view.sessionId !== sessionId) return null;
-  if (!picked)
+  if (!picked || picked.here)
     return (
       <span
         className="inline-flex items-center gap-1.5 whitespace-nowrap px-1 text-xs text-fg-muted"

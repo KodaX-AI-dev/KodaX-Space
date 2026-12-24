@@ -67,11 +67,14 @@ export function FloatingPanel({
             (by.left + by.right) / 2 - width / 2,
             side === 'above' ? by.top - GAP - height : by.bottom + GAP,
           ];
+    // Nor does it cover what it is about for want of room below it.
+    const raised = side === 'below' && top + height + GAP > window.innerHeight;
+    const over = by.top - GAP - height;
     const inside = (value: number, size: number, room: number): number =>
       Math.max(GAP, Math.min(value, room - size - GAP));
     setPlace({
       left: inside(left, width, window.innerWidth),
-      top: inside(top, height, window.innerHeight),
+      top: inside(raised && over > 0 ? over : top, height, window.innerHeight),
     });
   }, [side, at]);
   const placed = place !== null;

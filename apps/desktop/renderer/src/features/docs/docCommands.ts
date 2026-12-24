@@ -23,12 +23,15 @@ import {
   $getNodeByKey,
   $getRoot,
   $getSelection,
+  $insertNodes,
   $isElementNode,
   $isNodeSelection,
   $isRangeSelection,
   $isTextNode,
   $setSelection,
   type LexicalNode,
+  type NodeKey,
+  type RangeSelection,
 } from 'lexical';
 import type {
   DocAlign,
@@ -42,10 +45,13 @@ import {
   $blockId,
   $blockOf,
   $createDocLine,
+  $isDocFoot,
   $isDocLine,
   $isDocObject,
   $nodeOf,
   $topOf,
+  $wordsOf,
+  DocFootNode,
   newBlockId,
   type DocLineNode,
 } from './docNodes.js';
@@ -87,7 +93,7 @@ const setting = ({ align, leading }: DocLine): Pick<DocLine, 'align' | 'leading'
   ...(leading ? { leading } : {}),
 });
 
-export type LineKind = 'text' | 'small' | 'h0' | 'h1' | 'h2' | 'h3' | 'quote' | 'note';
+export type LineKind = 'text' | 'small' | 'h0' | 'h1' | 'h2' | 'h3' | 'quote' | 'note' | 'code';
 export const lineKind = (line: DocLine): LineKind | 'item' => {
   if (line.type === 'heading') return `h${line.level}` as LineKind;
   return line.type === 'text' && line.small ? 'small' : line.type;
@@ -95,7 +101,7 @@ export const lineKind = (line: DocLine): LineKind | 'item' => {
 export function lineOfKind(kind: LineKind, more: Pick<DocLine, 'align' | 'leading'> = {}): DocLine {
   if (kind === 'small') return { type: 'text', small: true, ...more };
   if (kind === 'note') return { type: 'note', tone: 'info', ...more };
-  if (kind === 'text' || kind === 'quote') return { type: kind, ...more };
+  if (kind === 'text' || kind === 'quote' || kind === 'code') return { type: kind, ...more };
   return { type: 'heading', level: Number(kind[1]), ...more };
 }
 export const $setKind = (kind: LineKind): void =>
@@ -239,6 +245,80 @@ export function $clearLooks(): void {
   for (const node of selection.extract()) if ($isTextNode(node)) node.setFormat(0).setStyle('');
 }
 export const $setLink = (link: string | null): void => $toggleLink(link);
+
+/** Takes the caret to where words can go, when it is at nothing they could go into. */
+function $caretInWords(): RangeSelection {
+  const selection = $getSelection();
+  if ($isRangeSelection(selection)) {
+    // Behind what is marked, whichever way it was marked.
+    const { key, offset, type } = selection.isBackward() ? selection.anchor : selection.focus;
+    selection.anchor.set(key, offset, type);
+    selection.focus.set(key, offset, type);
+    return selection;
+  }
+  const last = $pickedBlocks().at(-1) ?? $getRoot().getLastChildOrThrow();
+  if (!selection && $isDocLine(last)) return last.selectEnd();
+  const line = $createDocLine();
+  last.insertAfter(line, false);
+  return line.selectEnd();
+}
+export function $insertWords(text: string): void {
+  $caretInWords().insertText(text);
+}
+/** A label, with room to go on writing behind it; in a cell it mostly stands alone. */
+export function $insertLabel(text: string, color: string): void {
+  const selection = $caretInWords();
+  const inCell = $lineOf(selection.anchor.getNode())?.getParent()?.is($getRoot()) === false;
+  $insertNodes($wordsOf([{ text, highlight: color }, ...(inCell ? [] : [{ text: ' ' }])]));
+}
+/** Null leaves the words and takes the color away. */
+export function $changeLabel(key: NodeKey, text: string, color: string | null): void {
+  const node = $getNodeByKey(key);
+  if (!$isTextNode(node)) return;
+  node.setTextContent(text);
+  $patchStyleText(node.select(0, text.length), wordStyles.highlight(color));
+  node.selectEnd();
+}
+export function $changeWords(key: NodeKey, start: number, length: number, text: string): void {
+  const node = $getNodeByKey(key);
+  if ($isTextNode(node)) node.spliceText(start, length, text, true);
+}
+/** At the caret, or the one that is there already; without words it is taken away. */
+export function $setFoot(foot: string, key?: NodeKey): void {
+  const known = key === undefined ? null : $getNodeByKey(key);
+  if ($isDocFoot(known)) {
+    if (foot === '') known.remove();
+    else known.setFoot(foot);
+  } else if (foot !== '') {
+    $caretInWords();
+    $insertNodes([new DocFootNode(foot)]);
+  }
+}
+
+/** An empty line where the caret is, for the agent to write in. */
+export function $emptyLine(): DocLineNode {
+  const [line] = $pickedLines();
+  if (line?.isEmpty() && line.getParent()?.is($getRoot())) return line;
+  const last = $pickedBlocks().at(-1) ?? $getRoot().getLastChildOrThrow();
+  const next = $createDocLine();
+  last.insertAfter(next, false);
+  next.select();
+  return next;
+}
+
+/** What the nearest words above say, to name the place by. */
+export function $wordsBefore(node: LexicalNode): string {
+  const words = node.getTextContent().trim();
+  const before = node.getPreviousSibling();
+  return words === '' && before ? $wordsBefore(before) : words.split('\n')[0]!;
+}
+/** Whether the caret, or the end of what is marked, has words before it in its line. */
+export function $isBehindWords(): boolean {
+  const selection = $getSelection();
+  if (!$isRangeSelection(selection)) return false;
+  const end = selection.isBackward() ? selection.anchor : selection.focus;
+  return end.offset > 0 || ($isTextNode(end.getNode()) && !!end.getNode().getPreviousSibling());
+}
 
 // ---- blocks
 

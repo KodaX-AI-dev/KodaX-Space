@@ -1,12 +1,10 @@
-// The menus in the text: what a slash offers, and the handle beside a paragraph, to press for what
-// can be done with it or to drag it somewhere else.
+// What is at hand beside the text: the handle of a paragraph, to press for what can be done with it or
+// to drag it somewhere else, and one more row or column at the edges of a table.
 
-import { useEffect, useMemo, useRef, useState, type PointerEvent, type RefObject } from 'react';
-import { createPortal } from 'react-dom';
+import { useEffect, useRef, useState, type PointerEvent, type RefObject } from 'react';
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext';
-import { LexicalTypeaheadMenuPlugin, MenuOption } from '@lexical/react/LexicalTypeaheadMenuPlugin';
 import { $isTableNode } from '@lexical/table';
-import { GripVertical, Plus, type LucideIcon } from 'lucide-react';
+import { GripVertical, Plus } from 'lucide-react';
 import { $isElementNode, type LexicalEditor } from 'lexical';
 import { useI18n } from '../../i18n/I18nProvider.js';
 import { SlideMenu, type MenuAction } from '../slides/SlideMenu.js';
@@ -14,112 +12,10 @@ import {
   $blockById,
   $changeTable,
   $copyBlock,
-  $insertBlocks,
   $lastLineOf,
   $moveBlock,
-  $pickedLines,
   $removeBlock,
-  $setKind,
-  $toggleList,
-  lineOfKind,
 } from './docCommands.js';
-import { contentOf, DOC_INSERTS, type DocInsert } from './docInserts.js';
-
-/** Puts something in where the caret is. An empty line becomes it, any other line stays. */
-export function insertInto(editor: LexicalEditor, insert: DocInsert, series: string): void {
-  editor.update(() => {
-    if (insert.what !== 'line' && insert.what !== 'list')
-      return $insertBlocks([contentOf(insert, series)]);
-    const [line] = $pickedLines();
-    if (!line?.isEmpty())
-      return $insertBlocks([
-        {
-          ...(insert.what === 'line'
-            ? lineOfKind(insert.kind)
-            : { type: 'item', list: insert.list, level: 0 }),
-          runs: [],
-        },
-      ]);
-    if (insert.what === 'line') $setKind(insert.kind);
-    else $toggleList(insert.list);
-  });
-  editor.focus();
-}
-
-class InsertOption extends MenuOption {
-  constructor(
-    readonly name: string,
-    readonly insert: DocInsert,
-    readonly Icon: LucideIcon,
-  ) {
-    super(name);
-  }
-}
-
-/** A Chinese keyboard writes the sign for a list instead of a slash, so both are taken. */
-const SLASH = /(?:^|\s)\/([^\s/]{0,16})$|^、([^\s、]{0,16})$/;
-
-export function DocSlashMenu({ series }: { readonly series: string }): JSX.Element {
-  const { t } = useI18n();
-  const [editor] = useLexicalComposerContext();
-  const [query, setQuery] = useState<string | null>(null);
-  const options = useMemo(() => {
-    const words = (query ?? '').toLowerCase();
-    return DOC_INSERTS.filter(
-      ([name, more]) =>
-        words === '' ||
-        t(name).toLowerCase().includes(words) ||
-        more.split(' ').some((word) => word.startsWith(words)),
-    ).map(([name, , insert, Icon]) => new InsertOption(t(name), insert, Icon));
-  }, [query, t]);
-  return (
-    <LexicalTypeaheadMenuPlugin<InsertOption>
-      options={options}
-      onQueryChange={setQuery}
-      triggerFn={(text) => {
-        const found = SLASH.exec(text);
-        if (!found) return null;
-        const words = found[1] ?? found[2] ?? '';
-        return {
-          leadOffset: found.index + (/^\s/.test(found[0]) ? 1 : 0),
-          matchingString: words,
-          replaceableString: found[0].trimStart(),
-        };
-      }}
-      onSelectOption={(option, typed, close) => {
-        typed?.remove();
-        close();
-        // After the slash is gone, so that the line it stood in counts as empty.
-        queueMicrotask(() => insertInto(editor, option.insert, series));
-      }}
-      menuRenderFn={(anchor, { selectedIndex, selectOptionAndCleanUp, setHighlightedIndex }) =>
-        anchor.current && options.length > 0
-          ? createPortal(
-              <div className="doc-slash" role="listbox" data-testid="doc-slash-menu">
-                {options.map((option, at) => (
-                  <button
-                    key={option.key}
-                    ref={option.setRefElement}
-                    type="button"
-                    role="option"
-                    aria-selected={at === selectedIndex}
-                    onPointerEnter={() => setHighlightedIndex(at)}
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={() => selectOptionAndCleanUp(option)}
-                    className="flex h-8 w-full items-center gap-2.5 rounded-md px-2.5 text-left text-[13px] text-fg-primary aria-selected:bg-hover-bg"
-                  >
-                    <option.Icon className="h-4 w-4 text-fg-muted" strokeWidth={1.75} aria-hidden />
-                    {option.name}
-                  </button>
-                ))}
-              </div>,
-              anchor.current,
-            )
-          : null
-      }
-    />
-  );
-}
 
 interface Held {
   readonly id: string;

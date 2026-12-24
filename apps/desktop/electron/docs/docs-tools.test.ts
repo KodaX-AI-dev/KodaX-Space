@@ -194,7 +194,12 @@ test('the Word file has real headings, lists, tables, charts and links', async (
 {"chart":"bar","categories":["A","B"],"series":[{"name":"S","values":[1.5,2]}],"mark":"B","caption":"客流"}
 \`\`\`
 > [!WARNING] 注意
-{right} 2027 年 1 月`,
+{right} 2027 年 1 月
+节假日^[以国务院 <通知> 为准]不变，**周末**^[含调休]照常。
+\`\`\`
+a  b
+  c
+\`\`\``,
     }),
   );
   const doc = await stored(id);
@@ -217,6 +222,22 @@ test('the Word file has real headings, lists, tables, charts and links', async (
     ([, level, list]) => `${level}/${list}`,
   );
   assert.deepEqual(lists, ['0/10', '1/10', '1/10', '0/10', '0/1', '0/11', '0/2']);
+  assert.match(
+    body,
+    />日<\/w:t><\/w:r><w:r><w:rPr><w:rStyle w:val="FootnoteReference"\/><\/w:rPr><w:footnoteReference w:id="1"\/>/,
+  );
+  assert.match(body, /<w:footnoteReference w:id="2"\/>/);
+  const feet = await part('word/footnotes.xml');
+  assert.match(
+    feet,
+    /<w:footnote w:id="1">.*?> 以国务院 &lt;通知&gt; 为准<.*?<w:footnote w:id="2">/,
+  );
+  assert.match(links, /Target="footnotes\.xml"/);
+  assert.match(await part('[Content_Types].xml'), /\/word\/footnotes\.xml/);
+  assert.match(
+    body,
+    /w:val="Code"\/><\/w:pPr><w:r><w:t xml:space="preserve">a {2}b<\/w:t><w:br\/><w:t xml:space="preserve"> {2}c</,
+  );
   const chart = await part('word/charts/chart1.xml');
   assert.match(chart, /<c:barChart>/);
   // "2.0" over one bar and "1.5" over the other; an optional decimal would leave "2.".

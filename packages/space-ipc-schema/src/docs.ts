@@ -12,6 +12,7 @@ import { slideChartKindSchema, slideSeriesSchema, slideTypefaceSchema } from './
 export const DOC_IN_THE_MAKING = 'in-the-making';
 export const MAX_DOC_BLOCKS = 2000;
 export const MAX_DOC_COLUMNS = 12;
+export const MAX_DOC_FOOT = 1000;
 
 export const DOC_STYLE_IDS = ['plain', 'report', 'serif', 'official', 'contract', 'fresh'] as const;
 export const docStyleIdSchema = z.enum(DOC_STYLE_IDS);
@@ -40,6 +41,8 @@ export const docLooksSchema = z.object({
   size: z.number().min(6).max(96).optional(),
   face: slideTypefaceSchema.optional(),
   link: z.string().min(1).max(2000).optional(),
+  /** What a small number behind these words says at the foot of the page. */
+  foot: z.string().min(1).max(MAX_DOC_FOOT).optional(),
 });
 export type DocLooks = z.infer<typeof docLooksSchema>;
 export const docRunSchema = docLooksSchema.extend({ text: z.string().min(1).max(20_000) });
@@ -76,6 +79,8 @@ export const docBlockSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('quote'), ...written }),
   /** Words set apart in a box. */
   z.object({ type: z.literal('note'), ...written, tone: docToneSchema }),
+  /** Letters of one width, with their line breaks and spaces as they are. */
+  z.object({ type: z.literal('code'), ...written }),
   z.object({
     type: z.literal('table'),
     id: idSchema,
@@ -197,7 +202,7 @@ export function sliceRuns(runs: readonly DocRun[], start: number, end = Infinity
   });
 }
 
-/** Puts words in the place of others; they look like the first of those. */
+/** Puts words in the place of others; they look like the first of those and keep their footnote. */
 export function replaceInRuns(
   runs: readonly DocRun[],
   start: number,
@@ -205,12 +210,42 @@ export function replaceInRuns(
   text: string,
 ): DocRun[] {
   const [model] = sliceRuns(runs, start, Math.max(end, start + 1));
+  const { foot: _foot, ...looks } = model ? looksOf(model) : ({} as DocLooks);
+  const foot = sliceRuns(runs, start, end)
+    .flatMap((run) => run.foot ?? [])
+    .at(-1);
+  const before = [...sliceRuns(runs, 0, start), { ...looks, text }];
   return tidyRuns([
-    ...sliceRuns(runs, 0, start),
-    { ...(model ? looksOf(model) : {}), text },
+    ...(foot && text !== '' ? withFoot(before, foot) : before),
     ...sliceRuns(runs, end),
   ]);
 }
+
+/** Puts a footnote behind the last character, which it goes along with; two there become one. */
+export function withFoot(runs: readonly DocRun[], foot: string): DocRun[] {
+  const text = plainWords(runs);
+  const at = text.length - ([...text].at(-1)?.length ?? 0);
+  const last = sliceRuns(runs, at).map((run) => ({
+    ...run,
+    foot: [...(run.foot ? [run.foot] : []), foot].join('\n').slice(0, MAX_DOC_FOOT),
+  }));
+  return [...sliceRuns(runs, 0, at), ...last];
+}
+
+/** Whether the number of a footnote stands behind this run: it may be over several. */
+export const endsFoot = (runs: readonly DocRun[], at: number): boolean =>
+  runs[at]!.foot !== undefined && runs[at + 1]?.foot !== runs[at]!.foot;
+
+/** The footnotes in the order of their numbers, each with the block it is in. */
+export const docFeet = (
+  blocks: readonly DocBlock[],
+): readonly { readonly block: string; readonly text: string }[] =>
+  blocks.flatMap((block) => {
+    const lines = isWritten(block) ? [block.runs] : block.type === 'table' ? block.rows.flat() : [];
+    return lines.flatMap((runs) =>
+      runs.flatMap((run, at) => (endsFoot(runs, at) ? [{ block: block.id, text: run.foot! }] : [])),
+    );
+  });
 
 const inOrder = (_: string, value: unknown): unknown =>
   value && typeof value === 'object' && !Array.isArray(value)

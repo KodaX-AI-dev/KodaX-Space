@@ -5,10 +5,13 @@
 import {
   docAlignSchema,
   docBlockSchema,
+  docFeet,
+  endsFoot,
   isWritten,
   MAX_DOC_COLUMNS,
   tidyRuns,
   plainWords,
+  withFoot,
   type DocAlign,
   type DocBlock,
   type DocLooks,
@@ -67,8 +70,18 @@ function closeOf(text: string, from: number, open: string, close: string): numbe
   return -1;
 }
 
+/** Where the bracket that opened before `from` closes; one inside has to close first. */
+function bracketEnd(text: string, from: number): number {
+  for (let at = from, open = 1; at < text.length; at += 1) {
+    if (isEscape(text, at)) at += 1;
+    else if (text[at] === '[') open += 1;
+    else if (text[at] === ']' && (open -= 1) === 0) return at;
+  }
+  return -1;
+}
+
 function wordsOf(text: string, looks: DocLooks): DocRun[] {
-  const runs: DocRun[] = [];
+  let runs: DocRun[] = [];
   let plain = '';
   const flush = (): void => {
     if (plain !== '') runs.push({ ...looks, text: plain });
@@ -94,6 +107,14 @@ function wordsOf(text: string, looks: DocLooks): DocRun[] {
         at = end + 1;
         continue;
       }
+    }
+    const foot = text.startsWith('^[', at) ? bracketEnd(text, at + 2) : -1;
+    const said = foot > 0 ? plainWords(wordsOf(text.slice(at + 2, foot), {})).trim() : '';
+    if (said !== '' && (plain !== '' || runs.length > 0)) {
+      flush();
+      runs = withFoot(runs, said);
+      at = foot + 1;
+      continue;
     }
     const link = text[at] === '[' ? /^\[([^\]\n]+)\]\(([^()\s]+)\)/.exec(text.slice(at)) : null;
     if (link) {
@@ -139,6 +160,7 @@ const escaped = (text: string): string =>
     .replace(/(^|[^A-Za-z0-9])_|_(?=[^A-Za-z0-9]|$)/g, (found) => found.replace('_', '\\_'))
     .replace(/~~|==/g, '\\$&')
     .replace(/\[(?=[^\]\n]+\]\()/g, '\\[')
+    .replace(/\^(?=\[)/g, '\\^')
     .replace(/<(?=\/?u>|br\s*\/?>)/gi, '\\<')
     .replace(/\n/g, '<br>');
 
@@ -166,7 +188,20 @@ export const docWordsMarkdown = (runs: readonly DocRun[]): string => {
       run.highlight && !markName(run.highlight) ? { ...run, highlight: DOC_MARKER } : run,
     ),
   );
-  return said.map(runMarkdown).join('');
+  // Up to each footnote the words are written as if it were not there.
+  const parts: { runs: DocRun[]; foot: string }[] = [{ runs: [], foot: '' }];
+  said.forEach(({ foot, ...run }, at) => {
+    parts.at(-1)!.runs.push(run);
+    if (!foot || !endsFoot(said, at)) return;
+    // With the bracket that closes it, so that a backslash at the end is told from it.
+    parts.at(-1)!.foot = escaped(`${foot}]`)
+      .slice(0, -1)
+      .replace(/\\.|[[\]]/g, (sign) => (sign[1] ? sign : `\\${sign}`));
+    parts.push({ runs: [], foot: '' });
+  });
+  return parts
+    .map(({ runs, foot }) => `${tidyRuns(runs).map(runMarkdown).join('')}${foot && `^[${foot}]`}`)
+    .join('');
 };
 
 // ---- blocks
@@ -219,8 +254,7 @@ function parseTable(lines: readonly string[]): DocContent {
 }
 
 function parseFence(kind: string, body: string): DocContent[] {
-  if (kind !== 'chart')
-    return body === '' ? [] : [{ type: 'text', runs: [{ code: true, text: body }] }];
+  if (kind !== 'chart') return [{ type: 'code', runs: body === '' ? [] : [{ text: body }] }];
   let given: unknown;
   try {
     given = JSON.parse(body);
@@ -268,13 +302,13 @@ export function parseDocMarkdown(markdown: string): DocContent[] {
     if (line.trim() === '') continue;
     const item = isItem(line);
     if (!item) indents = [];
-    const fence = /^\s*```\s*(\w*)/.exec(line);
+    const fence = /^\s*(`{3,})\s*(\w*)/.exec(line);
     const heading = /^(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/.exec(line);
     const image = /^!\[([^\]]*)\]\(([^)\s]+)\)(?:\{(\d{1,3})%\})?\s*$/.exec(line.trim());
     const special = /^\[\[\s*(toc|page ?break|pending)\s*(?::\s*(.*?))?\s*\]\]$/i.exec(line.trim());
     if (fence) {
-      const body = take(at + 1, (next) => !/^\s*```\s*$/.test(next));
-      blocks.push(...parseFence(fence[1]!.toLowerCase(), body.join('\n')));
+      const body = take(at + 1, (next) => next.trim() !== fence[1]);
+      blocks.push(...parseFence(fence[2]!.toLowerCase(), body.join('\n')));
       at += body.length + 1;
     } else if (heading) {
       const level = Math.min(3, heading[1]!.length - 1);
@@ -347,6 +381,12 @@ function tableMarkdown({ rows, header, aligns }: Extract<DocBlock, { type: 'tabl
 
 /** One block as the agent would write it. `number` is its place in a numbered list. */
 export function docBlockMarkdown(block: DocBlock, number = 1): string {
+  if (block.type === 'code') {
+    const text = plainWords(block.runs);
+    // A longer fence than any in the text itself.
+    const marks = Math.max(3, ...(text.match(/`{3,}/g) ?? []).map((found) => found.length + 1));
+    return [`${'`'.repeat(marks)}`, text, `${'`'.repeat(marks)}`].join('\n');
+  }
   if (isWritten(block)) {
     const words = docWordsMarkdown(block.runs);
     const inside = words.replaceAll('<br>', '\n> ');
@@ -449,13 +489,20 @@ function plainMarkdown(block: DocBlock, number: number | undefined): string | nu
   }
 }
 
-const unmarked = (runs: readonly DocRun[]): DocRun[] =>
-  tidyRuns(runs.map(({ highlight: _highlight, ...run }) => run));
-
-/** A whole document as Markdown, for a file. */
+/** A document as Markdown, for a file: footnotes are numbers there, and are written at the end. */
 export function docMarkdown(blocks: readonly DocBlock[]): string {
   const numbers = docNumbers(blocks);
-  return blocks
+  const feet = docFeet(blocks);
+  let last = 0;
+  // Stands for the number until the words around it are written, and is no sign anyone types.
+  const unmarked = (runs: readonly DocRun[]): DocRun[] =>
+    tidyRuns(
+      runs.map(({ highlight: _highlight, foot, ...run }, at) => {
+        if (foot && endsFoot(runs, at)) last += 1;
+        return foot && endsFoot(runs, at) ? { ...run, foot: `\uE000${last}` } : run;
+      }),
+    );
+  const text = blocks
     .flatMap((given) => {
       const block: DocBlock = isWritten(given)
         ? { ...given, runs: unmarked(given.runs) }
@@ -467,6 +514,8 @@ export function docMarkdown(blocks: readonly DocBlock[]): string {
     })
     .map(({ text, item }, at, all) => `${text}${item && all[at + 1]?.item ? '\n' : '\n\n'}`)
     .join('')
-    .trimEnd()
-    .concat('\n');
+    .replace(/\^\[\uE000(\d+)\]/g, '[^$1]')
+    .trimEnd();
+  const notes = feet.map((foot, at) => `[^${at + 1}]: ${docWordsMarkdown([{ text: foot.text }])}`);
+  return `${[text, ...(notes.length > 0 ? [notes.join('\n')] : [])].join('\n\n')}\n`;
 }

@@ -89,7 +89,7 @@ test('a document from its outline to the Word file, written by the agent and by 
     await expect(line('Next steps for us')).toBeInViewport();
     await expect(outline.locator('[aria-current="true"]')).toHaveText('Next steps for us');
 
-    // ---- by hand: signs, the slash menu, a table
+    // ---- by hand: signs and the slash menu
     await line('gift boxes').click();
     await page.keyboard.press(LINE_END);
     await page.keyboard.press('Enter');
@@ -105,12 +105,83 @@ test('a document from its outline to the Word file, written by the agent and by 
     await page.keyboard.press('Enter');
     await page.keyboard.press('Enter');
     await page.keyboard.type('/quo');
-    await expect(page.getByTestId('doc-slash-menu').getByRole('option')).toHaveText(['Quote']);
+    await expect(page.getByTestId('doc-slash-menu').getByRole('option')).toHaveText([/^Quote/]);
     await page.keyboard.press('Enter');
     await page.keyboard.type('Said by a customer');
     await expect(line('Appendix')).toHaveAttribute('data-line', 'heading');
     await expect(line('Ask the stores')).toHaveAttribute('data-list', 'check');
     await expect(line('Said by a customer')).toHaveAttribute('data-line', 'quote');
+
+    // ---- everything the slash offers can be got to, also with the pointer resting on the list
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('/');
+    const slash = page.getByTestId('doc-slash-menu');
+    const lastOffered = slash.getByRole('option', { name: 'Page break' });
+    await expect(lastOffered).not.toBeInViewport({ ratio: 1 });
+    const list = (await slash.boundingBox())!;
+    await page.mouse.move(list.x + 60, list.y + 80);
+    await expect(async () => {
+      await page.keyboard.press('ArrowDown');
+      await expect(lastOffered).toHaveAttribute('aria-selected', 'true', { timeout: 60 });
+    }).toPass({ timeout: 10_000, intervals: [20] });
+    await expect(lastOffered).toBeInViewport({ ratio: 1 });
+    await page.mouse.move(list.x + 64, list.y + 84);
+    await page.mouse.wheel(0, -2000);
+    await expect(slash.getByRole('option').first()).toBeInViewport({ ratio: 1 });
+    await shot('3c-slash');
+    await page.keyboard.press('Escape');
+    await expect(slash).toHaveCount(0);
+    await page.keyboard.press('Backspace');
+    // Sent away once, it is there again for the next slash.
+    await page.keyboard.type('/');
+    await expect(slash).toBeVisible();
+    await page.keyboard.press('Backspace');
+    await expect(slash).toHaveCount(0);
+
+    // ---- what is chosen first: a label, a day, and what a footnote says
+    const here = page.getByTestId('doc-here');
+    const choose = async (typed: string): Promise<void> => {
+      await page.keyboard.type(typed);
+      await expect(slash).toBeVisible();
+      await page.keyboard.press('Enter');
+    };
+    await choose('Packaging: /label');
+    await here.getByRole('button', { name: 'At risk' }).click();
+    await choose('until /date');
+    await here.getByRole('button', { name: 'Tomorrow' }).click();
+    await choose(' /foot');
+    await page.keyboard.type('From the stores');
+    await page.keyboard.press('Enter');
+    await page.keyboard.type(' at noon');
+    await expect(page.getByTestId('doc-feet')).toHaveText('From the stores');
+    // Pressed, a label can say something else, and typing on puts the choice away.
+    await line('Packaging').getByText('At risk').click();
+    await here.getByRole('button', { name: 'Done' }).click();
+    await expect(line('Packaging')).toHaveText(/^Packaging: Done until \w+ \d+, \d{4} {2}at noon$/);
+    await line('Packaging').click({ position: { x: 5, y: 8 } });
+    await page.keyboard.press(LINE_END);
+    await page.keyboard.press('Enter');
+    await choose('/code');
+    await page.keyboard.type('a  b');
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('c');
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Enter');
+    await expect(body.locator('[data-line="code"]')).toHaveText('a  b\nc', { useInnerText: true });
+
+    // ---- and the agent writes where the caret is
+    await page.keyboard.type('/DOC_HERE');
+    await expect(slash.getByRole('option')).toHaveText(['Let AI write: DOC_HERE']);
+    await page.keyboard.press('Enter');
+    await expect(body.locator('[data-awaited]')).toHaveCount(1);
+    await expect(line('Written at the caret')).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId('doc-feet').locator('li')).toHaveCount(2);
+    await waitSdkIdle(space, sessionId);
+    await expect(body.locator('[data-awaited]')).toHaveCount(0);
+    await shot('3d-here');
+    await notice.getByRole('button', { name: 'Keep all' }).click();
+
+    // ---- a table
     await body.locator('td', { hasText: '1019' }).click();
     await page
       .getByTestId('doc-table-bar')
@@ -238,6 +309,8 @@ test('a document from its outline to the Word file, written by the agent and by 
       expect(text).toContain(words);
     expect(text).toContain('w:val="Heading1"');
     expect(Object.keys(zip.files)).toContain('word/charts/chart1.xml');
+    const feet = await zip.file('word/footnotes.xml')!.async('string');
+    for (const words of ['From the stores', 'Counted by hand']) expect(feet).toContain(words);
     const pdf = (await saveAs('report.pdf', 'PDF')).toString('latin1');
     expect(pdf.startsWith('%PDF')).toBe(true);
     expect(pdf).toMatch(/\/MediaBox\s*\[0 0 59[45](\.\d+)? 84[12](\.\d+)?\]/);
@@ -246,6 +319,7 @@ test('a document from its outline to the Word file, written by the agent and by 
     expect(markdown).toMatch(/^# Quarterly report/);
     expect(markdown).toContain('| Resellers |');
     expect(markdown).toContain('- [ ] Ask the stores');
+    expect(markdown).toContain('[^1]: From the stores\n[^2]: Counted by hand');
 
     // ---- and it is all still there after the window is loaded again
     await page.reload();

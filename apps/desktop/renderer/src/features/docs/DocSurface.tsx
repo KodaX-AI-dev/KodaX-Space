@@ -17,6 +17,7 @@ import {
   $getRoot,
   $getSelection,
   $insertNodes,
+  $isLineBreakNode,
   $isRangeSelection,
   $isTextNode,
   BLUR_COMMAND,
@@ -32,6 +33,7 @@ import {
   SKIP_DOM_SELECTION_TAG,
   SKIP_SCROLL_INTO_VIEW_TAG,
   type LexicalEditor,
+  type RangeSelection,
 } from 'lexical';
 import {
   docDifference,
@@ -60,9 +62,12 @@ import {
   $createDocLine,
   $docBlocks,
   $isDocLine,
+  $keepFoot,
   $nodeOf,
+  $passFoot,
   $setBlockId,
   $showBlocks,
+  DocFootNode,
   DocLineNode,
   DOC_NODES,
   DocObjectNode,
@@ -81,6 +86,8 @@ export interface DocStage {
   readonly caret: RefObject<HTMLElement | null>;
   /** Whether the desk keeps up with the agent. */
   readonly following: RefObject<boolean>;
+  /** The line it was asked to write in, by id. */
+  readonly lineInWork: RefObject<string | null>;
 }
 
 /** Keeps the drafts and the text editor saying the same. */
@@ -161,18 +168,21 @@ function Exchange({ id, stage }: { readonly id: string; readonly stage: DocStage
       });
       // As the editor has them, which may name the same thing in another way.
       told.current = editor.getEditorState().read($docBlocks);
-      const { desk, caret, following } = stage;
+      const { desk, caret, following, lineInWork } = stage;
       const fresh = arrived.flatMap(
         (block) => root?.querySelector<HTMLElement>(`:scope > [data-doc-block="${block}"]`) ?? [],
       );
       if (wasEmpty) return;
-      if (!wasMaking) lightUp(fresh);
+      const isAsked = next.blocks.some(
+        (block) => block.id === lineInWork.current && arrived.includes(block.id),
+      );
+      if (!wasMaking && !isAsked) lightUp(fresh);
       else if (desk.current && caret.current)
         endWriting.current = writeOut(
           fresh,
           desk.current,
           caret.current,
-          () => following.current === true,
+          () => wasMaking && following.current === true,
         );
     };
     show();
@@ -244,6 +254,7 @@ const STARTS: readonly (readonly [RegExp, LineKind | 'bullet' | 'number' | 'chec
   [/^1[.、]$/, 'number'],
   [/^\[ ?\]$/, 'check'],
   [/^>$/, 'quote'],
+  [/^```$/, 'code'],
 ];
 
 /** A sign at the start of a line and a space make the line what the sign stands for. */
@@ -263,6 +274,18 @@ function $startLine(): boolean {
   return true;
 }
 
+/** In code Return is another line of it, and on an empty last one the way out. */
+function $returnInCode(selection: RangeSelection, node: DocLineNode): void {
+  const { key, offset } = selection.focus;
+  const last = node.getLastChild();
+  const atEnd = key === node.getKey() && offset === node.getChildrenSize();
+  if (!atEnd || !$isLineBreakNode(last)) return selection.insertLineBreak();
+  last.remove();
+  const next = $createDocLine();
+  node.insertAfter(next);
+  next.select();
+}
+
 /** Return on an empty item ends the list; at the start of a heading it makes room above it. */
 function $returnKey(): boolean {
   const selection = $getSelection();
@@ -270,7 +293,16 @@ function $returnKey(): boolean {
   const [node] = $pickedLines();
   if (!node) return false;
   const line = node.getLine();
-  if (node.isEmpty() && (line.type === 'item' || line.type === 'quote' || line.type === 'note')) {
+  if (line.type === 'code' && !node.isEmpty()) {
+    $returnInCode(selection, node);
+    return true;
+  }
+  if (line.type === 'text' && node.getTextContent() === '```' && node.getParent()?.is($getRoot())) {
+    node.clear();
+    $setKind('code');
+    return true;
+  }
+  if (node.isEmpty() && line.type !== 'text' && line.type !== 'heading') {
     if (line.type === 'item' && line.level > 0) $shiftItems(-1);
     else node.setLine({ type: 'text' });
     return true;
@@ -309,6 +341,7 @@ function useTyping(editor: LexicalEditor, onLink: () => void): void {
         editor.registerNodeTransform(DocLineNode, $keepIdsApart),
         editor.registerNodeTransform(DocObjectNode, $keepIdsApart),
         editor.registerNodeTransform(TableNode, $keepIdsApart),
+        editor.registerNodeTransform(DocFootNode, $keepFoot),
         editor.registerCommand(INSERT_PARAGRAPH_COMMAND, $returnKey, COMMAND_PRIORITY_HIGH),
         editor.registerCommand(
           KEY_SPACE_COMMAND,
@@ -323,6 +356,12 @@ function useTyping(editor: LexicalEditor, onLink: () => void): void {
           KEY_TAB_COMMAND,
           (event) => {
             const lines = $pickedLines();
+            const selection = $getSelection();
+            if (lines[0]?.getLine().type === 'code' && $isRangeSelection(selection)) {
+              event.preventDefault();
+              if (!event.shiftKey) selection.insertText('  ');
+              return true;
+            }
             if (!lines.some((node) => node.getLine().type === 'item')) return false;
             event.preventDefault();
             $shiftItems(event.shiftKey ? -1 : 1);
@@ -333,7 +372,11 @@ function useTyping(editor: LexicalEditor, onLink: () => void): void {
         editor.registerCommand(
           KEY_DOWN_COMMAND,
           (event) => {
-            if (!(event.metaKey || event.ctrlKey)) return false;
+            if (!(event.metaKey || event.ctrlKey)) {
+              if (event.key.length === 1 || event.key === 'Enter' || event.key === 'Process')
+                $passFoot();
+              return false;
+            }
             const { code, altKey, shiftKey } = event;
             if (altKey && KINDS[code]) $setKind(KINDS[code]);
             else if (shiftKey && code in LISTS) $toggleList(LISTS[code as keyof typeof LISTS]);
@@ -351,6 +394,12 @@ function useTyping(editor: LexicalEditor, onLink: () => void): void {
             // What was copied in a document comes back exactly as it was.
             if (!data || data.types.includes('application/x-lexical-editor')) return false;
             if ([...data.files].some((file) => file.type.startsWith('image/'))) return false;
+            const selection = $getSelection();
+            if ($pickedLines()[0]?.getLine().type === 'code' && $isRangeSelection(selection)) {
+              event.preventDefault();
+              selection.insertRawText(data.getData('text/plain'));
+              return true;
+            }
             const html = data.getData('text/html');
             const blocks = html ? blocksFromHtml(html) : [];
             const pasted = blocks.length > 0 ? blocks : blocksFromText(data.getData('text/plain'));
