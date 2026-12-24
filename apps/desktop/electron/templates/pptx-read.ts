@@ -1,9 +1,11 @@
 // Reads a PPTX into pages as Space draws them. A slide is what lies on it, on its layout, and on the
 // master below that; what the slide itself does not say about a shape is said there.
 
+import { setImmediate } from 'node:timers/promises';
 import {
   OWN_NUMBERED_PAGE,
   OWN_PAGE,
+  type PartnerTemplateLossT,
   type SlideCrop,
   type SlideElement,
   type SlidePage,
@@ -14,6 +16,7 @@ import { OfficePackage, type Part } from './package.js';
 import {
   angleOf,
   boxOf,
+  effortOf,
   frameIn,
   near,
   pictured,
@@ -42,13 +45,17 @@ import {
 import { first, isOn, kid, kidsOf, numberOf, type Xml } from './xml.js';
 
 /** What could not be taken along, by what it is. */
-export type Lost = 'pictures' | 'charts' | 'pages' | 'tables' | 'boxes';
+export type Lost = PartnerTemplateLossT['what'];
 export type Losses = Map<Lost, number>;
 /** Keeps a picture and gives the name it is asked for by; null for a kind that cannot be shown. */
 export type KeepPicture = (name: string, bytes: Buffer) => Promise<string | null>;
 
 const MOST_PAGES = 40;
 const MOST_ELEMENTS = 70;
+/** More than this takes seconds to paint, and is a map or a scan rather than a design. */
+const MOST_EFFORT = 2_000_000;
+/** As many as a page may have. */
+const MOST_ON_PAGE = 80;
 /** A group of at least so many shapes without words is a drawing, and becomes one picture. */
 const DRAWING = 4;
 const MAIN = 'ppt/presentation.xml';
@@ -71,6 +78,7 @@ interface Reading {
   readonly headFaces: Map<string, number>;
   /** What stands beside the number at the foot of the pages, such as whose they are. */
   readonly feet: string[];
+  effort: number;
   /** How much of each color is seen. */
   readonly seen: Map<string, number>;
   readonly place: Place;
@@ -155,6 +163,13 @@ class SheetReader {
 
   /** Several drawn things as one picture. */
   async drawing(drawn: readonly Drawn[]): Promise<SlideElement | null> {
+    // It takes a while, and there is only one thread for all windows.
+    await setImmediate();
+    this.reading.effort += effortOf(drawn);
+    if (this.reading.effort > MOST_EFFORT) {
+      lose(this.reading.lost, 'pictures');
+      return null;
+    }
     const made = pictured(drawn);
     const asset = made && (await this.reading.keep('drawing.png', made.png));
     return asset ? { type: 'image', id: 'e', ...made.box, asset, fit: 'cover' } : null;
@@ -322,9 +337,7 @@ class SheetReader {
     return {
       ...(native.type === 'rect' ? { fill: native.fill } : {}),
       ...(native.shape ? { shape: native.shape } : {}),
-      ...(line && 'hex' in line.paint
-        ? { border: { color: line.paint.hex, width: Math.max(1, near(line.width)) } }
-        : {}),
+      ...(line && 'hex' in line.paint ? { border: borderOf(line.paint.hex, line.width) } : {}),
     };
   }
 
@@ -403,7 +416,7 @@ class SheetReader {
               ...(frame.flipX ? { flipX: true } : {}),
               ...(frame.flipY ? { flipY: true } : {}),
               ...(edge && 'hex' in edge.paint
-                ? { border: { color: edge.paint.hex, width: Math.max(1, near(edge.width)) } }
+                ? { border: borderOf(edge.paint.hex, edge.width) }
                 : {}),
             }
           : null;
@@ -514,15 +527,17 @@ class SheetReader {
         ...{ colors: this.sheet.colors, scale: this.reading.scale, faces: this.reading.faces },
         ...{ ink: this.ink(), usual: this.usual() },
       });
-      if (made) this.add({ id: 'e', ...made }, group);
+      if (made) this.add({ id: 'e', ...made.drawn }, group);
+      if (made?.isPart) lose(this.reading.lost, 'tables');
       return;
     }
     const chart = kid(data, 'chart');
     if (chart) {
       const part = await this.reading.file.linked(this.sheet.part, chart.attrs['r:id']);
       const read = part && readChart(part.xml);
-      if (read) this.add({ type: 'chart', id: 'e', ...boxOf(frame), ...read }, group);
-      else lose(this.reading.lost, 'charts');
+      if (read) this.add({ type: 'chart', id: 'e', ...boxOf(frame), ...read.drawn }, group);
+      if (!read) lose(this.reading.lost, 'charts');
+      else if (read.isPart) lose(this.reading.lost, 'chartData');
       return;
     }
     const diagram = kid(data, 'relIds');
@@ -553,6 +568,10 @@ class SheetReader {
   }
 }
 
+const borderOf = (color: string, width: number): { color: string; width: number } => ({
+  color,
+  width: within(near(width), 1, 24),
+});
 /** By how much a shape was pulled out of its usual form. */
 const adjustedIn = (geometry: Xml | null): readonly number[] =>
   kidsOf(kid(geometry, 'avLst'), 'gd').map(
@@ -599,7 +618,7 @@ async function settled(items: readonly Item[], reader: SheetReader): Promise<Sli
     const element = run.length === 1 && made.native ? made.native : await reader.drawing(run);
     if (element) elements.push({ ...element, ...looksOf(item) } as SlideElement);
   }
-  return elements.slice(0, 80);
+  return elements;
 }
 
 /** A page is told by its title. Where none is marked as one, it is the largest words in the upper part. */
@@ -672,14 +691,16 @@ async function readSheet(reading: Reading, sheet: Sheet, prompts: boolean): Prom
     );
   const color = paper?.kind === 'solid' ? paper.hex : undefined;
   if (color) reading.seen.set(color, (reading.seen.get(color) ?? 0) + 1280 * 720);
+  const elements = [
+    ...(ground ? [{ ...ground, id: 'ground', locked: true } as SlideElement] : []),
+    ...titled(laid),
+  ];
+  if (elements.length > MOST_ON_PAGE) lose(reading.lost, 'elements');
   return {
     id: 't1',
     layout: readers.some((one) => one.hasNumber) ? OWN_NUMBERED_PAGE : OWN_PAGE,
     ...(color ? { background: color } : {}),
-    elements: [
-      ...(ground ? [{ ...ground, id: 'ground', locked: true } as SlideElement] : []),
-      ...titled(laid),
-    ].slice(0, 80),
+    elements: elements.slice(0, MOST_ON_PAGE),
   };
 }
 
@@ -706,7 +727,7 @@ export async function readPptx(bytes: Buffer, keep: KeepPicture): Promise<ReadDe
   const [left, top] = [(1280 - across * scale) / 2, (720 - down * scale) / 2];
   const reading: Reading = {
     ...{ file, keep, kept: new Map(), lost: new Map(), faces: new Map(), headFaces: new Map() },
-    ...{ feet: [], seen: new Map(), scale, words: kid(root, 'defaultTextStyle') },
+    ...{ feet: [], effort: 0, seen: new Map(), scale, words: kid(root, 'defaultTextStyle') },
     place: (frame) =>
       widened(
         {
@@ -747,6 +768,7 @@ export async function readPptx(bytes: Buffer, keep: KeepPicture): Promise<ReadDe
   for (const one of kidsOf(kid(root, 'sldIdLst'), 'sldId')) {
     const part = await file.linked(main, one.attrs['r:id']);
     if (part && isOn(part.xml.kids[0]?.attrs.show)) await add(part, false);
+    else if (part) lose(reading.lost, 'hiddenPages');
   }
   // A file made as a template may have nothing but its layouts.
   const used = new Set([...sheets].flatMap((one) => one.below[0]?.name ?? []));

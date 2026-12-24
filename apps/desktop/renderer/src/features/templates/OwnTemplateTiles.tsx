@@ -7,7 +7,13 @@ import { useI18n } from '../../i18n/I18nProvider.js';
 import { DocThumb } from '../docs/DocView.js';
 import { SheetThumb } from '../sheets/SheetPicture.js';
 import { SlidePageView } from '../slides/SlidePageView.js';
-import { bringTemplates, TEMPLATE_FILES, type OwnTemplate, type OwnWork } from './ownTemplates.js';
+import {
+  bringTemplates,
+  sayLosses,
+  TEMPLATE_FILES,
+  type OwnTemplate,
+  type OwnWork,
+} from './ownTemplates.js';
 
 /** The first page of what a template holds. */
 export function OwnThumb({ work }: { readonly work: OwnWork | null }): JSX.Element {
@@ -74,6 +80,7 @@ export function OwnTemplateTiles({
   const { t } = useI18n();
   const { isBusy, ask, input } = useBringing((brought) => {
     // One of another kind is kept, and is there when such a work is made.
+    sayLosses(brought);
     const [first] = brought.filter((one) => one.template.kind === kind && one.work);
     if (first) onPick(first);
   });

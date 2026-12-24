@@ -202,10 +202,12 @@ interface Dressed {
   readonly looks: readonly SheetLook[];
   readonly parts: ReadonlyMap<string, SheetParts>;
   readonly charts: number;
+  /** Pictures and boxes lying on the tables. */
+  readonly drawings: number;
   /** How many of its sheets have some. */
   readonly comments: number;
 }
-const UNDRESSED: Dressed = { looks: [], parts: new Map(), charts: 0, comments: 0 };
+const UNDRESSED: Dressed = { looks: [], parts: new Map(), charts: 0, drawings: 0, comments: 0 };
 
 function cellParts(sheet: string): Pick<SheetParts, 'places' | 'formulas'> {
   const [places, formulas] = [new Map<string, number>(), new Map<string, string>()];
@@ -274,7 +276,14 @@ async function readLooks(bytes: Buffer): Promise<Dressed> {
   }
   const charts = zip.file(/^xl\/charts\/chart\d+\.xml$/).length;
   const comments = zip.file(/^xl\/comments[^/]*\.xml$/).length;
-  return { looks, parts, charts, comments };
+  const drawn = await Promise.all(
+    zip.file(/^xl\/drawings\/drawing\d+\.xml$/).map((part) => part.async('string')),
+  );
+  const drawings = drawn.reduce(
+    (sum, part) => sum + (part.match(/<xdr:(?:pic|sp)[\s>]/g)?.length ?? 0),
+    0,
+  );
+  return { looks, parts, charts, drawings, comments };
 }
 
 // ---- the cells
@@ -566,6 +575,7 @@ const TOLD = {
   charts: 'charts were not taken along; make the ones that matter anew',
   lists: 'lists to choose from were not taken along; add the ones that matter with "options"',
   rules: 'conditional formats were not taken along; add the ones that matter with "rule"',
+  drawings: 'pictures or text boxes on the tables were not taken along',
   comments: 'tables have comments on their cells, which were not taken along',
   wide: `tables are wider than ${MAX_SHEET_COLUMNS} columns; the rest of their columns was left out`,
   long: `cells had more than ${MAX_SHEET_WORDS} letters and were cut off there`,
@@ -609,13 +619,19 @@ function readBook(
   );
   const { book, kept } = withResults(read, reading);
   const { unknown, wide, lists } = reading;
-  const { charts, comments } = dressed;
+  const { charts, drawings, comments } = dressed;
   const rules = [...dressed.parts.values()].reduce((sum, part) => sum + part.rules, 0);
   const shown = hidden.filter((sheet) => names.includes(sheet));
-  const counts = { unknown, kept, charts, lists, rules, comments, wide, long: longWords(book) };
+  const counts = {
+    ...{ unknown, kept, charts, drawings, lists, rules, comments, wide },
+    long: longWords(book),
+  };
   return {
     book,
-    lost: lossesOf(counts),
+    lost: [
+      ...lossesOf(counts),
+      ...(shown.length > 0 ? [{ what: 'hiddenTables' as const, count: shown.length }] : []),
+    ],
     notes: [
       ...notesOn(counts),
       ...(shown.length > 0 ? [`hidden in the file and shown here: ${shown.join(', ')}`] : []),

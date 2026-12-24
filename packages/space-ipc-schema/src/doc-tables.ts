@@ -34,6 +34,15 @@ export const docRowCells = (cells: readonly DocJoin[][], row: number): readonly 
 export const docCellAlign = ({ aligns }: Pick<Table, 'aligns'>, cell: DocJoin): DocAlign =>
   cell.align ?? aligns?.[cell.column] ?? 'left';
 
+/** Joined cells without what goes without saying: that they are set like their column. */
+export const plainJoins = (
+  joins: readonly DocJoin[],
+  aligns: readonly DocAlign[] | undefined,
+): DocJoin[] =>
+  joins.map(({ align, ...join }) =>
+    align === undefined || align === (aligns?.[join.column] ?? 'left') ? join : { ...join, align },
+  );
+
 /** The full grid of rows that only name the cells beginning in them, as a web page has them. */
 export function docGrid(
   rows: readonly (readonly {

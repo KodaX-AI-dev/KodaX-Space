@@ -52,6 +52,7 @@ import {
   isWritten,
   MAX_DOC_COLUMNS,
   MAX_DOC_FOOT,
+  plainJoins,
   sameBlock,
   tidyRuns,
   withFoot,
@@ -444,7 +445,8 @@ function $tableOf(table: TableNode): Table {
   return {
     type: 'table',
     id: $blockId(table),
-    ...grid,
+    rows: grid.rows,
+    ...(grid.joins ? { joins: plainJoins(grid.joins, aligns) } : {}),
     ...(cells[0]?.[0]?.hasHeaderState(TableCellHeaderStates.ROW) ? {} : { header: false as const }),
     ...(widths?.length === across && all > 0
       ? { widths: widths.map((width) => Math.max(0.02, Math.round((width / all) * 1000) / 1000)) }

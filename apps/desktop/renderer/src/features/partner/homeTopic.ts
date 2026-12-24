@@ -99,24 +99,34 @@ export const wantsDocument = (request: string): boolean =>
   !WORK_ON_ONE.test(request) &&
   !/PPT|幻灯片|演示|表格|Excel|\b(?:slides?|deck|presentation|spreadsheet)\b/i.test(request);
 
-const MAKING =
-  /写|起草|拟|做|填|建|整理|准备|生成|弄|出|用|按|照|套|\b(?:write|draft|prepare|make|build|create|fill|use)\b/i;
-/** A template of the user's own that the request calls by its name: the longest such name. */
+const MAKE =
+  '(?:写|起草|拟|做|填|建|制作|整理|准备|生成|弄|出(?=一|份|张|个)|\\b(?:write|draft|prepare|make|build|create|fill)\\b)';
+const AFTER = '(?:一份|一下|吧)?(?:模版|模板|格式|样子|template)?';
+const NOT_FROM_ONE = /(?:不要|不用|别用|不按|不照|without)[^，。,.]{0,12}(?:模版|模板|template)/i;
+/**
+ * A template of the user's own that the request calls by its name: "写一份林一的应聘登记表", or
+ * "按周报写本周的进展". The name has to be what is to be made, not something the text is about.
+ */
 export function templateNamed<T extends { readonly name: string }>(
   request: string,
   templates: readonly T[],
 ): T | null {
-  if (!MAKING.test(request) || WORK_ON_ONE.test(request)) return null;
-  const said = request.toLowerCase();
-  const names = templates.flatMap((template) => {
-    const name = template.name
-      .toLowerCase()
-      .replace(/[\s_-]*(?:空白)?(?:模版|模板|范本|template)$/, '')
-      .trim();
+  if (WORK_ON_ONE.test(request) || NOT_FROM_ONE.test(request)) return null;
+  const named = templates.flatMap((template) => {
+    const name = template.name.replace(/[\s_-]*(?:空白)?(?:模版|模板|范本|template)$/i, '').trim();
     // "a" and "1" are in anything that is said.
-    return (/[\u3400-\u9fff]{2}/.test(name) || name.length >= 4) && said.includes(name)
-      ? [{ template, length: name.length }]
-      : [];
+    if (!/[㐀-鿿]{2}/.test(name) && name.length < 4) return [];
+    const sign = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const word = `${/^\w/.test(name) ? '\\b' : ''}${sign}${/\w$/.test(name) ? '\\b' : ''}`;
+    const made = new RegExp(
+      `${MAKE}[^，。；,.;\n]{0,40}?${word}${AFTER}(?=\\s*(?:$|[，。；！,.;!\n]|\\b(?:for|about|on|with|from|in)\\b))`,
+      'i',
+    );
+    const followed = new RegExp(
+      `(?:按|照|用|套用|参照|根据|\\busing\\b|\\bfrom\\b)[^，。；,.;\n]{0,8}?${word}${AFTER}(?:的)?(?:来|再)?\\s*(?:$|[，。；,.;\n]|${MAKE})`,
+      'i',
+    );
+    return made.test(request) || followed.test(request) ? [{ template, length: name.length }] : [];
   });
-  return names.sort((a, b) => b.length - a.length)[0]?.template ?? null;
+  return named.sort((a, b) => b.length - a.length)[0]?.template ?? null;
 }

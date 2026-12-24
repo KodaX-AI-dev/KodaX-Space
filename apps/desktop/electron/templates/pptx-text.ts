@@ -1,6 +1,7 @@
 // The words in a shape of a PPTX, with looks that may be said on the words, on the shape, on the
 // layout below, on the master below that, or for the whole file.
 
+import { mathText } from './math.js';
 import {
   type SlideElement,
   type SlideMark,
@@ -125,6 +126,8 @@ export function readWords(body: Xml | null, from: WordSources): Words {
         if (one.attrs.type === 'slidenum') hasNumber = true;
         if (/^(slidenum|datetime)/.test(one.attrs.type ?? '')) return [];
       }
+      // A formula is laid out like nothing else here; what it says is kept.
+      if (one.name === 'm') return [runOf(mathText(one), null)];
       if (one.name !== 'r' && one.name !== 'fld') return [];
       return [runOf(kid(one, 't')?.text ?? '', kid(one, 'rPr'))];
     });

@@ -39,8 +39,35 @@ export class TemplateStore {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       return (this.known = []);
     }
-    // A damaged index is reported, never replaced: writing over it would orphan every file.
-    return (this.known = indexSchema.parse(JSON.parse(raw)).templates);
+    try {
+      return (this.known = indexSchema.parse(JSON.parse(raw)).templates);
+    } catch (error) {
+      console.warn('[templates] the list is damaged and is made anew from the files', error);
+      return (this.known = await this.recovered());
+    }
+  }
+
+  /** The list again from what the files hold; the damaged one is kept beside it. */
+  private async recovered(): Promise<PartnerTemplateT[]> {
+    await fs.copyFile(
+      path.join(this.dir, 'index.json'),
+      path.join(this.dir, `index.damaged-${Date.now()}.json`),
+    );
+    const found: PartnerTemplateT[] = [];
+    for (const file of await fs.readdir(this.dir)) {
+      const id = /^([a-f0-9]{16})\.json$/.exec(file)?.[1];
+      if (!id) continue;
+      const content = await fs.readFile(this.pathOf(id), 'utf8');
+      const [deck, doc, book] = [parseSlideDeck(content), parseDoc(content), parseBook(content)];
+      const work = deck ?? doc ?? book;
+      if (!work) continue;
+      const { mtimeMs } = await fs.stat(this.pathOf(id));
+      found.push({
+        ...{ id, kind: deck ? 'slides' : doc ? 'doc' : 'sheet' },
+        ...{ name: work.title.slice(0, 120), addedAt: Math.round(mtimeMs) },
+      });
+    }
+    return found.sort((a, b) => b.addedAt - a.addedAt).slice(0, MAX_PARTNER_TEMPLATES);
   }
 
   /** Null when there are as many as there may be. */
@@ -80,7 +107,12 @@ export class TemplateStore {
 
   async read(id: string): Promise<string | null> {
     if (!(await this.list()).some((one) => one.id === id)) return null;
-    return fs.readFile(this.pathOf(id), 'utf8');
+    try {
+      return await fs.readFile(this.pathOf(id), 'utf8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw error;
+    }
   }
   readonly deck = (id: string): Promise<SlideDeck | null> => this.readAs(id, parseSlideDeck);
   readonly doc = (id: string): Promise<Doc | null> => this.readAs(id, parseDoc);

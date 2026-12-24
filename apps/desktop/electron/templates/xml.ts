@@ -70,11 +70,15 @@ export function kid(node: Xml | null | undefined, ...path: readonly string[]): X
 }
 export const kidsOf = (node: Xml | null | undefined, name: string): readonly Xml[] =>
   node?.kids.filter((one) => one.name === name) ?? [];
-/** Everywhere below it. */
-export function* within(node: Xml | null | undefined, name: string): Generator<Xml> {
+/** Everywhere below it, but for what is inside of `closed`. */
+export function* within(
+  node: Xml | null | undefined,
+  name: string,
+  closed: readonly string[] = [],
+): Generator<Xml> {
   for (const one of node?.kids ?? []) {
     if (one.name === name) yield one;
-    yield* within(one, name);
+    if (!closed.includes(one.name)) yield* within(one, name, closed);
   }
 }
 export const first = (node: Xml | null | undefined, name: string): Xml | null =>

@@ -216,6 +216,16 @@ export const $evenColumns = (): void => {
   if (across > 0) $setWidths(Array<number>(across).fill(1 / across));
 };
 
+/** Whether a joined cell with the caret goes through all rows or all columns there are. */
+function $reachOf(table: TableNode): { readonly allRows: boolean; readonly allColumns: boolean } {
+  const [rows, columns] = [table.getChildrenSize(), table.getColumnCount()];
+  const cells = $pickedCells();
+  return {
+    allRows: rows > 1 && cells.some((cell) => cell.getRowSpan() >= rows),
+    allColumns: columns > 1 && cells.some((cell) => cell.getColSpan() >= columns),
+  };
+}
+
 export type TableAct =
   | 'rowAbove'
   | 'rowBelow'
@@ -230,6 +240,8 @@ export function $changeTable(act: TableAct): void {
   const table = $tableNow();
   if (!table) return;
   const rows = $cellsOf(table);
+  const reach = $reachOf(table);
+  if ((act === 'dropRow' && reach.allRows) || (act === 'dropColumn' && reach.allColumns)) return;
   if (act === 'rowAbove' || act === 'rowBelow') {
     const block = $blockOf(table);
     $insertTableRowAtSelection(act === 'rowBelow');
@@ -425,6 +437,9 @@ export interface DocNow {
     readonly widths: boolean;
     /** A picked cell is several. */
     readonly joined: boolean;
+    /** What is picked is as high, or as wide, as the table: which row or column is meant? */
+    readonly allRows: boolean;
+    readonly allColumns: boolean;
   } | null;
   /** The picked chart, picture or the like, by id. */
   readonly thing: string | null;
@@ -481,6 +496,7 @@ export function $docNow(): DocNow | null {
       header: $cellsOf(table)[0]?.[0]?.hasHeaderState(TableCellHeaderStates.ROW) ?? false,
       widths: table.getColWidths() !== undefined,
       joined: $pickedCells().some((cell) => cell.getColSpan() * cell.getRowSpan() > 1),
+      ...$reachOf(table),
     },
     thing: null,
     blocks: ids,

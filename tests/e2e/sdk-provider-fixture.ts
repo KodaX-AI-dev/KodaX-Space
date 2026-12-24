@@ -659,6 +659,7 @@ export async function createLocalSdkProvider() {
           : script('own-doc-fill', 'update_doc', {
               ...{ artifactId, baseVersion: 1 },
               changes: [
+                { op: 'text', block: 'b1', find: 'Purchase agreement', replace: 'Office chairs' },
                 { op: 'text', block: 'b2', find: '________', replace: 'Cedar Ltd' },
                 { op: 'cell', block: 'b4', row: 2, column: 2, text: 'Lin Yi' },
               ],

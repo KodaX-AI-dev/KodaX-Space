@@ -112,6 +112,20 @@ const refuse = (reason: PartnerTemplateRefusalT, name: string): void =>
 const losses = new Map<string, readonly PartnerTemplateLossT[]>();
 export const lostIn = (id: string): readonly PartnerTemplateLossT[] => losses.get(id) ?? [];
 
+const lossWords = ({ what, count }: PartnerTemplateLossT): string =>
+  translateMessage(`templates.own.lost.${what}`, { count });
+/** Says it in passing, where a file is brought in without being looked at first. */
+export function sayLosses(brought: readonly OwnTemplate[]): void {
+  for (const { template } of brought) {
+    const lost = lostIn(template.id).map(lossWords);
+    if (lost.length === 0) continue;
+    const message = translateMessage('templates.own.lost.of', {
+      ...{ name: template.name, what: lost.join(translateMessage('templates.own.lost.and')) },
+    });
+    pushToast(message, 'info', 12_000);
+  }
+}
+
 async function toBase64(file: File): Promise<string> {
   const url = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();

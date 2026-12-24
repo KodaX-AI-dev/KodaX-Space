@@ -2,7 +2,9 @@
 // come along in their order; what the file looks like as a whole becomes the style they share.
 
 import {
+  MAX_DOC_BLOCKS,
   MAX_DOC_COLUMNS,
+  plainJoins,
   tidyRuns,
   withFoot,
   writeOwnStyle,
@@ -13,14 +15,18 @@ import {
   type DocWritten,
 } from '@kodax-space/space-ipc-schema';
 import { readChart } from './charts-read.js';
-import { DocxNumbers, DocxStyles, type Said } from './docx-styles.js';
+import { DocxNumbers, DocxStyles, type Numbered, type Said } from './docx-styles.js';
+import { settled } from './docx-tree.js';
+import { mathText } from './math.js';
 import { OfficePackage, type Part } from './package.js';
 import type { KeepPicture, Losses, Lost } from './pptx-read.js';
 import { kindOfFace, readTheme, toHsl } from './theme.js';
 import { first, isOn, kid, kidsOf, numberOf, within, type Xml } from './xml.js';
 
 const MAIN = 'word/document.xml';
-const MOST_BLOCKS = 1500;
+const MOST_ROWS = 300;
+/** Things that lie on the page rather than in the line, with words of their own. */
+const DRAWN = ['drawing', 'pict', 'object'];
 
 type Align = 'left' | 'center' | 'right' | 'justify';
 interface Paragraph {
@@ -32,6 +38,8 @@ interface Paragraph {
   /** Distance between lines, in heights of the letters. */
   readonly leading: number | null;
   readonly isIndented: boolean;
+  /** Its place in a numbered list. */
+  readonly count?: Numbered | null;
 }
 type Piece =
   | ({ readonly type: 'paragraph' } & Paragraph)
@@ -46,15 +54,36 @@ type Piece =
   /** Something that is a block already, but for its id. */
   | { readonly type: 'ready'; readonly block: DocBlock };
 
+type Written = Extract<Piece, { type: 'paragraph' }>;
+
 const ALIGNS: Readonly<Record<string, Align>> = {
   ...{ center: 'center', right: 'right', end: 'right', distribute: 'justify' },
 };
 /** Signs of the picture typefaces that are in use for boxes to tick. */
 const SYMBOLS: Readonly<Record<string, string>> = {
   ...{ F0FE: '☑', F052: '☑', F0A8: '☐', F0A3: '☐', F06F: '☐', F02A: '☐', F0FC: '✓', F0D8: '➢' },
+  ...{ F0FD: '☒', F051: '☒', F054: '☒', F0FB: '✗', F050: '✓', F04F: '✗', F06E: '■', F06C: '●' },
 };
 const plain = (said: readonly Said[]): string => said.map((one) => one.text).join('');
 const lengthOf = (said: readonly Said[]): number => plain(said).trim().length;
+
+/** With what is counted in front of it as words of its own. */
+const labelled = (label: string, said: readonly Said[]): readonly Said[] => {
+  if (label === '') return said;
+  const { foot: _foot, link: _link, ...look } = said[0]!;
+  return [{ ...look, text: `${label}${/[、．）\s]$/.test(label) ? '' : ' '}` }, ...said];
+};
+
+/** A box to tick or a list to choose from, as they were made before there were controls. */
+function formField(asked: Xml | null): string {
+  const [box, list] = [kid(asked, 'checkBox'), kid(asked, 'ddList')];
+  if (box) {
+    const state = kid(box, 'checked') ?? kid(box, 'default');
+    return state && isOn(state.attrs.val) ? '☑' : '☐';
+  }
+  const at = numberOf(kid(list, 'result') ?? kid(list, 'default'), 'val') ?? 0;
+  return kidsOf(list, 'listEntry')[at]?.attrs.val ?? '';
+}
 
 class BodyReader {
   readonly pieces: Piece[] = [];
@@ -72,19 +101,31 @@ class BodyReader {
     private readonly width: number,
   ) {}
 
-  private lose(what: Lost): void {
-    this.lost.set(what, (this.lost.get(what) ?? 0) + 1);
+  private lose(what: Lost, count = 1): void {
+    if (count > 0) this.lost.set(what, (this.lost.get(what) ?? 0) + count);
   }
 
   async read(body: Xml | null): Promise<void> {
-    for (const node of body?.kids ?? []) {
-      if (this.pieces.length >= MOST_BLOCKS) return;
+    const nodes = (body?.kids ?? []).filter(({ name }) => name === 'p' || name === 'tbl');
+    for (const [at, node] of nodes.entries()) {
+      if (this.pieces.length >= MAX_DOC_BLOCKS) return this.lose('length', nodes.length - at);
       if (node.name === 'p') await this.paragraph(node);
-      else if (node.name === 'tbl') await this.table(node);
-      // Controls and tracked insertions are wrappers around what counts.
-      else if (node.name === 'sdt') await this.read(kid(node, 'sdtContent'));
-      else if (node.name === 'ins' || node.name === 'customXml') await this.read(node);
+      else await this.table(node);
     }
+  }
+
+  /** An empty line too has the size and the typeface of what would stand in it. */
+  private shown(said: readonly Said[], props: Xml | null): readonly Said[] {
+    return said.length > 0 ? said : [this.styles.look('', kid(props, 'rPr'), props)];
+  }
+
+  /** What is counted in front of a paragraph, if it is one of a list. */
+  private count(props: Xml | null): Numbered | null {
+    const numbering = this.styles.paragraph(props, 'numPr');
+    return this.numbers.next(
+      kid(numbering, 'numId')?.attrs.val,
+      numberOf(kid(numbering, 'ilvl'), 'val') ?? 0,
+    );
   }
 
   private async paragraph(node: Xml): Promise<void> {
@@ -96,22 +137,14 @@ class BodyReader {
     }
     const breaks = this.styles.paragraph(props, 'pageBreakBefore');
     if (breaks && isOn(breaks.attrs.val)) this.breakPage();
-    const numbering = this.styles.paragraph(props, 'numPr');
-    const counted = this.numbers.next(
-      kid(numbering, 'numId')?.attrs.val,
-      numberOf(kid(numbering, 'ilvl'), 'val') ?? 0,
-    );
+    const counted = this.count(props);
     const after: Piece[] = [];
-    const said = await this.words(node, props, after);
+    const said = this.shown(await this.words(node, props, after), props);
     const level = this.styles.headingLevel(props);
     const isHeading = level !== null && lengthOf(said) > 0;
     const list = !isHeading && counted ? counted.list : null;
-    const label = counted && !list ? counted.label : '';
-    const look = said[0] ?? this.styles.look('', kid(props, 'rPr'), props);
-    const full =
-      label && lengthOf(said) > 0
-        ? [{ ...look, text: `${label}${/[.、．)）\s]$/.test(label) ? '' : ' '}` }, ...said]
-        : said;
+    const isSigned = counted !== null && counted.list !== 'bullet';
+    const full = isSigned && !list ? labelled(counted.label, said) : said;
     const spacing = this.styles.paragraph(props, 'spacing');
     const indent = this.styles.paragraph(props, 'ind')?.attrs;
     if (lengthOf(full) > 0 || after.length === 0)
@@ -121,8 +154,9 @@ class BodyReader {
         kind: isHeading ? 'heading' : list ? 'item' : 'text',
         level: isHeading ? level : list ? Math.min(4, counted!.level) : 0,
         list,
+        count: counted,
         align: ALIGNS[this.styles.paragraph(props, 'jc')?.attrs.val ?? ''] ?? 'left',
-        leading: leadingOf(spacing, look.size),
+        leading: leadingOf(spacing, said[0]!.size),
         isIndented:
           Number(indent?.firstLineChars ?? 0) > 100 || Number(indent?.firstLine ?? 0) > 200,
       });
@@ -149,35 +183,42 @@ class BodyReader {
     link?: string,
   ): Promise<Said[]> {
     const said: Said[] = [];
-    let isInField = false;
+    /** For each field that is open, whether this is still what it was asked. */
+    const fields: boolean[] = [];
     for (const one of node.kids) {
-      if (one.name === 'hyperlink') {
-        const target = this.linkOf(one);
-        said.push(...(await this.words(one, props, after, target ?? link)));
-      } else if (one.name === 'ins' || one.name === 'smartTag' || one.name === 'fldSimple')
-        said.push(...(await this.words(one, props, after, link)));
-      else if (one.name === 'sdt') {
-        const box = first(kid(one, 'sdtPr'), 'checkbox');
-        const inner = kid(one, 'sdtContent');
-        if (box) {
-          const isTicked = isOn(kid(box, 'checked')?.attrs.val ?? '0');
-          said.push(this.styles.look(isTicked ? '☑' : '☐', null, props));
-        } else if (inner) said.push(...(await this.words(inner, props, after, link)));
+      if (one.name === 'hyperlink')
+        said.push(...(await this.words(one, props, after, this.linkOf(one) ?? link)));
+      else if (one.name === 'fldSimple') said.push(...(await this.words(one, props, after, link)));
+      else if (one.name === 'oMath' || one.name === 'oMathPara') {
+        said.push(this.styles.look(mathText(one), null, props));
+        this.lose('math');
       }
       if (one.name !== 'r') continue;
       const looks = kid(one, 'rPr');
+      if (this.styles.isHidden(looks, props)) {
+        if ([...within(one, 't')].some(({ text }) => text.trim() !== '')) this.lose('hidden');
+        continue;
+      }
       const add = (text: string): void => {
-        if (text !== '')
+        if (text !== '' && !fields.includes(true))
           said.push({ ...this.styles.look(text, looks, props), ...(link ? { link } : {}) });
       };
       for (const part of one.kids) {
         // What a field was asked is not part of the text; what it came to is.
-        if (part.name === 'fldChar') isInField = part.attrs.fldCharType === 'begin';
-        else if (part.name === 't' && !isInField) add(part.text);
+        if (part.name === 'fldChar') {
+          const step = part.attrs.fldCharType;
+          if (step === 'begin') {
+            add(formField(kid(part, 'ffData')));
+            fields.push(true);
+          } else if (step === 'separate') fields[fields.length - 1] = false;
+          else fields.pop();
+        } else if (part.name === 't') add(part.text);
         else if (part.name === 'tab' || part.name === 'ptab') add('　　');
         else if (part.name === 'noBreakHyphen') add('-');
         else if (part.name === 'cr') add('\n');
         else if (part.name === 'sym') add(SYMBOLS[(part.attrs.char ?? '').toUpperCase()] ?? '•');
+        else if (part.name === 'ruby')
+          add([...within(kid(part, 'rubyBase'), 't')].map(({ text }) => text).join(''));
         else if (part.name === 'br') {
           if (part.attrs.type === 'page')
             after.push({ type: 'ready', block: { type: 'break', id: 'b' } });
@@ -186,8 +227,7 @@ class BodyReader {
           const foot = this.feet.get(`${part.name[0]}${part.attrs.id}`);
           const last = said.at(-1);
           if (foot && last) said[said.length - 1] = { ...last, foot };
-        } else if (part.name === 'drawing' || part.name === 'pict' || part.name === 'object')
-          await this.drawing(part, after);
+        } else if (DRAWN.includes(part.name)) await this.drawing(part, after);
       }
     }
     return said;
@@ -206,10 +246,13 @@ class BodyReader {
     if (chart) {
       const part = await this.file.linked(this.part, chart.attrs['r:id']);
       const read = part && readChart(part.xml);
-      if (read) after.push({ type: 'ready', block: { type: 'chart', id: 'b', ...read } });
-      else this.lose('charts');
+      if (read) after.push({ type: 'ready', block: { type: 'chart', id: 'b', ...read.drawn } });
+      if (!read) this.lose('charts');
+      else if (read.isPart) this.lose('chartData');
     }
-    for (const picture of [...within(node, 'blip'), ...within(node, 'imagedata')]) {
+    // What is in a box comes along with its words.
+    const box = ['txbxContent'];
+    for (const picture of [...within(node, 'blip', box), ...within(node, 'imagedata', box)]) {
       const id = picture.attrs['r:embed'] ?? picture.attrs['r:id'];
       const target = this.part.links.get(id ?? '')?.target;
       const bytes = target ? await this.file.bytes(target) : null;
@@ -228,29 +271,30 @@ class BodyReader {
         },
       });
     }
-    const box = first(node, 'txbxContent');
-    if (!box) return;
     // Boxes lie anywhere on the page there; here their words stand in the text.
-    this.lose('boxes');
-    const inner = new BodyReader(
-      this.file,
-      this.part,
-      this.styles,
-      this.numbers,
-      this.feet,
-      this.keep,
-      this.lost,
-      this.width,
-    );
-    await inner.read(box);
-    after.push(
-      ...inner.pieces.filter((piece) => piece.type !== 'paragraph' || lengthOf(piece.said) > 0),
-    );
+    for (const content of within(node, 'txbxContent', box)) {
+      this.lose('boxes');
+      const inner = new BodyReader(
+        this.file,
+        this.part,
+        this.styles,
+        this.numbers,
+        this.feet,
+        this.keep,
+        this.lost,
+        this.width,
+      );
+      await inner.read(content);
+      after.push(
+        ...inner.pieces.filter((piece) => piece.type !== 'paragraph' || lengthOf(piece.said) > 0),
+      );
+    }
   }
 
   private async table(node: Xml): Promise<void> {
     const grid = kidsOf(kid(node, 'tblGrid'), 'gridCol').map((one) => numberOf(one, 'w') ?? 1);
-    const lines = kidsOf(node, 'tr').slice(0, 300);
+    const lines = kidsOf(node, 'tr').slice(0, MOST_ROWS);
+    if (kidsOf(node, 'tr').length > MOST_ROWS) this.lose('tables');
     const cells: TableCell[] = [];
     let isDressed = lines.length > 1;
     const after: Piece[] = [];
@@ -267,8 +311,10 @@ class BodyReader {
           const above = cells.find(
             (one) => one.column === start && one.row + one.down === row && one.isJoined,
           );
-          if (above) above.down += 1;
-          continue;
+          if (above) {
+            above.down += 1;
+            continue;
+          }
         }
         const { said, align } = await this.cell(cell, after);
         cells.push({ row, column: start, down: 1, across, said, align, isJoined: merge !== null });
@@ -316,9 +362,11 @@ class BodyReader {
   private async cell(cell: Xml, after: Piece[]): Promise<Pick<TableCell, 'said' | 'align'>> {
     const said: Said[] = [];
     const aligns: Align[] = [];
-    for (const paragraph of within(cell, 'p')) {
+    for (const paragraph of within(cell, 'p', DRAWN)) {
       const props = kid(paragraph, 'pPr');
-      const words = await this.words(paragraph, props, after);
+      const counted = this.count(props);
+      const own = await this.words(paragraph, props, after);
+      const words = counted ? labelled(counted.label, this.shown(own, props)) : own;
       if (said.length > 0 && words.length > 0) said.push({ ...words[0]!, text: '\n' });
       said.push(...words);
       if (words.length > 0)
@@ -383,6 +431,60 @@ const SIGNS: readonly (readonly [RegExp, number])[] = [
   [/^\d+\.\d+/, 2],
   [/^\d+[、.．]\s*\D/, 2],
 ];
+/** What the names of papers end with. */
+const NAMES =
+  /(?:通知|公告|通告|通报|决定|意见|函|请示|批复|报告|合同|协议|方案|计划|总结|制度|办法|规定|细则|章程|纪要|记录|表|书|单|简历|证明|说明|手册|指南|agreement|contract|report|minutes|notice|plan|form)(?:\s*[（(].{1,20}[)）])?$/i;
+/** Whose it is, or which: "某某市教育局文件", "合同编号：…". */
+const NO_TITLE = /[:：]|编号|文件$|(?:公司|集团|大学|学院|局|委员会|政府|中心)$|〔\d{4}〕/;
+
+/** The line that says what the paper is, which is not always the largest one. */
+function titleIn(opening: readonly Written[], usual: number): Written | undefined {
+  const able = opening.filter((one) => {
+    const text = plain(one.said).trim();
+    const isShown = one.said[0]!.size > usual + 2 || one.align === 'center';
+    return isShown && text.length <= 60 && !SIGNS.some(([sign]) => sign.test(text));
+  });
+  const largest = (all: readonly Written[]): Written | undefined =>
+    all.reduce<Written | undefined>(
+      (most, one) => (most && most.said[0]!.size >= one.said[0]!.size ? most : one),
+      undefined,
+    );
+  const said = (one: Written): string => plain(one.said).trim();
+  return (
+    largest(able.filter((one) => NAMES.test(said(one)))) ??
+    largest(able.filter((one) => !NO_TITLE.test(said(one))))
+  );
+}
+
+/**
+ * Lists count on over the paragraphs between them there, and begin anew behind each here. Clauses
+ * refer to each other by number, so where the two differ the numbers are written out.
+ */
+function withNumbers(pieces: readonly Piece[]): readonly Piece[] {
+  const broken = new Set<string>();
+  let counts: number[] = [];
+  for (const one of pieces) {
+    if (one.type !== 'paragraph' || !one.list || !one.count) {
+      counts = [];
+      continue;
+    }
+    counts = counts.slice(0, one.level + 1);
+    const next = one.list === 'number' ? (counts[one.level] ?? 0) + 1 : 0;
+    counts[one.level] = next;
+    if (one.list === 'number' && next !== one.count.value) broken.add(one.count.id);
+  }
+  if (broken.size === 0) return pieces;
+  // Without these the lists between them may begin anew as well.
+  return withNumbers(
+    pieces.map((one): Piece => {
+      if (one.type !== 'paragraph' || one.list !== 'number' || !broken.has(one.count!.id))
+        return one;
+      const said = labelled(one.count!.label, one.said);
+      return { ...one, said, kind: 'text', level: 0, list: null };
+    }),
+  );
+}
+
 /** Many files are written without styles: a heading is then told by how it begins and stands out. */
 function withHeadings(
   pieces: readonly Piece[],
@@ -397,15 +499,7 @@ function withHeadings(
   const opening = pieces
     .slice(0, 12)
     .flatMap((one) => (one.type === 'paragraph' && lengthOf(one.said) > 0 ? [one] : []));
-  const largest = Math.max(0, ...opening.map((one) => one.said[0]!.size));
-  const title = hasTitle
-    ? undefined
-    : opening.find(
-        (one) =>
-          one.said[0]!.size === largest &&
-          lengthOf(one.said) <= 60 &&
-          (largest > usual.size + 2 || one.align === 'center'),
-      );
+  const title = hasTitle ? undefined : titleIn(opening, usual.size);
   return pieces.map((one): Piece => {
     if (one === title && title) return { ...title, kind: 'heading', level: 0 };
     if (isMarked || one.type !== 'paragraph' || one.kind !== 'text') return one;
@@ -429,7 +523,6 @@ const isDull = (hex: string): boolean => {
   const [, s, l] = toHsl(hex);
   return s < 0.15 || l < 0.12;
 };
-type Written = Extract<Piece, { type: 'paragraph' }>;
 interface Look {
   readonly style: string;
   readonly size: number;
@@ -578,7 +671,7 @@ function blocksOf(pieces: readonly Piece[], look: Look): DocBlock[] {
             row.map((cell) => runsOf(cell, { ...base, isBold: line === 0 && one.header })),
           ),
           ...(one.header ? {} : { header: false as const }),
-          ...(one.joins.length > 0 ? { joins: [...one.joins] } : {}),
+          ...(one.joins.length > 0 ? { joins: plainJoins(one.joins, one.aligns) } : {}),
           ...(one.widths.length > 0 ? { widths: [...one.widths] } : {}),
           ...(one.aligns.some((align) => align !== 'left') ? { aligns: [...one.aligns] } : {}),
         },
@@ -606,7 +699,7 @@ export async function readDocx(
 ): Promise<ReadDocument> {
   const file = await OfficePackage.open(bytes, MAIN);
   const main = (await file.part(MAIN))!;
-  const body = kid(main.xml.kids[0], 'body');
+  const body = kid(settled(main.xml), 'document', 'body');
   const theme = readTheme((await file.following(main, 'theme'))?.xml);
   const styles = new DocxStyles((await file.following(main, 'styles'))?.xml, theme);
   const numbering = (await file.following(main, 'numbering'))?.xml;
@@ -651,9 +744,12 @@ export async function readDocx(
   let header = '';
   if (head) {
     const top = reader(head);
-    await top.read(head.xml.kids[0] ?? null);
+    await top.read(settled(head.xml).kids[0] ?? null);
     header = top.pieces
-      .flatMap((one) => (one.type === 'paragraph' ? [plain(one.said).trim()] : []))
+      .flatMap((one) =>
+        one.type === 'paragraph' ? [one.said] : one.type === 'table' ? one.rows.flat() : [],
+      )
+      .map((said) => plain(said).trim())
       .filter(Boolean)
       .join(' ')
       .slice(0, 80);
@@ -661,6 +757,13 @@ export async function readDocx(
       ...top.pieces.filter((one) => one.type === 'ready' && one.block.type === 'image'),
     );
   }
+  const foot = await file.linked(
+    main,
+    kidsOf(section, 'footerReference').find(({ attrs }) => attrs.type !== 'even')?.attrs['r:id'],
+  );
+  const atFoot = [...within(foot?.xml, 't')].map(({ text }) => text).join('');
+  // The number of the page is written there anyway.
+  if (/[^\s\d第页共/\-–—·]/.test(atFoot.replace(/page|of/gi, ''))) lost.set('footers', 1);
   await whole.read(body);
   while (whole.pieces.length > 0) {
     const last = whole.pieces.at(-1)!;
@@ -684,7 +787,7 @@ export async function readDocx(
         ),
       ) ?? '',
   };
-  const pieces = withHeadings(whole.pieces, usual);
+  const pieces = withHeadings(withNumbers(whole.pieces), usual);
   const look = lookOf(pieces, theme.colors.accent1, (level) => styles.laidDown(level));
   const read = blocksOf(pieces, look);
   // A file may have nothing but its styles, which is what it is for.

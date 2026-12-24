@@ -330,6 +330,10 @@ export function DocTableBar({
             <MenuItem
               key={what}
               label={t(label)}
+              disabled={
+                (what === 'dropRow' && now.table?.allRows) ||
+                (what === 'dropColumn' && now.table?.allColumns)
+              }
               onClick={() => {
                 close();
                 act(what)();

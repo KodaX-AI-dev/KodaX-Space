@@ -22,7 +22,7 @@ export function readTable(
   node: Xml,
   box: Pick<Table, 'x' | 'y' | 'w' | 'h'>,
   sources: Omit<WordSources, 'styles' | 'bodies' | 'isHeading'>,
-): Omit<Table, 'id'> | null {
+): { readonly drawn: Omit<Table, 'id'>; readonly isPart: boolean } | null {
   const { colors } = sources;
   const settings = kid(node, 'tblPr');
   const lines = kidsOf(node, 'tr').slice(0, MOST.rows);
@@ -46,7 +46,9 @@ export function readTable(
         ink: head?.color ?? sources.ink,
       });
       if (words) sizes.push(words.size);
-      const spans = [numberOf(cell, 'gridSpan') ?? 1, numberOf(cell, 'rowSpan') ?? 1] as const;
+      // What is cut off is cut off from joined cells too.
+      const across = Math.min(numberOf(cell, 'gridSpan') ?? 1, columns.length - column);
+      const down = Math.min(numberOf(cell, 'rowSpan') ?? 1, lines.length - row);
       const solid = fill?.kind === 'solid' && fill.alpha > 0.05 ? fill.hex : undefined;
       const anchor = looks?.attrs.anchor;
       const dressed: Omit<SlideCell, 'row' | 'column'> = {
@@ -55,15 +57,15 @@ export function readTable(
         ...(words?.bold || (head && words) ? { bold: true } : {}),
         ...(solid ? { fill: solid } : head ? { fill: head.fill } : {}),
         ...(anchor === 'ctr' ? { valign: 'middle' as const } : {}),
-        ...(spans[0] > 1 ? { colSpan: Math.min(spans[0], columns.length - column) } : {}),
-        ...(spans[1] > 1 ? { rowSpan: Math.min(spans[1], lines.length - row) } : {}),
+        ...(across > 1 ? { colSpan: across } : {}),
+        ...(down > 1 ? { rowSpan: down } : {}),
       };
       if (Object.keys(dressed).length > 0) cells.push({ row, column, ...dressed });
       return (words?.text ?? '').slice(0, 1000);
     }),
   );
   const size = [...sizes].sort((a, b) => a - b)[Math.floor(sizes.length / 2)] ?? 18;
-  return {
+  const drawn: Omit<Table, 'id'> = {
     ...{ type: 'table', ...box, rows, size: Math.min(60, size) },
     widths: shares(columns.map((column) => numberOf(column, 'w') ?? 1)),
     heights: shares(lines.map((line) => numberOf(line, 'h') ?? 1)),
@@ -73,6 +75,10 @@ export function readTable(
       ...(own === undefined || own === size ? {} : { size: own }),
     })),
   };
+  const isPart =
+    kidsOf(node, 'tr').length > MOST.rows ||
+    kidsOf(kid(node, 'tblGrid'), 'gridCol').length > MOST.columns;
+  return { drawn, isPart };
 }
 
 const headLooks = ({ theme }: Colors): { readonly fill: string; readonly color: string } => ({

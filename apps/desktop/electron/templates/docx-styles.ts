@@ -74,13 +74,22 @@ export class DocxStyles {
     return all.map((one) => kid(one, name)).find((one) => one !== null) ?? null;
   }
 
-  look(text: string, run: Xml | null, paragraph: Xml | null): Said {
-    const all = [
+  private looks(run: Xml | null, paragraph: Xml | null): readonly (Xml | null)[] {
+    return [
       run,
       ...this.chain(kid(run, 'rStyle')?.attrs.val).map((style) => kid(style, 'rPr')),
       ...this.paragraphChain(paragraph).map((style) => kid(style, 'rPr')),
       this.usual.run,
     ];
+  }
+  /** Words that are in the file, but that Word neither shows nor prints. */
+  isHidden(run: Xml | null, paragraph: Xml | null): boolean {
+    const said = this.looks(run, paragraph).find((one) => kid(one, 'vanish') !== null);
+    return said !== undefined && isOn(kid(said, 'vanish')!.attrs.val);
+  }
+
+  look(text: string, run: Xml | null, paragraph: Xml | null): Said {
+    const all = this.looks(run, paragraph);
     const say = (name: string): Xml | null =>
       all.map((one) => kid(one, name)).find((one) => one !== null) ?? null;
     const isSet = (name: string): boolean => {
@@ -149,13 +158,21 @@ export class DocxStyles {
 }
 
 const DIGITS = [...'零一二三四五六七八九'];
-/** Numbers as Chinese counts them, up to 99. */
-const chinese = (value: number): string => {
-  const [tens, ones] = [Math.floor(value / 10), value % 10];
-  if (value >= 100) return String(value);
-  if (tens === 0) return DIGITS[ones]!;
-  return `${tens === 1 ? '' : DIGITS[tens]}十${ones === 0 ? '' : DIGITS[ones]}`;
+/** Numbers as Chinese counts them, up to 999. */
+function chinese(value: number): string {
+  const [hundreds, tens, ones] = [Math.floor(value / 100), Math.floor(value / 10) % 10, value % 10];
+  if (value >= 1000 || value === 0) return String(value);
+  const last = ones === 0 ? '' : DIGITS[ones]!;
+  if (hundreds === 0) return tens === 0 ? last : `${tens === 1 ? '' : DIGITS[tens]}十${last}`;
+  const middle = tens > 0 ? `${DIGITS[tens]}十` : ones > 0 ? '零' : '';
+  return `${DIGITS[hundreds]}百${middle}${last}`;
+}
+/** The words of formal amounts, which cannot be changed with a stroke. */
+const FORMAL: Readonly<Record<string, string>> = {
+  ...{ 一: '壹', 二: '贰', 三: '叁', 四: '肆', 五: '伍', 六: '陆', 七: '柒', 八: '捌' },
+  ...{ 九: '玖', 十: '拾', 百: '佰' },
 };
+const [STEMS, BRANCHES] = [[...'甲乙丙丁戊己庚辛壬癸'], [...'子丑寅卯辰巳午未申酉戌亥']];
 const roman = (value: number): string =>
   (
     [
@@ -173,7 +190,18 @@ const roman = (value: number): string =>
     { left: value, text: '' },
   ).text;
 function counted(value: number, format: string): string {
-  if (/chinese|ideograph|taiwanese|japanese/i.test(format)) return chinese(value);
+  if (value < 1) return String(value);
+  if (format === 'ideographTraditional') return STEMS[(value - 1) % 10]!;
+  if (format === 'ideographZodiac') return BRANCHES[(value - 1) % 12]!;
+  if (/legal/i.test(format)) {
+    const said = chinese(value);
+    return [...(said.startsWith('十') ? `一${said}` : said)].map((it) => FORMAL[it] ?? it).join('');
+  }
+  if (format === 'decimalEnclosedParen' && value <= 20)
+    return String.fromCodePoint(0x2474 + value - 1);
+  if (format === 'decimalEnclosedFullstop' && value <= 20)
+    return String.fromCodePoint(0x2488 + value - 1);
+  if (/chinese|ideograph(?!Enclosed)|taiwanese|japanese/i.test(format)) return chinese(value);
   if (/letter/i.test(format)) {
     const letter = String.fromCharCode(97 + ((value - 1) % 26));
     return format.startsWith('upper') ? letter.toUpperCase() : letter;
@@ -185,52 +213,85 @@ function counted(value: number, format: string): string {
 }
 
 export interface Numbered {
+  /** The list it belongs to; several may share one way of counting. */
+  readonly id: string;
   readonly level: number;
   readonly list: 'bullet' | 'number' | null;
-  /** What stands in front of it, where it is more than the sign of a list. */
+  readonly value: number;
+  /** What stands in front of it there. */
   readonly label: string;
 }
+interface List {
+  /** Lists over the same one count on from each other. */
+  readonly counter: string;
+  readonly levels: ReadonlyMap<number, Xml>;
+  readonly begins: ReadonlyMap<number, number>;
+}
+const levelsIn = (node: Xml): ReadonlyMap<number, Xml> =>
+  new Map(kidsOf(node, 'lvl').map((level) => [numberOf(level, 'ilvl') ?? 0, level]));
+
 export class DocxNumbers {
-  private readonly levels = new Map<string, ReadonlyMap<number, Xml>>();
-  private readonly counts = new Map<string, number[]>();
-  private readonly of = new Map<string, string>();
+  private readonly lists = new Map<string, List>();
+  private readonly counts = new Map<string, (number | undefined)[]>();
+  private readonly begun = new Set<string>();
 
   constructor(root: Xml | null | undefined) {
     const numbering = kid(root ?? null, 'numbering');
-    for (const one of kidsOf(numbering, 'abstractNum'))
-      this.levels.set(
-        one.attrs.abstractNumId ?? '',
-        new Map(kidsOf(one, 'lvl').map((level) => [numberOf(level, 'ilvl') ?? 0, level])),
-      );
-    for (const one of kidsOf(numbering, 'num'))
-      this.of.set(one.attrs.numId ?? '', kid(one, 'abstractNumId')?.attrs.val ?? '');
+    const all = kidsOf(numbering, 'abstractNum');
+    /** One made as a style holds only the name of it, and another one what it is. */
+    const meant = (one: Xml | undefined): Xml | undefined => {
+      const link = kid(one, 'numStyleLink')?.attrs.val;
+      return link ? (all.find((other) => kid(other, 'styleLink')?.attrs.val === link) ?? one) : one;
+    };
+    for (const one of kidsOf(numbering, 'num')) {
+      const counter = kid(one, 'abstractNumId')?.attrs.val ?? '';
+      const shared = meant(all.find(({ attrs }) => attrs.abstractNumId === counter));
+      if (!shared) continue;
+      const levels = new Map(levelsIn(shared));
+      const begins = new Map<number, number>();
+      for (const over of kidsOf(one, 'lvlOverride')) {
+        const at = numberOf(over, 'ilvl') ?? 0;
+        for (const [, level] of levelsIn(over)) levels.set(at, level);
+        const start = numberOf(kid(over, 'startOverride'), 'val');
+        if (start !== undefined) begins.set(at, start);
+      }
+      this.lists.set(one.attrs.numId ?? '', { counter, levels, begins });
+    }
   }
 
   /** Counts on, and says what the next paragraph of a list has in front of it. */
   next(id: string | undefined, level: number): Numbered | null {
-    const list = this.of.get(id ?? '');
-    const levels = this.levels.get(list ?? '');
-    const own = levels?.get(level);
-    if (list === undefined || !own || id === '0') return null;
-    const counts = this.counts.get(list) ?? [];
-    const start = (at: number): number =>
-      numberOf(kid(levels!.get(at) ?? null, 'start'), 'val') ?? 1;
+    const list = this.lists.get(id ?? '');
+    const own = list?.levels.get(level);
+    if (!id || !list || !own || id === '0') return null;
+    const counts = this.counts.get(list.counter) ?? [];
+    this.counts.set(list.counter, counts);
+    const said = (at: number, name: string): string | undefined =>
+      kid(list.levels.get(at) ?? null, name)?.attrs.val;
+    const start = (at: number): number => Number(said(at, 'start') ?? 1);
     for (let at = 0; at < level; at += 1) counts[at] ??= start(at);
-    counts[level] = counts[level] === undefined ? start(level) : counts[level] + 1;
-    counts.length = level + 1;
-    this.counts.set(list, counts);
-    const format = kid(own, 'numFmt')?.attrs.val ?? 'decimal';
-    const text = kid(own, 'lvlText')?.attrs.val ?? '';
-    if (format === 'bullet') return { level, list: 'bullet', label: '' };
-    if (format === 'none' || text === '') return { level, list: null, label: '' };
-    const label = text.replace(/%(\d)/g, (_, at: string) => {
-      const one = Number(at) - 1;
-      return counted(
-        counts[one] ?? 1,
-        kid(levels!.get(one) ?? null, 'numFmt')?.attrs.val ?? 'decimal',
-      );
+    const begins = this.begun.has(`${id} ${level}`) ? undefined : list.begins.get(level);
+    this.begun.add(`${id} ${level}`);
+    const last = counts[level];
+    const value = begins ?? (last === undefined ? start(level) : last + 1);
+    counts[level] = value;
+    // Articles may be counted through all chapters.
+    for (let at = level + 1; at < counts.length; at += 1) {
+      const after = said(at, 'lvlRestart');
+      if (after === undefined || level < Number(after)) counts[at] = undefined;
+    }
+    const format = said(level, 'numFmt') ?? 'decimal';
+    const text = said(level, 'lvlText') ?? '';
+    const shared = { id, level, value };
+    if (format === 'bullet') return { ...shared, list: 'bullet', label: '•' };
+    if (format === 'none' || text === '') return { ...shared, list: null, label: '' };
+    const isLegal = kid(own, 'isLgl') !== null && isOn(said(level, 'isLgl'));
+    const label = text.replace(/%(\d)/g, (_, digit: string) => {
+      const at = Number(digit) - 1;
+      const way = isLegal ? 'decimal' : (said(at, 'numFmt') ?? 'decimal');
+      return counted(counts[at] ?? start(at), way);
     });
     const isPlain = format === 'decimal' && /^%\d[.．、)）]?$/.test(text);
-    return { level, list: isPlain ? 'number' : null, label };
+    return { ...shared, list: isPlain ? 'number' : null, label };
   }
 }

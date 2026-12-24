@@ -73,13 +73,21 @@ export class Drawing {
           : [from[1] < to[1] ? { a: from, b: to, way: 1 } : { a: to, b: from, way: -1 }];
       }),
     );
+    edges.sort((one, other) => one.a[1] - other.a[1]);
+    const reach = [
+      Math.max(0, Math.floor(box.x)),
+      Math.min(this.width, Math.ceil(box.x + box.w)),
+    ] as const;
+    let [begun, open]: [number, typeof edges] = [0, []];
     const last = Math.min(this.height, Math.ceil(box.y + box.h));
     for (let y = Math.max(0, Math.floor(box.y)); y < last; y += 1) {
       const cover = new Float32Array(this.width + 1);
       for (let line = 0; line < LINES; line += 1) {
         const at = y + (line + 0.5) / LINES;
-        const cuts = edges
-          .filter(({ a, b }) => a[1] <= at && b[1] > at)
+        for (; begun < edges.length && edges[begun]!.a[1] <= at; begun += 1)
+          open.push(edges[begun]!);
+        open = open.filter(({ b }) => b[1] > at);
+        const cuts = open
           .map(({ a, b, way }) => ({
             x: a[0] + ((at - a[1]) / (b[1] - a[1])) * (b[0] - a[0]),
             way,
@@ -92,7 +100,7 @@ export class Drawing {
           if (isIn && cuts[i + 1]) this.span(cover, x, cuts[i + 1]!.x);
         });
       }
-      this.blend(y, cover, color);
+      this.blend(y, reach, cover, color);
     }
   }
 
@@ -102,23 +110,25 @@ export class Drawing {
       cover[x]! += (Math.min(b, x + 1) - Math.max(a, x)) / LINES;
   }
 
+  /** Runs for every pixel of every shape, so nothing is made anew in it. */
   private blend(
     y: number,
+    [from, to]: readonly [number, number],
     cover: Float32Array,
     color: (x: number, y: number) => readonly number[],
   ): void {
-    for (let x = 0; x < this.width; x += 1) {
+    const { data } = this;
+    for (let x = from; x < to; x += 1) {
       if (cover[x]! <= 0.002) continue;
-      const [r, g, b, a] = color(x + 0.5, y + 0.5) as readonly [number, number, number, number];
+      const tint = color(x + 0.5, y + 0.5);
       const at = (y * this.width + x) * 4;
-      const [over, under] = [a * Math.min(1, cover[x]!), this.data[at + 3]! / 255];
-      const all = over + under * (1 - over);
+      const over = tint[3]! * Math.min(1, cover[x]!);
+      const under = (data[at + 3]! / 255) * (1 - over);
+      const all = over + under;
       if (all === 0) continue;
-      [r, g, b].forEach((value, i) => {
-        const below = this.data[at + i]!;
-        this.data[at + i] = Math.round((value * over + below * under * (1 - over)) / all);
-      });
-      this.data[at + 3] = Math.round(all * 255);
+      for (let i = 0; i < 3; i += 1)
+        data[at + i] = Math.round((tint[i]! * over + data[at + i]! * under) / all);
+      data[at + 3] = Math.round(all * 255);
     }
   }
 

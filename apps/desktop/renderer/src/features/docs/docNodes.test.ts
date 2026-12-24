@@ -261,6 +261,9 @@ test('joined cells stand in the editor, are split, and move along with the rows 
       },
       { discrete: true },
     );
+  // Which of its columns is meant cannot be told, and it is certainly not the whole form.
+  from(0, 0, () => $changeTable('dropColumn'));
+  assert.deepEqual(docDifference([table], read(editor)), []);
   from(1, 0, () => $changeTable('rowBelow'));
   assert.deepEqual(now().joins?.[1], { row: 1, column: 2, down: 3, across: 1 });
   assert.equal(now().rows.length, 4);
@@ -268,7 +271,8 @@ test('joined cells stand in the editor, are split, and move along with the rows 
   assert.deepEqual(now().joins, [table.joins![0]]);
   // Setting the title leaves the column below it as it is, and the other way round.
   from(0, 0, () => $setAlign('right'));
-  assert.deepEqual([now().joins![0]!.align, now().aligns], ['right', ['right', 'left', 'left']]);
+  // It is set like its column now, which goes without saying.
+  assert.deepEqual([now().joins![0]!.align, now().aligns], [undefined, ['right', 'left', 'left']]);
   from(1, 0, () => $setAlign('left'));
   assert.deepEqual([now().joins![0]!.align, now().aligns], ['right', undefined]);
 });

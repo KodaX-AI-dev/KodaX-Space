@@ -5,6 +5,9 @@ import {
   bookText,
   MAX_ARTIFACT_CONTENT_BYTES,
   MAX_PARTNER_ASSET_BYTES,
+  parseBook,
+  parseDoc,
+  parseSlideDeck,
   type Doc,
   type PartnerTemplateKindT,
   type PartnerTemplateLossT,
@@ -51,6 +54,8 @@ export async function importTemplate(
     return { ok: false, reason: 'size' };
   try {
     const { content, lost } = await READERS[kind](fileName, name, bytes, keep);
+    // Better refused now than there and of no use later.
+    if (!OPENED[kind](content)) throw new Error('what was read cannot be opened again');
     if (Buffer.byteLength(content) > (kind === 'slides' ? MOST_BYTES : MAX_ARTIFACT_CONTENT_BYTES))
       return { ok: false, reason: 'large' };
     return { ok: true, kind, name, content, lost };
@@ -60,6 +65,12 @@ export async function importTemplate(
     return { ok: false, reason: 'unreadable' };
   }
 }
+
+const OPENED: Readonly<Record<PartnerTemplateKindT, (content: string) => unknown>> = {
+  slides: parseSlideDeck,
+  doc: parseDoc,
+  sheet: parseBook,
+};
 
 type Reader = (
   fileName: string,

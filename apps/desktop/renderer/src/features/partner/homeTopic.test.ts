@@ -122,6 +122,14 @@ test('a template of one’s own is found by its name', () => {
   assert.equal(found('按周报写本周的进展'), '周报');
   assert.equal(found('Make a q3 review for the board'), 'Q3 Review template');
   assert.equal(found('做 1 份新品介绍'), undefined);
+  // What the text is about, or only mentions, is not what is to be made.
+  for (const request of [
+    '写一封邮件给张总，说周报明天发他',
+    '写一份应聘登记表的填写说明',
+    '写一份周报，不要用周报模板',
+    'make a budget for the newsletter launch',
+  ])
+    assert.equal(found(request), undefined, request);
   // About one there already is.
   assert.equal(found('看看这份周报哪里不对，修改一下'), undefined);
 });

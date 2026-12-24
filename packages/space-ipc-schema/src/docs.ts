@@ -109,7 +109,7 @@ export const docBlockSchema = z.discriminatedUnion('type', [
     /** Shares of the width by column; as the words need it when left out. */
     widths: z.array(z.number().min(0.02).max(1)).max(MAX_DOC_COLUMNS).optional(),
     aligns: z.array(docAlignSchema).max(MAX_DOC_COLUMNS).optional(),
-    joins: z.array(joinSchema).max(600).optional(),
+    joins: z.array(joinSchema).max(3600).optional(),
   }),
   z.object({
     type: z.literal('chart'),

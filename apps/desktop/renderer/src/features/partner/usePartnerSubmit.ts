@@ -57,6 +57,11 @@ export function usePartnerSubmit(): PartnerSubmit {
       const paper = task === null ? !table && wantsDocument(request) : task === 'document';
       const asked = deck ? 'slides' : table ? 'spreadsheet' : paper ? 'document' : null;
       // "应聘登记表" sounds like a table, and may be a form in Word among the user's templates.
+      const said = /Excel|表格|\b(?:spreadsheet|workbook)\b/i.test(request)
+        ? 'spreadsheet'
+        : /Word|文档|\bdocument\b/i.test(request)
+          ? 'document'
+          : null;
       const own = example
         ? null
         : templateNamed(
@@ -66,7 +71,10 @@ export function usePartnerSubmit(): PartnerSubmit {
               const fits =
                 asked === work ||
                 (task === null && (asked === null || (asked !== 'slides' && work !== 'slides')));
-              return one.work && fits ? [{ ...one, name: one.template.name, kind: work }] : [];
+              const isOther = said !== null && said !== work;
+              return one.work && fits && !isOther
+                ? [{ ...one, name: one.template.name, kind: work }]
+                : [];
             }),
           );
       const work = own?.kind ?? asked;

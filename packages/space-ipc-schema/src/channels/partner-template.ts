@@ -23,7 +23,10 @@ export type PartnerTemplateT = z.infer<typeof partnerTemplateSchema>;
 export const partnerTemplateLossSchema = z.object({
   what: z.enum([
     ...(['pictures', 'charts', 'pages', 'tables', 'boxes'] as const),
+    ...(['length', 'math', 'hidden', 'footers'] as const),
+    ...(['elements', 'chartData', 'hiddenPages'] as const),
     ...(['formulas', 'lists', 'rules', 'comments', 'columns', 'words'] as const),
+    ...(['drawings', 'hiddenTables'] as const),
   ]),
   count: z.number().int().positive(),
 });

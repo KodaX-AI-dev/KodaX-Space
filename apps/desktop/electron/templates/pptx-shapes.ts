@@ -132,6 +132,17 @@ function onPage({ frame, outline }: Drawn): Outline {
 }
 
 const MOST = 1600;
+/** How far up and down the edges run that are to be painted, which is what painting takes. */
+export function effortOf(drawn: readonly Drawn[]): number {
+  const heights = (ring: readonly Point[]): number =>
+    ring.reduce((sum, [, y], at) => sum + Math.abs(y - ring[(at + 1) % ring.length]![1]), 0);
+  return drawn.reduce((sum, one) => {
+    // A line is painted as the outline around it.
+    const times = (one.fill ? 1 : 0) + (one.line ? 3 : 0);
+    return sum + onPage(one).reduce((all, ring) => all + heights(ring), 0) * times;
+  }, 0);
+}
+
 /** One picture of several things lying over each other, no larger than what is seen of them. */
 export function pictured(
   drawn: readonly Drawn[],

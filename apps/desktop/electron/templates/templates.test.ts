@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -373,6 +373,51 @@ test('a Word file comes in with its wording, and headings nobody marked are foun
   );
 });
 
+test('clauses in Word keep their numbers, and what stands in controls is read', async (t) => {
+  const { bring } = await setUp(t);
+  const item = (text: string, id: number): string =>
+    p(text, `<w:numPr><w:ilvl w:val="0"/><w:numId w:val="${id}"/></w:numPr>`);
+  const list = (id: number, format: string, text: string): string =>
+    `<w:abstractNum w:abstractNumId="${id}"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="${format}"/><w:lvlText w:val="${text}"/></w:lvl></w:abstractNum>`;
+  const control = (inside: string): string =>
+    `<w:sdt><w:sdtPr><w:alias w:val="x"/></w:sdtPr><w:sdtContent>${inside}</w:sdtContent></w:sdt>`;
+  const cell = (inside: string): string => `<w:tc><w:tcPr/>${inside}</w:tc>`;
+  const body = [
+    p('某某科技有限公司', '<w:jc w:val="center"/>', '<w:sz w:val="52"/>'),
+    p('劳动合同', '<w:jc w:val="center"/>', '<w:sz w:val="36"/>'),
+    item('租期一年。', 1) + p('期满可以续签。') + item('租金每月一万元。', 1),
+    item('提供场地', 2) + item('支付费用', 2) + p('乙方：') + item('按时完工', 3),
+    `<w:tbl><w:tr>${cell(p('姓名'))}${control(cell(p('张三')))}</w:tr>${control(`<w:tr>${cell(item('第一行', 4))}${cell(p('x'))}</w:tr>`)}</w:tbl>`,
+    `<w:p><w:moveFrom><w:r><w:t>旧处</w:t></w:r></w:moveFrom><w:moveTo><w:r><w:t>移来的条款</w:t></w:r></w:moveTo><w:r><w:rPr><w:vanish/></w:rPr><w:t>底价</w:t></w:r></w:p>`,
+  ].join('');
+  const read = await bring(
+    '合同.docx',
+    await zipped({
+      'word/document.xml': `<w:document><w:body>${body}</w:body></w:document>`,
+      'word/_rels/document.xml.rels': rels(['rId2', 'numbering', 'numbering.xml']),
+      'word/numbering.xml': `<w:numbering>${list(0, 'decimal', '%1.')}${list(1, 'chineseCounting', '（%1）')}${[
+        [1, 0, ''],
+        [2, 1, ''],
+        [3, 1, '<w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/></w:lvlOverride>'],
+        [4, 0, '<w:lvlOverride w:ilvl="0"><w:startOverride w:val="7"/></w:lvlOverride>'],
+      ]
+        .map(
+          ([id, from, more]) =>
+            `<w:num w:numId="${id}"><w:abstractNumId w:val="${from}"/>${more}</w:num>`,
+        )
+        .join('')}</w:numbering>`,
+    }),
+  );
+  const doc = parseDoc(read.content)!;
+  assert.equal(doc.title, '劳动合同');
+  assert.deepEqual(doc.blocks.map(blockWords), [
+    ...['某某科技有限公司', '劳动合同', '1. 租期一年。', '期满可以续签。', '2. 租金每月一万元。'],
+    ...['（一）提供场地', '（二）支付费用', '乙方：', '（一）按时完工'],
+    ...['姓名\t张三\n7. 第一行\tx', '移来的条款'],
+  ]);
+  assert.deepEqual(read.lost, [{ what: 'hidden', count: 1 }]);
+});
+
 test('the joined cells of a form in Word come in, and go out again', async (t) => {
   const { bring } = await setUp(t);
   const cell = (text: string, props = ''): string =>
@@ -400,7 +445,7 @@ test('the joined cells of a form in Word come in, and go out again', async (t) =
   assert.ok(table.type === 'table');
   assert.equal(table.rows[0]!.length, 3);
   assert.deepEqual(table.joins, [
-    { row: 0, column: 0, down: 1, across: 3, align: 'center' },
+    { row: 0, column: 0, down: 1, across: 3 },
     { row: 1, column: 2, down: 2, across: 1 },
   ]);
   const again = await tableIn(await writeDocx(doc, async () => null));
@@ -440,6 +485,19 @@ test('a workbook begins as a copy of a template, with its formulas and looks', a
     (await templates.list()).map(({ name, file: from }) => [name, from]),
     [['报销模版', '报销模版.xltx']],
   );
+});
+
+test('a damaged list of templates is made again from the files', async (t) => {
+  const { bring, dir } = await setUp(t);
+  const { id } = await bring('采购合同模版.docx', await docx());
+  await writeFile(path.join(dir, 'templates', 'index.json'), '{"version":1,"templ');
+  const store = new TemplateStore(dir);
+  assert.deepEqual(
+    (await store.list()).map((one) => [one.id, one.kind, one.name]),
+    [[id, 'doc', '采购合同']],
+  );
+  assert.equal(await store.rename(id, '合同').then((one) => one?.name), '合同');
+  assert.ok((await readdir(path.join(dir, 'templates'))).some((name) => /damaged/.test(name)));
 });
 
 test('templates are named anew and removed, and other files are refused in words', async (t) => {

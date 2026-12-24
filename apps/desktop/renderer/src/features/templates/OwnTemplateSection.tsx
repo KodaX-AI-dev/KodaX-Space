@@ -8,7 +8,7 @@ import { useI18n } from '../../i18n/I18nProvider.js';
 import type { MessageKey } from '../../i18n/messages.js';
 import { OwnTemplateDialog } from './OwnTemplateDialog.js';
 import { OwnThumb, useBringing } from './OwnTemplateTiles.js';
-import { useOwnTemplates, type OwnTemplate } from './ownTemplates.js';
+import { sayLosses, useOwnTemplates, type OwnTemplate } from './ownTemplates.js';
 
 const KINDS: Readonly<Record<PartnerTemplateKindT, MessageKey>> = {
   slides: 'partner.works.slides',
@@ -25,7 +25,11 @@ export function OwnTemplateSection({
   const all = useOwnTemplates() ?? [];
   const [open, setOpen] = useState<OwnTemplate | null>(null);
   const [isOver, setOver] = useState(false);
-  const { isBusy, ask, bring, input } = useBringing((brought) => setOpen(brought[0]!));
+  const { isBusy, ask, bring, input } = useBringing((brought) => {
+    // The first one is opened, and says so there.
+    setOpen(brought[0]!);
+    sayLosses(brought.slice(1));
+  });
   // Its name may have been changed while it is open.
   const shown = open && (all.find((one) => one.template.id === open.template.id) ?? open);
   return (

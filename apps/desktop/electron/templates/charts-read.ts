@@ -21,29 +21,42 @@ const wordsAt = (node: Xml | null): readonly string[] => {
   return words;
 };
 
+const MOST = { series: 6, points: 24 } as const;
+
+export interface ReadChart {
+  readonly drawn: Pick<Chart, 'chart' | 'categories' | 'series'>;
+  /** Some of its numbers are not in it: too many, or drawn in another way over the rest. */
+  readonly isPart: boolean;
+}
+
 /** Null for a chart of a kind that is not known here, or without numbers. */
-export function readChart(root: Xml): Pick<Chart, 'chart' | 'categories' | 'series'> | null {
+export function readChart(root: Xml): ReadChart | null {
   const drawn = first(root, 'plotArea')?.kids ?? [];
+  const all = drawn.filter(({ name }) => /Chart$/.test(name));
   const found = drawn.find(({ name }) => KINDS[name]);
   if (!found) return null;
-  const series = kidsOf(found, 'ser')
-    .slice(0, 6)
-    .flatMap((one, at) => {
-      const values = wordsAt(kid(one, 'val'))
-        .slice(0, 24)
-        .map((word) => Number(word) || 0);
-      const name = first(kid(one, 'tx'), 'v')?.text.trim().slice(0, 60);
-      return values.length > 0 ? [{ name: name || `${at + 1}`, values }] : [];
-    });
+  const lines = kidsOf(found, 'ser');
+  const series = lines.slice(0, MOST.series).flatMap((one, at) => {
+    const values = wordsAt(kid(one, 'val'))
+      .slice(0, MOST.points)
+      .map((word) => Number(word) || 0);
+    const name = first(kid(one, 'tx'), 'v')?.text.trim().slice(0, 60);
+    return values.length > 0 ? [{ name: name || `${at + 1}`, values }] : [];
+  });
   const count = series[0]?.values.length ?? 0;
   if (count === 0) return null;
   const named = wordsAt(kid(kidsOf(found, 'ser')[0], 'cat'));
-  return {
+  const points = Math.max(...lines.map((one) => wordsAt(kid(one, 'val')).length));
+  const read = {
     chart: KINDS[found.name]!,
     categories: Array.from({ length: count }, (_, at) => (named[at] || `${at + 1}`).slice(0, 60)),
     series: series.map((one) => ({
       ...one,
       values: Array.from({ length: count }, (_, at) => one.values[at] ?? 0),
     })),
+  };
+  return {
+    drawn: read,
+    isPart: all.length > 1 || lines.length > MOST.series || points > MOST.points,
   };
 }

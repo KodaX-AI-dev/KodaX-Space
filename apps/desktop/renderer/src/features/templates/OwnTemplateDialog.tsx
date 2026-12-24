@@ -3,7 +3,6 @@
 
 import { useState } from 'react';
 import { Info, Trash2 } from 'lucide-react';
-import type { PartnerTemplateLossT } from '@kodax-space/space-ipc-schema';
 import { useI18n } from '../../i18n/I18nProvider.js';
 import type { MessageKey } from '../../i18n/messages.js';
 import { requestConfirm } from '../../store/confirmStore.js';
@@ -12,20 +11,6 @@ import { PartnerDeckPages, turnPage } from '../partner/PartnerDeckPages.js';
 import { PartnerDialog } from '../partner/PartnerDialog.js';
 import { SheetThumb } from '../sheets/SheetPicture.js';
 import { lostIn, type OwnTemplate, type OwnWork } from './ownTemplates.js';
-
-const LOST: Readonly<Record<PartnerTemplateLossT['what'], MessageKey>> = {
-  pictures: 'templates.own.lost.pictures',
-  charts: 'templates.own.lost.charts',
-  pages: 'templates.own.lost.pages',
-  tables: 'templates.own.lost.tables',
-  boxes: 'templates.own.lost.boxes',
-  formulas: 'templates.own.lost.formulas',
-  lists: 'templates.own.lost.lists',
-  rules: 'templates.own.lost.rules',
-  comments: 'templates.own.lost.comments',
-  columns: 'templates.own.lost.columns',
-  words: 'templates.own.lost.words',
-};
 
 /** All of what a template holds, as large as there is room for. */
 export function OwnPages({
@@ -94,7 +79,7 @@ export function OwnLosses({ id }: { readonly id: string }): JSX.Element | null {
       </p>
       <ul className="mt-1 list-disc pl-5">
         {lost.map(({ what, count }) => (
-          <li key={what}>{t(LOST[what], { count })}</li>
+          <li key={what}>{t(`templates.own.lost.${what}`, { count })}</li>
         ))}
       </ul>
     </div>
