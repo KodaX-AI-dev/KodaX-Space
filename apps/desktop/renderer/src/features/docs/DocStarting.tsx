@@ -8,7 +8,6 @@ import { SlideNotice } from '../slides/SlideNotice.js';
 import { docData, docVars } from './docLook.js';
 import { DocBody } from './DocView.js';
 import type { DocTemplateChoice } from './docTemplateChoice.js';
-import { docTemplateText } from './templates/index.js';
 
 const PARTS = 5;
 
@@ -20,7 +19,7 @@ export function DocStarting({
   readonly title: string | null;
   readonly template: DocTemplateChoice | null;
 }): JSX.Element {
-  const { t, effectiveLocale } = useI18n();
+  const { t } = useI18n();
   const { isStreaming } = useActivityState();
   const asking = useAppStore((state) =>
     state.askUserQueue.some((request) => request.sessionId === state.currentSessionId),
@@ -28,9 +27,7 @@ export function DocStarting({
   const own = template && 'own' in template ? template.work : null;
   const shared = template && !('own' in template) ? template : null;
   const style = shared?.style ?? 'plain';
-  const parts = shared
-    ? (docTemplateText(shared.id, effectiveLocale).markdown.match(/^## .*/gm)?.length ?? PARTS)
-    : PARTS;
+  const parts = shared ? (shared.text.markdown.match(/^## .*/gm)?.length ?? PARTS) : PARTS;
   return (
     <div className="slides-frame doc-frame h-full" data-testid="doc-starting">
       <div className="slides-desk relative min-h-0 min-w-0 flex-1">

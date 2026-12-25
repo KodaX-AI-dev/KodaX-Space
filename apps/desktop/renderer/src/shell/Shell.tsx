@@ -82,7 +82,7 @@ import {
   type PartnerPluginTab,
 } from '../features/partner/PartnerPluginsPage.js';
 import type { PartnerPageId } from '../features/partner/PartnerSidebarNav.js';
-import { PartnerTemplatesPage } from '../features/partner/PartnerTemplatesPage.js';
+import { PartnerTemplatesPage } from '../features/partner/partnerParts.js';
 import { PartnerWorksPage } from '../features/partner/PartnerWorksPage.js';
 import {
   findPartnerWorkSession,

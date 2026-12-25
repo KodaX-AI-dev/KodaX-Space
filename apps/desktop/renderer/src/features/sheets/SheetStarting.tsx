@@ -8,7 +8,6 @@ import { useAppStore } from '../../store/appStore.js';
 import { SlideNotice } from '../slides/SlideNotice.js';
 import { SheetPending } from './SheetPlan.js';
 import type { SheetTemplateChoice } from './sheetTemplateChoice.js';
-import { sheetTemplateText } from './templates/index.js';
 
 /** The names over the first table of a template of the user's own. */
 function namesIn(book: SheetBook): SheetPlan['columns'] | null {
@@ -27,18 +26,14 @@ export function SheetStarting({
   readonly title: string | null;
   readonly template: SheetTemplateChoice | null;
 }): JSX.Element {
-  const { t, effectiveLocale } = useI18n();
+  const { t } = useI18n();
   const { isStreaming } = useActivityState();
   const asking = useAppStore((state) =>
     state.askUserQueue.some((request) => request.sessionId === state.currentSessionId),
   );
   const own = template && 'own' in template ? template.work : null;
   const shared = template && !('own' in template) ? template : null;
-  const table = shared
-    ? sheetTemplateText(shared.id, effectiveLocale).tabs[0]!.changes.find(
-        ({ op }) => op === 'table',
-      )
-    : undefined;
+  const table = shared?.text.tabs[0]!.changes.find(({ op }) => op === 'table');
   const columns =
     (table?.columns as SheetPlan['columns'] | undefined) ??
     (own && namesIn(own)) ??

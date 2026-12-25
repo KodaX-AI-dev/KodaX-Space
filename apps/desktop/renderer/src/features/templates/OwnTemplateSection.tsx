@@ -8,7 +8,7 @@ import { useI18n } from '../../i18n/I18nProvider.js';
 import type { MessageKey } from '../../i18n/messages.js';
 import { OwnTemplateDialog } from './OwnTemplateDialog.js';
 import { OwnThumb, useBringing } from './OwnTemplateTiles.js';
-import { sayLosses, useOwnTemplates, type OwnTemplate } from './ownTemplates.js';
+import { readOwn, sayLosses, useOwnTemplates, type OwnTemplate } from './ownTemplates.js';
 
 const KINDS: Readonly<Record<PartnerTemplateKindT, MessageKey>> = {
   slides: 'partner.works.slides',
@@ -23,7 +23,7 @@ export function OwnTemplateSection({
   readonly onUse: (own: OwnTemplate) => void;
 }): JSX.Element {
   const { t } = useI18n();
-  const all = useOwnTemplates() ?? [];
+  const all = useOwnTemplates();
   const [open, setOpen] = useState<OwnTemplate | null>(null);
   const [isOver, setOver] = useState(false);
   const { isBusy, ask, bring, input } = useBringing((brought) => {
@@ -32,7 +32,8 @@ export function OwnTemplateSection({
     sayLosses(brought.slice(1));
   });
   // Its name may have been changed while it is open.
-  const shown = open && (all.find((one) => one.template.id === open.template.id) ?? open);
+  const now = open && all.find(({ id }) => id === open.template.id);
+  const shown = now ? { ...open, template: now } : open;
   return (
     <section
       data-testid="own-templates"
@@ -72,21 +73,19 @@ export function OwnTemplateSection({
         </button>
         {all.map((one) => (
           <button
-            key={one.template.id}
+            key={one.id}
             type="button"
-            onClick={() => setOpen(one)}
+            onClick={() => void readOwn(one).then(setOpen)}
             className="no-ix group min-w-0 text-left focus-visible:outline-none"
             data-testid="own-template-card"
           >
             <span className="block aspect-video overflow-hidden rounded-xl ring-1 ring-border-default transition-shadow group-hover:shadow-lg group-focus-visible:ring-2 group-focus-visible:ring-accent-border">
-              <OwnThumb work={one.work} />
+              <OwnThumb template={one} />
             </span>
             <span className="mt-2 block truncate px-0.5 text-[14px] font-semibold text-fg-primary">
-              {one.template.name}
+              {one.name}
             </span>
-            <span className="block px-0.5 text-xs text-fg-muted">
-              {t(KINDS[one.template.kind])}
-            </span>
+            <span className="block px-0.5 text-xs text-fg-muted">{t(KINDS[one.kind])}</span>
           </button>
         ))}
       </div>

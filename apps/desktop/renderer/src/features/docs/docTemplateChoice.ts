@@ -4,17 +4,19 @@
 import { create } from 'zustand';
 import type { DocStyleId } from '@kodax-space/space-ipc-schema';
 import { ownDocPrompt, type OwnDocChoice } from '../templates/ownTemplatePrompt.js';
-import { docTemplateText, type DocTemplateId } from './templates/index.js';
+import type { DocTemplateId, DocTemplateText } from './templates/index.js';
 
 export interface SharedDocTemplate {
   readonly id: DocTemplateId;
   /** The template's own look, or another one the user preferred. */
   readonly style: DocStyleId;
+  /** Comes along, so that nothing here has to load the templates for it. */
+  readonly text: DocTemplateText;
 }
 /** One that comes with Space, or one of the user's own. */
 export type DocTemplateChoice = SharedDocTemplate | OwnDocChoice;
-export const docChoiceName = (choice: DocTemplateChoice, locale: string): string =>
-  'own' in choice ? choice.name : docTemplateText(choice.id, locale).name;
+export const docChoiceName = (choice: DocTemplateChoice): string =>
+  'own' in choice ? choice.name : choice.text.name;
 
 export const useDocTemplate = create<{
   readonly chosen: DocTemplateChoice | null;
@@ -43,10 +45,10 @@ function partsOf(markdown: string): string[] {
     });
 }
 
-export function docTemplatePrompt(choice: DocTemplateChoice, locale: string): string {
+export function docTemplatePrompt(choice: DocTemplateChoice): string {
   if ('own' in choice) return ownDocPrompt(choice);
-  const { id, style } = choice;
-  const { name, about, markdown } = docTemplateText(id, locale);
+  const { style, text } = choice;
+  const { name, about, markdown } = text;
   return [
     '<doc_template>',
     `name=${name}`,

@@ -18,12 +18,30 @@ import {
 } from '../boards/templates/index.js';
 import { boardChoice, type OwnBoardChoice } from '../templates/ownTemplatePrompt.js';
 import type { OwnTemplate } from '../templates/ownTemplates.js';
+import { WhenNear } from '../templates/WhenNear.js';
 import { PartnerTemplateDialog } from './PartnerTemplateDialog.js';
 
 const LOOKS = BOARD_STYLE_IDS.map((id) => ({
   ...{ id, name: `boards.style.${id}` as const },
   color: boardTint(boardStyle(id).order[0]!, boardStyle(id)).full,
 }));
+
+/** How much room a board has on a card and on a tile. */
+const CARD = { width: 640, height: 400 } as const;
+const TILE = { width: 620, height: 390 } as const;
+
+function TemplateThumb({
+  id,
+  style,
+  size,
+}: {
+  readonly id: BoardTemplateId;
+  readonly style: BoardStyleId;
+  readonly size: { readonly width: number; readonly height: number };
+}): JSX.Element {
+  const { effectiveLocale } = useI18n();
+  return <BoardThumb board={boardOfTemplate(id, style, effectiveLocale)} {...size} />;
+}
 
 export function BoardTemplateCard({
   id,
@@ -44,7 +62,9 @@ export function BoardTemplateCard({
       data-testid="board-template"
     >
       <span className="block overflow-hidden rounded-[10px] bg-white ring-1 ring-border-default transition-shadow group-hover:shadow-lg group-focus-visible:ring-2 group-focus-visible:ring-accent-border">
-        <BoardThumb board={boardOfTemplate(id, style, effectiveLocale)} width={640} height={400} />
+        <WhenNear ratio={CARD.width / CARD.height}>
+          <TemplateThumb id={id} style={style} size={CARD} />
+        </WhenNear>
       </span>
       <span className="mt-2.5 block px-0.5 text-[15px] font-semibold text-fg-primary">{name}</span>
       <span className="mt-0.5 block px-0.5 text-[13px] leading-5 text-fg-muted">{about}</span>
@@ -74,26 +94,24 @@ export function BoardTemplateDialog({
   const [look, setLook] = useState<BoardStyleId | null>(null);
   const [mine, setMine] = useState<OwnBoardChoice | null>(named && boardChoice(named));
   const style = look ?? BOARD_TEMPLATES.find((template) => template.id === id)!.style;
+  const text = boardTemplateText(id, effectiveLocale);
   return (
     <PartnerTemplateDialog
       kind="board"
       className="h-[min(780px,88vh)] max-w-[1180px]"
       request={request}
-      about={boardTemplateText(id, effectiveLocale).about}
+      about={text.about}
       hint={mine ? 'templates.own.sheetHint' : 'boards.templateHint'}
       tiles={BOARD_TEMPLATES.map((template) => ({
         id: template.id,
         name: boardTemplateText(template.id, effectiveLocale).name,
         thumb: (
           <span className="block bg-white">
-            <BoardThumb
-              board={boardOfTemplate(template.id, template.style, effectiveLocale)}
-              width={620}
-              height={390}
-            />
+            <TemplateThumb id={template.id} style={template.style} size={TILE} />
           </span>
         ),
       }))}
+      ratio={TILE.width / TILE.height}
       chosen={id}
       mine={mine?.own ?? null}
       looks={LOOKS}
@@ -105,7 +123,7 @@ export function BoardTemplateDialog({
       }}
       onMine={(one) => setMine(boardChoice(one))}
       onLook={setLook}
-      onStart={() => onUse(mine ?? { id, style })}
+      onStart={() => onUse(mine ?? { id, style, text })}
       onWithout={() => onUse(null)}
       onClose={onClose}
     >

@@ -2,7 +2,7 @@
 
 import { useRef, useState, type ReactNode } from 'react';
 import { FileUp, Loader2 } from 'lucide-react';
-import type { PartnerTemplateKindT } from '@kodax-space/space-ipc-schema';
+import type { PartnerTemplateKindT, PartnerTemplateT } from '@kodax-space/space-ipc-schema';
 import { useI18n } from '../../i18n/I18nProvider.js';
 import { BoardThumb } from '../boards/BoardItems.js';
 import { DocThumb } from '../docs/DocView.js';
@@ -10,25 +10,45 @@ import { SheetThumb } from '../sheets/SheetPicture.js';
 import { SlidePageView } from '../slides/SlidePageView.js';
 import {
   bringTemplates,
+  readOwn,
   sayLosses,
   TEMPLATE_FILES,
+  useOwnTemplates,
+  useOwnWork,
   type OwnTemplate,
-  type OwnWork,
 } from './ownTemplates.js';
+import { WhenNear } from './WhenNear.js';
 
-/** The first page of what a template holds. */
-export function OwnThumb({ work }: { readonly work: OwnWork | null }): JSX.Element {
-  if (work?.kind === 'slides')
+/** Width to height of the first page of each kind. */
+const RATIOS = { slides: 16 / 9, doc: 210 / 297, sheet: 620 / 350, board: 620 / 390 } as const;
+
+function FirstPage({
+  template: { id, kind },
+}: {
+  readonly template: PartnerTemplateT;
+}): JSX.Element | null {
+  const work = useOwnWork(id, kind);
+  if (!work) return null;
+  if (work.kind === 'slides')
     return <SlidePageView page={work.deck.pages[0]!} styleId={work.deck.style} />;
-  if (work?.kind === 'doc') return <DocThumb doc={work.doc} />;
-  if (work?.kind === 'sheet') return <SheetThumb book={work.book} width={620} height={350} />;
-  if (work?.kind === 'board')
-    return (
-      <span className="block bg-white">
-        <BoardThumb board={work.board} width={620} height={390} />
-      </span>
-    );
-  return <span className="block aspect-video bg-surface-3" />;
+  if (work.kind === 'doc') return <DocThumb doc={work.doc} />;
+  if (work.kind === 'sheet') return <SheetThumb book={work.book} width={620} height={350} />;
+  return (
+    <span className="block bg-white">
+      <BoardThumb board={work.board} width={620} height={390} />
+    </span>
+  );
+}
+
+/** The first page of what a template holds, read once it is about to be seen. */
+export function OwnThumb({ template }: { readonly template: PartnerTemplateT }): JSX.Element {
+  return (
+    <span className="block bg-surface-3">
+      <WhenNear ratio={RATIOS[template.kind]}>
+        <FirstPage template={template} />
+      </WhenNear>
+    </span>
+  );
 }
 
 /** Asks for files and makes templates of them. */
@@ -75,12 +95,10 @@ const TILE =
 
 export function OwnTemplateTiles({
   kind,
-  all,
   picked,
   onPick,
 }: {
   readonly kind: PartnerTemplateKindT;
-  readonly all: readonly OwnTemplate[];
   readonly picked: string | null;
   readonly onPick: (template: OwnTemplate) => void;
 }): JSX.Element | null {
@@ -92,7 +110,7 @@ export function OwnTemplateTiles({
     if (first) onPick(first);
   });
   const shape = kind === 'doc' ? 'aspect-[1/1.3]' : 'aspect-video';
-  const own = all.filter((one) => one.template.kind === kind && one.work);
+  const own = useOwnTemplates().filter((one) => one.kind === kind);
   // No file of another program becomes a whiteboard; those kept from here are all there can be.
   const canBring = kind !== 'board';
   if (own.length === 0 && !canBring) return null;
@@ -103,19 +121,19 @@ export function OwnTemplateTiles({
       </h3>
       {own.map((one) => (
         <button
-          key={one.template.id}
+          key={one.id}
           type="button"
           role="radio"
-          aria-checked={one.template.id === picked}
-          onClick={() => onPick(one)}
+          aria-checked={one.id === picked}
+          onClick={() => void readOwn(one).then(onPick)}
           className={TILE}
           data-testid="own-template-choice"
         >
           <span className="block overflow-hidden rounded-[5px] ring-1 ring-border-default group-aria-checked:ring-2 group-aria-checked:ring-accent-ink">
-            <OwnThumb work={one.work} />
+            <OwnThumb template={one} />
           </span>
           <span className="mt-1 block truncate px-0.5 text-xs text-fg-secondary group-aria-checked:font-medium group-aria-checked:text-accent-ink">
-            {one.template.name}
+            {one.name}
           </span>
         </button>
       ))}

@@ -50,15 +50,13 @@ export function DocSelectionChip({
 }
 
 export function DocTemplateChip(): JSX.Element | null {
-  const { t, effectiveLocale } = useI18n();
+  const { t } = useI18n();
   const { chosen, choose } = useDocTemplate();
   if (!chosen) return null;
   return (
     <div className={CHIP} data-testid="doc-template-chip">
       <LayoutTemplate className="h-3.5 w-3.5 shrink-0" aria-hidden />
-      <span className="truncate">
-        {t('templates.using', { name: docChoiceName(chosen, effectiveLocale) })}
-      </span>
+      <span className="truncate">{t('templates.using', { name: docChoiceName(chosen) })}</span>
       <button
         type="button"
         onClick={() => choose(null)}

@@ -4,7 +4,6 @@
 import { useMemo, useState } from 'react';
 import { DOC_STYLES, type DocStyleId } from '@kodax-space/space-ipc-schema';
 import { useI18n } from '../../i18n/I18nProvider.js';
-import { DOC_STYLE_LABELS } from '../docs/DocInspector.js';
 import { DocBody, DocThumb } from '../docs/DocView.js';
 import type { DocTemplateChoice } from '../docs/docTemplateChoice.js';
 import {
@@ -15,8 +14,29 @@ import {
 } from '../docs/templates/index.js';
 import { docChoice, type OwnDocChoice } from '../templates/ownTemplatePrompt.js';
 import type { OwnTemplate } from '../templates/ownTemplates.js';
+import { WhenNear } from '../templates/WhenNear.js';
 import { draftTopic } from './homeTopic.js';
 import { PartnerTemplateDialog } from './PartnerTemplateDialog.js';
+
+/** A sheet of paper. */
+const PAPER = 210 / 297;
+
+function TemplateThumb({
+  id,
+  style,
+  title = null,
+}: {
+  readonly id: DocTemplateId;
+  readonly style: DocStyleId;
+  readonly title?: string | null;
+}): JSX.Element {
+  const { effectiveLocale } = useI18n();
+  const doc = useMemo(
+    () => docOfTemplate(id, style, effectiveLocale, title),
+    [id, style, effectiveLocale, title],
+  );
+  return <DocThumb doc={doc} />;
+}
 
 export function DocTemplateCard({
   id,
@@ -29,10 +49,6 @@ export function DocTemplateCard({
 }): JSX.Element {
   const { effectiveLocale } = useI18n();
   const { name, about } = docTemplateText(id, effectiveLocale);
-  const doc = useMemo(
-    () => docOfTemplate(id, style, effectiveLocale),
-    [id, style, effectiveLocale],
-  );
   return (
     <button
       type="button"
@@ -41,7 +57,9 @@ export function DocTemplateCard({
       data-testid="doc-template"
     >
       <span className="block overflow-hidden rounded-[10px] ring-1 ring-border-default transition-shadow group-hover:shadow-lg group-focus-visible:ring-2 group-focus-visible:ring-accent-border">
-        <DocThumb doc={doc} />
+        <WhenNear ratio={PAPER}>
+          <TemplateThumb id={id} style={style} />
+        </WhenNear>
       </span>
       <span className="mt-2.5 block px-0.5 text-[15px] font-semibold text-fg-primary">{name}</span>
       <span className="mt-0.5 block px-0.5 text-[13px] leading-5 text-fg-muted">{about}</span>
@@ -72,30 +90,30 @@ export function DocTemplateDialog({
   const own = DOC_TEMPLATES.find((template) => template.id === id)!.style;
   const style = look ?? own;
   const title = request === undefined ? null : draftTopic(request, true);
-  const docs = useMemo(
-    () =>
-      DOC_TEMPLATES.map((template) => ({
-        id: template.id,
-        name: docTemplateText(template.id, effectiveLocale).name,
-        doc: docOfTemplate(template.id, template.style, effectiveLocale, title),
-      })),
-    [effectiveLocale, title],
+  const text = docTemplateText(id, effectiveLocale);
+  const shown = useMemo(
+    () => docOfTemplate(id, style, effectiveLocale, title),
+    [id, style, effectiveLocale, title],
   );
-  const shown = docs.find((item) => item.id === id)!.doc;
   const [mine, setMine] = useState<OwnDocChoice | null>(named && docChoice(named));
   return (
     <PartnerTemplateDialog
       kind="doc"
       className="h-[min(860px,88vh)] max-w-[1120px]"
       request={request}
-      about={docTemplateText(id, effectiveLocale).about}
+      about={text.about}
       hint={mine ? 'templates.own.docHint' : 'templates.docHint'}
-      tiles={docs.map((item) => ({ ...item, thumb: <DocThumb doc={item.doc} /> }))}
+      tiles={DOC_TEMPLATES.map((template) => ({
+        id: template.id,
+        name: docTemplateText(template.id, effectiveLocale).name,
+        thumb: <TemplateThumb id={template.id} style={template.style} title={title} />,
+      }))}
+      ratio={PAPER}
       tilesClass="grid-cols-3"
       chosen={id}
       mine={mine?.own ?? null}
       looks={DOC_STYLES.map((item) => ({
-        ...{ id: item.id, name: DOC_STYLE_LABELS[item.id], color: item.main },
+        ...{ id: item.id, name: `docs.style.${item.id}` as const, color: item.main },
       }))}
       look={style}
       onTile={(next) => {
@@ -105,7 +123,7 @@ export function DocTemplateDialog({
       }}
       onMine={(one) => setMine(docChoice(one))}
       onLook={setLook}
-      onStart={() => onUse(mine ?? { id, style })}
+      onStart={() => onUse(mine ?? { id, style, text })}
       onWithout={() => onUse(null)}
       onClose={onClose}
     >
@@ -115,7 +133,7 @@ export function DocTemplateDialog({
           style={{ ['--doc-u' as string]: '0.86px' }}
           data-testid="doc-template-page"
         >
-          <DocBody doc={mine ? mine.work : { ...shown, style }} />
+          <DocBody doc={mine ? mine.work : shown} />
         </div>
       </div>
     </PartnerTemplateDialog>

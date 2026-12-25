@@ -4,17 +4,19 @@
 import { create } from 'zustand';
 import type { SlideContent } from '@kodax-space/space-ipc-schema';
 import { ownDeckPrompt, type OwnDeckChoice } from '../templates/ownTemplatePrompt.js';
-import { slideTemplateText, type SlideTemplateId } from './templates/index.js';
+import type { SlideTemplateId, SlideTemplateText } from './templates/index.js';
 
 export interface SharedSlideTemplate {
   readonly id: SlideTemplateId;
   /** The template's own style, or another one the user preferred. */
   readonly style: string;
+  /** Comes along, so that nothing here has to load the templates for it. */
+  readonly text: SlideTemplateText;
 }
 /** One that comes with Space, or one of the user's own. */
 export type SlideTemplateChoice = SharedSlideTemplate | OwnDeckChoice;
-export const slideChoiceName = (choice: SlideTemplateChoice, locale: string): string =>
-  'own' in choice ? choice.name : slideTemplateText(choice.id, locale).name;
+export const slideChoiceName = (choice: SlideTemplateChoice): string =>
+  'own' in choice ? choice.name : choice.text.name;
 
 export const useSlideTemplate = create<{
   readonly chosen: SlideTemplateChoice | null;
@@ -31,10 +33,10 @@ function partsOf(page: SlideContent): string {
   return `${kind} (${names.map((name) => (name === 'items' ? name + inside : name)).join(', ')})`;
 }
 
-export function slideTemplatePrompt(choice: SlideTemplateChoice, locale: string): string {
+export function slideTemplatePrompt(choice: SlideTemplateChoice): string {
   if ('own' in choice) return ownDeckPrompt(choice);
-  const { id, style } = choice;
-  const { name, pages } = slideTemplateText(id, locale);
+  const { style, text } = choice;
+  const { name, pages } = text;
   return [
     '<slide_template>',
     `name=${name}`,

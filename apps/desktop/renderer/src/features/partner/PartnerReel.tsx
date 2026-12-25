@@ -14,7 +14,8 @@ import {
   slideTemplateDeck,
   type SlideTemplateId,
 } from '../slides/templates/index.js';
-import type { SlideTemplateChoice } from '../slides/slideTemplateChoice.js';
+import type { SharedSlideTemplate } from '../slides/slideTemplateChoice.js';
+import type { OwnDeckChoice } from '../templates/ownTemplatePrompt.js';
 
 export interface ReelFrame {
   readonly page: SlidePage;
@@ -50,7 +51,7 @@ function framesOf(id: SlideTemplateId, locale: string, pick?: readonly number[])
  * styles as a cover: no page under their title may show words and figures that are made up.
  */
 export function reelFrames(
-  template: SlideTemplateChoice | null,
+  template: Pick<SharedSlideTemplate, 'id' | 'style'> | OwnDeckChoice | null,
   topic: string | null,
   locale: string,
 ): readonly ReelFrame[] {

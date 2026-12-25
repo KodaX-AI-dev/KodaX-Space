@@ -3,21 +3,11 @@
 import { Ellipsis, Palette, ZoomIn, ZoomOut } from 'lucide-react';
 import { SHEET_STYLES, type SheetStyleId } from '@kodax-space/space-ipc-schema';
 import { useI18n } from '../../i18n/I18nProvider.js';
-import type { MessageKey } from '../../i18n/messages.js';
 import { command } from '../slides/SlideKeys.js';
 import { Tool } from '../slides/slideControls.js';
 import { MenuItem, SlidePopover } from '../slides/SlidePopover.js';
 
 export type SheetCard = 'find' | 'keys';
-
-export const SHEET_STYLE_LABELS: Readonly<Record<SheetStyleId, MessageKey>> = {
-  blue: 'sheets.style.blue',
-  plain: 'sheets.style.plain',
-  green: 'sheets.style.green',
-  warm: 'sheets.style.warm',
-  slate: 'sheets.style.slate',
-  lined: 'sheets.style.lined',
-};
 
 /** A few rows in a look, small. */
 export function StyleSample({ id }: { readonly id: SheetStyleId }): JSX.Element {
@@ -115,7 +105,7 @@ export function SheetViewTools({
               >
                 <StyleSample id={id} />
                 <span className="mt-1 block text-center text-xs text-fg-secondary">
-                  {t(SHEET_STYLE_LABELS[id])}
+                  {t(`sheets.style.${id}`)}
                 </span>
               </button>
             ))}

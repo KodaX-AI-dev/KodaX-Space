@@ -4,21 +4,19 @@
 import { create } from 'zustand';
 import type { BoardStyleId } from '@kodax-space/space-ipc-schema';
 import { ownBoardPrompt, type OwnBoardChoice } from '../templates/ownTemplatePrompt.js';
-import {
-  boardTemplateText,
-  type BoardTemplateId,
-  type BoardTemplateText,
-} from './templates/index.js';
+import type { BoardTemplateId, BoardTemplateText } from './templates/index.js';
 
 export interface SharedBoardTemplate {
   readonly id: BoardTemplateId;
   /** The template's own look, or another one the user preferred. */
   readonly style: BoardStyleId;
+  /** Comes along, so that nothing here has to load the templates for it. */
+  readonly text: BoardTemplateText;
 }
 /** One that comes with Space, or one of the user's own. */
 export type BoardTemplateChoice = SharedBoardTemplate | OwnBoardChoice;
-export const boardChoiceName = (choice: BoardTemplateChoice, locale: string): string =>
-  'own' in choice ? choice.name : boardTemplateText(choice.id, locale).name;
+export const boardChoiceName = (choice: BoardTemplateChoice): string =>
+  'own' in choice ? choice.name : choice.text.name;
 
 export const useBoardTemplate = create<{
   readonly chosen: BoardTemplateChoice | null;
@@ -60,10 +58,10 @@ function partOf(part: BoardTemplateText['parts'][number]): string {
   }
 }
 
-export function boardTemplatePrompt(choice: BoardTemplateChoice, locale: string): string {
+export function boardTemplatePrompt(choice: BoardTemplateChoice): string {
   if ('own' in choice) return ownBoardPrompt(choice);
-  const { id, style } = choice;
-  const { name, about, parts } = boardTemplateText(id, locale);
+  const { style, text } = choice;
+  const { name, about, parts } = text;
   return [
     '<board_template>',
     `name=${name}`,

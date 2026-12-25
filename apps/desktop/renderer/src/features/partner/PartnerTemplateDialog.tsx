@@ -5,11 +5,10 @@ import type { ReactNode } from 'react';
 import type { PartnerTemplateKindT } from '@kodax-space/space-ipc-schema';
 import { useI18n } from '../../i18n/I18nProvider.js';
 import type { MessageKey } from '../../i18n/messages.js';
-import { useOwnTemplates, type OwnTemplate } from '../templates/ownTemplates.js';
+import type { OwnTemplate } from '../templates/ownTemplates.js';
 import { OwnTemplateTiles } from '../templates/OwnTemplateTiles.js';
+import { WhenNear } from '../templates/WhenNear.js';
 import { PartnerDialog } from './PartnerDialog.js';
-
-const NONE: readonly OwnTemplate[] = [];
 
 export function PartnerTemplateDialog<Id extends string, Look extends string>({
   kind,
@@ -18,6 +17,7 @@ export function PartnerTemplateDialog<Id extends string, Look extends string>({
   about,
   hint,
   tiles,
+  ratio,
   tilesClass = 'grid-cols-2',
   chosen,
   mine,
@@ -39,6 +39,8 @@ export function PartnerTemplateDialog<Id extends string, Look extends string>({
   readonly about: string;
   readonly hint: MessageKey;
   readonly tiles: readonly { readonly id: Id; readonly name: string; readonly thumb: ReactNode }[];
+  /** Width to height of what is on a tile. */
+  readonly ratio: number;
   readonly tilesClass?: string;
   readonly chosen: Id;
   /** The template of the user's own that is chosen instead. */
@@ -62,7 +64,6 @@ export function PartnerTemplateDialog<Id extends string, Look extends string>({
   readonly onClose: () => void;
 }): JSX.Element {
   const { t } = useI18n();
-  const owns = useOwnTemplates() ?? NONE;
   const making = request !== undefined;
   return (
     <PartnerDialog
@@ -86,7 +87,7 @@ export function PartnerTemplateDialog<Id extends string, Look extends string>({
             role="radiogroup"
             aria-label={t('templates.title')}
           >
-            {making && <OwnTemplateTiles kind={kind} all={owns} picked={mine} onPick={onMine} />}
+            {making && <OwnTemplateTiles kind={kind} picked={mine} onPick={onMine} />}
             {tiles.map(({ id, name, thumb }) => (
               <button
                 key={id}
@@ -97,7 +98,7 @@ export function PartnerTemplateDialog<Id extends string, Look extends string>({
                 className="no-ix group rounded-xl p-1.5 text-left hover:bg-hover-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-border aria-checked:bg-accent-soft"
               >
                 <span className="block overflow-hidden rounded-[5px] ring-1 ring-border-default group-aria-checked:ring-2 group-aria-checked:ring-accent-ink">
-                  {thumb}
+                  <WhenNear ratio={ratio}>{thumb}</WhenNear>
                 </span>
                 <span className="mt-1 block truncate px-0.5 text-xs text-fg-secondary group-aria-checked:font-medium group-aria-checked:text-accent-ink">
                   {name}

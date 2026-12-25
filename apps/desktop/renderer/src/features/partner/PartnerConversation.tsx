@@ -10,10 +10,12 @@ import { ConversationStreamV2 } from '../../shell/ConversationStreamV2.js';
 import { BottomBar } from '../../shell/BottomBar.js';
 import { PartnerHomeSections, PartnerHomeTitle, PartnerKindTabs } from './PartnerHome.js';
 import { showHomeDraft, useHomeStage } from './homeTopic.js';
-import { DocTemplateDialog } from './PartnerDocTemplates.js';
-import { BoardTemplateDialog } from './PartnerBoardTemplates.js';
-import { SheetTemplateDialog } from './PartnerSheetTemplates.js';
-import { PartnerTemplatePicker } from './PartnerTemplatePicker.js';
+import {
+  BoardTemplateDialog,
+  DocTemplateDialog,
+  PartnerTemplatePicker,
+  SheetTemplateDialog,
+} from './partnerParts.js';
 import { usePartnerStarter } from './usePartnerStarter.js';
 import { usePartnerSubmit } from './usePartnerSubmit.js';
 

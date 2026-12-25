@@ -613,7 +613,7 @@ export function BottomBar({
   /** An empty line may be sent: `onSubmit` has something to put in its place. */
   readonly standIn?: boolean;
 } = {}): JSX.Element {
-  const { t, effectiveLocale } = useI18n();
+  const { t } = useI18n();
   const currentSessionId = useAppStore((s) => s.currentSessionId);
   const currentProjectPath = useAppStore((s) => s.currentProjectPath);
   const { isStreaming, isCompacting, runtimeActiveRun, runtimeStopIdentity, activityGeneration } =
@@ -2248,13 +2248,13 @@ export function BottomBar({
             : board
               ? boardContextPrompt(board)
               : template
-                ? slideTemplatePrompt(template, effectiveLocale)
+                ? slideTemplatePrompt(template)
                 : paperTemplate
-                  ? docTemplatePrompt(paperTemplate, effectiveLocale)
+                  ? docTemplatePrompt(paperTemplate)
                   : tableTemplate
-                    ? sheetTemplatePrompt(tableTemplate, effectiveLocale)
+                    ? sheetTemplatePrompt(tableTemplate)
                     : boardTemplate
-                      ? boardTemplatePrompt(boardTemplate, effectiveLocale)
+                      ? boardTemplatePrompt(boardTemplate)
                       : partnerTaskPrompt(firstTask);
       const promptForAI = effectivePrompt;
       const imagesAtSend = pendingImages;

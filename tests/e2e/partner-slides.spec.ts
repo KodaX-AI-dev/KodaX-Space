@@ -32,6 +32,7 @@ test('make a deck, point at one title, change only it, save as PPTX', async () =
     await page.getByRole('button', { name: 'Partner', exact: true }).click();
     // An empty line stands for the example in it; that is asked for by Return, not written there.
     const picker = page.getByTestId('slide-template-picker');
+    await expect(page.locator('.partner-reel-page').first()).toBeVisible();
     await page.getByTestId('composer-input').press('Enter');
     await expect(picker).toContainText('A third quarter review for the leadership team');
     await picker.press('Escape');

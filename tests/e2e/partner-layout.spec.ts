@@ -447,3 +447,46 @@ test('Partner menu and delete dialog stay above layout and inside the viewport',
     await fs.rm(projectDir, { recursive: true, force: true }).catch(() => {});
   }
 });
+
+test('the editors and the templates are only loaded and drawn once they are looked at', async () => {
+  const testId = `partner-parts-${Date.now()}`;
+  const projectDir = await createProject(testId);
+  const space = await launchSpace(testId);
+  const { page } = space;
+  /** The files of the window that have been read so far. */
+  const read: string[] = [];
+  page.on('request', (request) => read.push(request.url()));
+  const isLoaded = (part: string): boolean => read.some((url) => url.includes(`/${part}-`));
+  const editors = ['SlidesView', 'DocsView', 'SheetsView', 'BoardsView'];
+  try {
+    await space.seedProject(projectDir);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.reload();
+    await expect(page.getByTestId('composer-input')).toBeVisible({ timeout: 10_000 });
+    // Shows that a file is counted once it is there.
+    expect(isLoaded('index')).toBe(true);
+    for (const part of [...editors, 'PartnerStage', 'PartnerTemplatesPage'])
+      expect(isLoaded(part), part).toBe(false);
+
+    await switchToPartner(page);
+    await expect(page.locator('.partner-reel-page').first()).toBeVisible();
+    expect(isLoaded('PartnerStage')).toBe(true);
+    expect(isLoaded('PartnerTemplatesPage')).toBe(false);
+
+    await page.getByRole('button', { name: /^(?:Templates|模版)$/ }).click();
+    const first = page.getByTestId('slide-template').first();
+    await expect(first.locator('[aria-hidden] span span').first()).toBeVisible();
+    const last = page.getByTestId('board-template').last();
+    await expect(last).toBeAttached();
+    await expect(last.locator('.board-thumb')).toHaveCount(0);
+    const before = await last.boundingBox();
+    await last.scrollIntoViewIfNeeded();
+    await expect(last.locator('.board-thumb')).toBeVisible();
+    // The room for it was there all along, so nothing moves when it comes.
+    expect((await last.boundingBox())!.height).toBeCloseTo(before!.height, 0);
+    for (const part of editors) expect(isLoaded(part), part).toBe(false);
+  } finally {
+    await space.close();
+    await fs.rm(projectDir, { recursive: true, force: true });
+  }
+});

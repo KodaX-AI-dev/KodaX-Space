@@ -1,12 +1,11 @@
 // Workbook templates: the cards on the templates page, and the window in which one is looked at,
 // put into another look, and chosen.
 
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import { FileSpreadsheet } from 'lucide-react';
 import { SHEET_STYLES, type SheetStyleId } from '@kodax-space/space-ipc-schema';
 import { useI18n } from '../../i18n/I18nProvider.js';
 import { SheetThumb } from '../sheets/SheetPicture.js';
-import { SHEET_STYLE_LABELS } from '../sheets/SheetViewTools.js';
 import { likelyTemplate, type SheetTemplateChoice } from '../sheets/sheetTemplateChoice.js';
 import {
   bookOfTemplate,
@@ -16,7 +15,25 @@ import {
 } from '../sheets/templates/index.js';
 import { bookChoice, type OwnBookChoice } from '../templates/ownTemplatePrompt.js';
 import type { OwnTemplate } from '../templates/ownTemplates.js';
+import { WhenNear } from '../templates/WhenNear.js';
 import { PartnerTemplateDialog } from './PartnerTemplateDialog.js';
+
+/** How much of a table is on a card and on a tile, in its own pixels. */
+const CARD = { width: 780, height: 440 } as const;
+const TILE = { width: 620, height: 350 } as const;
+
+function TemplateThumb({
+  id,
+  style,
+  size,
+}: {
+  readonly id: SheetTemplateId;
+  readonly style: SheetStyleId;
+  readonly size: { readonly width: number; readonly height: number };
+}): JSX.Element {
+  const { effectiveLocale } = useI18n();
+  return <SheetThumb book={bookOfTemplate(id, style, effectiveLocale)} {...size} />;
+}
 
 export function SheetTemplateCard({
   id,
@@ -37,7 +54,9 @@ export function SheetTemplateCard({
       data-testid="sheet-template"
     >
       <span className="block overflow-hidden rounded-[10px] ring-1 ring-border-default transition-shadow group-hover:shadow-lg group-focus-visible:ring-2 group-focus-visible:ring-accent-border">
-        <SheetThumb book={bookOfTemplate(id, style, effectiveLocale)} />
+        <WhenNear ratio={CARD.width / CARD.height}>
+          <TemplateThumb id={id} style={style} size={CARD} />
+        </WhenNear>
       </span>
       <span className="mt-2.5 block px-0.5 text-[15px] font-semibold text-fg-primary">{name}</span>
       <span className="mt-0.5 block px-0.5 text-[13px] leading-5 text-fg-muted">{about}</span>
@@ -71,14 +90,7 @@ export function SheetTemplateDialog({
   const [tab, setTab] = useState(0);
   const own = SHEET_TEMPLATES.find((template) => template.id === id)!.style;
   const style = look ?? own;
-  const books = useMemo(
-    () =>
-      SHEET_TEMPLATES.map((template) => ({
-        id: template.id,
-        book: bookOfTemplate(template.id, template.style, effectiveLocale),
-      })),
-    [effectiveLocale],
-  );
+  const text = sheetTemplateText(id, effectiveLocale);
   const [mine, setMine] = useState<OwnBookChoice | null>(named && bookChoice(named));
   const shown = mine ? mine.work : bookOfTemplate(id, style, effectiveLocale);
   return (
@@ -86,17 +98,18 @@ export function SheetTemplateDialog({
       kind="sheet"
       className="h-[min(780px,88vh)] max-w-[1180px]"
       request={request}
-      about={sheetTemplateText(id, effectiveLocale).about}
+      about={text.about}
       hint={mine ? 'templates.own.sheetHint' : 'sheets.templateHint'}
-      tiles={books.map((item) => ({
-        id: item.id,
-        name: sheetTemplateText(item.id, effectiveLocale).name,
-        thumb: <SheetThumb book={item.book} width={620} height={350} />,
+      tiles={SHEET_TEMPLATES.map((template) => ({
+        id: template.id,
+        name: sheetTemplateText(template.id, effectiveLocale).name,
+        thumb: <TemplateThumb id={template.id} style={template.style} size={TILE} />,
       }))}
+      ratio={TILE.width / TILE.height}
       chosen={id}
       mine={mine?.own ?? null}
       looks={SHEET_STYLES.map((item) => ({
-        ...{ id: item.id, name: SHEET_STYLE_LABELS[item.id], color: item.head },
+        ...{ id: item.id, name: `sheets.style.${item.id}` as const, color: item.head },
       }))}
       look={style}
       lead={
@@ -132,7 +145,7 @@ export function SheetTemplateDialog({
         setTab(0);
       }}
       onLook={setLook}
-      onStart={() => onUse(mine ?? { id, style })}
+      onStart={() => onUse(mine ?? { id, style, text })}
       {...(files.length === 0 ? { onWithout: () => onUse(null) } : {})}
       onClose={onClose}
     >

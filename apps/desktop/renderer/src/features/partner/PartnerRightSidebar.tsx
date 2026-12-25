@@ -19,6 +19,7 @@ import {
   type PartnerDetailOpenTarget,
   type PartnerDetailTabKind,
 } from './partnerDetailWorkspace.js';
+import { BoardsView, DocsView, SheetsView, SheetStarting, SlidesView } from './partnerParts.js';
 import { loadPartnerWorks } from './partnerWorks.js';
 import { handleTablistKeyDown } from './tablistKeyboard.js';
 import { PartnerExpertDetails } from '../extensions/PartnerExpertDetails.js';
@@ -30,11 +31,13 @@ import { PartnerCollaborationPanel } from './PartnerCollaborationPanel.js';
 import { PartnerSkillDetails } from './PartnerSkillDetails.js';
 import { DocStarting } from '../docs/DocStarting.js';
 import { BoardStarting } from '../boards/BoardStarting.js';
-import { SheetStarting } from '../sheets/SheetStarting.js';
 import { SlidesStarting } from '../slides/SlidesStarting.js';
 import { WikiPanel } from '../wiki/WikiPanel.js';
 
 const MAX_OFFERED_WORKS = 8;
+const EDITORS = {
+  ...{ slides: SlidesView, document: DocsView, spreadsheet: SheetsView, whiteboard: BoardsView },
+} as const;
 
 interface PartnerRightSidebarProps {
   readonly open: boolean;
@@ -144,6 +147,11 @@ export function PartnerRightSidebar({
   }, [state.activeId, state.tabs]);
 
   const activeTab = state.tabs.find((tab) => tab.id === state.activeId) ?? null;
+  const starting = state.tabs.find((tab) => tab.deckStart)?.deckStart?.work;
+  // Its editor is brought in while the first part of the work is still on its way.
+  useEffect(() => {
+    if (starting) void EDITORS[starting].bring();
+  }, [starting]);
   const [toolbarSlot, setToolbarSlot] = useState<HTMLDivElement | null>(null);
 
   // Everything made in this conversation is one click away beside the work that is open.

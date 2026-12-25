@@ -4,17 +4,19 @@
 import { create } from 'zustand';
 import type { SheetStyleId } from '@kodax-space/space-ipc-schema';
 import { ownBookPrompt, type OwnBookChoice } from '../templates/ownTemplatePrompt.js';
-import { sheetTemplateText, type SheetTemplateId } from './templates/index.js';
+import type { SheetTemplateId, SheetTemplateText } from './templates/index.js';
 
 export interface SharedSheetTemplate {
   readonly id: SheetTemplateId;
   /** The template's own look, or another one the user preferred. */
   readonly style: SheetStyleId;
+  /** Comes along, so that nothing here has to load the templates for it. */
+  readonly text: SheetTemplateText;
 }
 /** One that comes with Space, or one of the user's own. */
 export type SheetTemplateChoice = SharedSheetTemplate | OwnBookChoice;
-export const sheetChoiceName = (choice: SheetTemplateChoice, locale: string): string =>
-  'own' in choice ? choice.name : sheetTemplateText(choice.id, locale).name;
+export const sheetChoiceName = (choice: SheetTemplateChoice): string =>
+  'own' in choice ? choice.name : choice.text.name;
 
 export const useSheetTemplate = create<{
   readonly chosen: SheetTemplateChoice | null;
@@ -60,10 +62,10 @@ function columnsOf(change: Readonly<Record<string, unknown>>): string {
     .join(' | ');
 }
 
-export function sheetTemplatePrompt(choice: SheetTemplateChoice, locale: string): string {
+export function sheetTemplatePrompt(choice: SheetTemplateChoice): string {
   if ('own' in choice) return ownBookPrompt(choice);
-  const { id, style } = choice;
-  const { name, about, tabs } = sheetTemplateText(id, locale);
+  const { style, text } = choice;
+  const { name, about, tabs } = text;
   const lines = tabs.flatMap(({ name: tab, changes }) => {
     const table = changes.find((change) => change.op === 'table');
     const charts = changes.flatMap((change) =>

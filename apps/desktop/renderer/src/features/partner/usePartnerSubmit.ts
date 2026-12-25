@@ -7,7 +7,7 @@ import { useBoardTemplate } from '../boards/boardTemplateChoice.js';
 import { useDocTemplate } from '../docs/docTemplateChoice.js';
 import { useSheetTemplate } from '../sheets/sheetTemplateChoice.js';
 import { useSlideTemplate } from '../slides/slideTemplateChoice.js';
-import { useOwnTemplates, type OwnTemplate } from '../templates/ownTemplates.js';
+import { readOwn, useOwnTemplates, type OwnTemplate } from '../templates/ownTemplates.js';
 import {
   templateNamed,
   useHomeStage,
@@ -25,7 +25,6 @@ const send = (text: string): void => {
   );
 };
 
-const NONE: readonly OwnTemplate[] = [];
 const WORKS = {
   ...{ slides: 'slides', doc: 'document', sheet: 'spreadsheet', board: 'whiteboard' },
 } as const satisfies Record<PartnerTemplateKindT, WorkStart['work']>;
@@ -47,7 +46,7 @@ export interface PartnerSubmit {
 
 export function usePartnerSubmit(): PartnerSubmit {
   const [picking, setPicking] = useState<PartnerSubmit['picking']>(null);
-  const owns = useOwnTemplates() ?? NONE;
+  const owns = useOwnTemplates();
   const submit = useCallback(
     (typed: string): boolean => {
       const example = typed.trim() === '' ? useHomeStage.getState().example : null;
@@ -78,17 +77,15 @@ export function usePartnerSubmit(): PartnerSubmit {
         : templateNamed(
             request,
             owns.flatMap((one) => {
-              const work = WORKS[one.template.kind];
+              const work = WORKS[one.kind];
               const fits =
                 asked === work ||
                 (task === null && (asked === null || (asked !== 'slides' && work !== 'slides')));
               const isOther = said !== null && said !== work;
-              return one.work && fits && !isOther
-                ? [{ ...one, name: one.template.name, kind: work }]
-                : [];
+              return fits && !isOther ? [{ name: one.name, template: one, work }] : [];
             }),
           );
-      const work = own?.kind ?? asked;
+      const work = own?.work ?? asked;
       const chosen = {
         slides: useSlideTemplate,
         spreadsheet: useSheetTemplate,
@@ -96,7 +93,10 @@ export function usePartnerSubmit(): PartnerSubmit {
         document: useDocTemplate,
       } as const;
       if (work && chosen[work].getState().chosen === null) {
-        setPicking({ work, request, example, own });
+        const pick = (template: OwnTemplate | null): void =>
+          setPicking({ work, request, example, own: template });
+        if (own) void readOwn(own.template).then(pick);
+        else pick(null);
         return true;
       }
       if (!example) return false;

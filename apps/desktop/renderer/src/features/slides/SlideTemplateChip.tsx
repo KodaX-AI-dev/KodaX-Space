@@ -4,7 +4,7 @@ import { slideChoiceName, useSlideTemplate } from './slideTemplateChoice.js';
 
 /** Shows in the composer which template the next deck starts from. */
 export function SlideTemplateChip(): JSX.Element | null {
-  const { t, effectiveLocale } = useI18n();
+  const { t } = useI18n();
   const { chosen, choose } = useSlideTemplate();
   if (!chosen) return null;
   return (
@@ -13,9 +13,7 @@ export function SlideTemplateChip(): JSX.Element | null {
       data-testid="slide-template-chip"
     >
       <LayoutTemplate className="h-3.5 w-3.5 shrink-0" aria-hidden />
-      <span className="truncate">
-        {t('templates.using', { name: slideChoiceName(chosen, effectiveLocale) })}
-      </span>
+      <span className="truncate">{t('templates.using', { name: slideChoiceName(chosen) })}</span>
       <button
         type="button"
         onClick={() => choose(null)}

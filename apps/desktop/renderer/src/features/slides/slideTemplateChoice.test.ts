@@ -4,8 +4,9 @@ import { slideTemplatePrompt, splitSlideTemplate } from './slideTemplateChoice.j
 import { slideTemplateText } from './templates/index.js';
 
 test('the agent gets the page order and the style; the transcript gets the name', () => {
-  const prompt = slideTemplatePrompt({ id: 'business-review', style: 'noir' }, 'zh-CN');
-  const { pages } = slideTemplateText('business-review', 'zh-CN');
+  const text = slideTemplateText('business-review', 'zh-CN');
+  const { pages } = text;
+  const prompt = slideTemplatePrompt({ id: 'business-review', style: 'noir', text });
   assert.match(prompt, /style "noir"/);
   assert.equal(prompt.match(/^\d+\. /gm)?.length, pages.length);
   assert.match(prompt, /^1\. cover \(eyebrow, subtitle, meta\): "三季度经营复盘"$/m);

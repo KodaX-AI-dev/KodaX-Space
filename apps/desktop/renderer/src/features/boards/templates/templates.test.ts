@@ -47,7 +47,8 @@ test('the words lead to the template that fits', () => {
 });
 
 test('the agent is told of the parts, and the transcript of the name alone', () => {
-  const prompt = boardTemplatePrompt({ id: 'retro', style: 'ink' }, 'zh-CN');
+  const text = boardTemplateText('retro', 'zh-CN');
+  const prompt = boardTemplatePrompt({ id: 'retro', style: 'ink', text });
   assert.match(prompt, /style "ink"/);
   assert.match(prompt, /- 复盘看板: columns: 做得好的 \| 有问题的 \| 下次改进 \| 要表扬的/);
   // The samples are not for the agent to carry over.

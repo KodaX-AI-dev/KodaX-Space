@@ -30,7 +30,8 @@ for (const locale of ['zh-CN', 'en'])
   });
 
 test('the agent is told of the tables, and the transcript of the name alone', () => {
-  const prompt = sheetTemplatePrompt({ id: 'budget', style: 'green' }, 'zh-CN');
+  const text = sheetTemplateText('budget', 'zh-CN');
+  const prompt = sheetTemplatePrompt({ id: 'budget', style: 'green', text });
   assert.match(prompt, /style "green"/);
   assert.match(
     prompt,

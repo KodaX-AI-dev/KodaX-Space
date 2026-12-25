@@ -14,7 +14,6 @@ import { SlideNotice } from './SlideNotice.js';
 import { SlidePageView } from './SlidePageView.js';
 import { SlideStage } from './SlideStage.js';
 import type { SlideTemplateChoice } from './slideTemplateChoice.js';
-import { slideTemplateText } from './templates/index.js';
 
 const PAGES = 6;
 /** The first page of a template of the user's own, with nothing on it yet but what it is about. */
@@ -30,7 +29,7 @@ export function SlidesStarting({
   readonly title: string | null;
   readonly template: SlideTemplateChoice | null;
 }): JSX.Element {
-  const { t, effectiveLocale } = useI18n();
+  const { t } = useI18n();
   const { isStreaming } = useActivityState();
   const asking = useAppStore((state) =>
     state.askUserQueue.some((request) => request.sessionId === state.currentSessionId),
@@ -48,10 +47,7 @@ export function SlidesStarting({
     ) : (
       <div className={`slide-coming ${isStreaming ? 'slide-coming--now' : ''}`} />
     );
-  const pages =
-    template && !('own' in template)
-      ? slideTemplateText(template.id, effectiveLocale).pages.length
-      : PAGES;
+  const pages = template && !('own' in template) ? template.text.pages.length : PAGES;
   return (
     <div className="slides-frame h-full" data-testid="slides-starting">
       <div className="slides-rail" aria-hidden>

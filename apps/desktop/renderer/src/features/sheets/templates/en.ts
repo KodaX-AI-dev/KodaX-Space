@@ -210,4 +210,17 @@ const inEnglish = (value: unknown): unknown => {
   return value;
 };
 
-export const EN = inEnglish(ZH) as Readonly<Record<string, SheetTemplateText>>;
+/** Its tables are put into English when they are first looked at, and not for a mere list. */
+function template({ name, about, title, tabs }: SheetTemplateText): SheetTemplateText {
+  let turned: SheetTemplateText['tabs'] | null = null;
+  return {
+    ...{ name: translated(name), about: translated(about), title: translated(title) },
+    get tabs() {
+      return (turned ??= inEnglish(tabs) as SheetTemplateText['tabs']);
+    },
+  };
+}
+
+export const EN: Readonly<Record<string, SheetTemplateText>> = Object.fromEntries(
+  Object.entries(ZH).map(([id, text]) => [id, template(text)]),
+);

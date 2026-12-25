@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { docContextPrompt, splitDocSelection } from './docSelection.js';
 import { docTemplatePrompt, splitDocTemplate } from './docTemplateChoice.js';
-import { DOC_TEMPLATES, docOfTemplate } from './templates/index.js';
+import { DOC_TEMPLATES, docOfTemplate, docTemplateText } from './templates/index.js';
 
 test('the message keeps the words that were marked and loses the address', () => {
   const words = '第一行\n"引号" </doc_selection> 尾';
@@ -33,7 +33,7 @@ test('the message keeps the words that were marked and loses the address', () =>
 
 test('a template travels with the request and is named in it', () => {
   for (const { id, style } of DOC_TEMPLATES) {
-    const prompt = docTemplatePrompt({ id, style }, 'zh-CN');
+    const prompt = docTemplatePrompt({ id, style, text: docTemplateText(id, 'zh-CN') });
     const { text, template } = splitDocTemplate(`写一份汇报\n\n${prompt}`);
     assert.equal(text, '写一份汇报');
     assert.ok(template);

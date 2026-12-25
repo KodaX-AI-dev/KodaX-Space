@@ -3141,6 +3141,7 @@ export const messages = {
     'templates.own.lost.words': '{count} cells with very long text were cut',
     'partner.home.title': 'What is due today?',
     'partner.home.exampleKey': 'Enter to use this',
+    'partner.partFailed': 'This could not be opened. Restart Space and try again.',
     'templates.description': 'Pick a finished deck or document and put your own content in.',
     'templates.use': 'Use this one',
     'templates.useHint':
@@ -7990,6 +7991,7 @@ export const messages = {
     'templates.own.lost.words': '{count} 格过长的文字被截短',
     'partner.home.title': '今天要交什么？',
     'partner.home.exampleKey': '回车直接用',
+    'partner.partFailed': '这里没能打开，请重启 Space 再试。',
     'templates.description': '挑一份成品，换成你自己的内容。',
     'templates.use': '用这份做',
     'templates.useHint': '接下来说说你的主题，也可以拖进材料。样子以后随时能换。',

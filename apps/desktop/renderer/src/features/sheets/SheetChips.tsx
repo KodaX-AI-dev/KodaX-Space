@@ -50,15 +50,13 @@ export function SheetSelectionChip({
 }
 
 export function SheetTemplateChip(): JSX.Element | null {
-  const { t, effectiveLocale } = useI18n();
+  const { t } = useI18n();
   const { chosen, choose } = useSheetTemplate();
   if (!chosen) return null;
   return (
     <div className={CHIP} data-testid="sheet-template-chip">
       <LayoutTemplate className="h-3.5 w-3.5 shrink-0" aria-hidden />
-      <span className="truncate">
-        {t('templates.using', { name: sheetChoiceName(chosen, effectiveLocale) })}
-      </span>
+      <span className="truncate">{t('templates.using', { name: sheetChoiceName(chosen) })}</span>
       <button
         type="button"
         onClick={() => choose(null)}

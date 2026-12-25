@@ -1,13 +1,8 @@
 // Whole boards to start from. Each is said the way the agent says a board: which parts there are
 // and what is in them; where everything goes is worked out in one place for all of them.
 
-import {
-  boardOfParts,
-  boardPartSchema,
-  type Board,
-  type BoardPartInput,
-  type BoardStyleId,
-} from '@kodax-space/space-ipc-schema';
+import type { Board, BoardPartInput, BoardStyleId } from '@kodax-space/space-ipc-schema';
+import { boardOfText } from './boardOfText.js';
 import { EN } from './en.js';
 import { ZH } from './zh.js';
 
@@ -39,11 +34,7 @@ export function boardOfTemplate(id: BoardTemplateId, style: BoardStyleId, locale
   const key = `${id} ${style} ${locale.slice(0, 2)}`;
   const known = made.get(key);
   if (known) return known;
-  const { title, subtitle, parts } = boardTemplateText(id, locale);
-  const board = boardOfParts({
-    ...{ title, subtitle, style },
-    parts: parts.map((part) => boardPartSchema.parse(part)),
-  });
+  const board = boardOfText(boardTemplateText(id, locale), style);
   made.set(key, board);
   return board;
 }

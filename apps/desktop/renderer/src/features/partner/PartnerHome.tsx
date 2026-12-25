@@ -10,7 +10,7 @@ import {
 import { useI18n } from '../../i18n/I18nProvider.js';
 import { useAppStore } from '../../store/appStore.js';
 import { pointHomeKind } from './homeTopic.js';
-import { PartnerStage } from './PartnerStage.js';
+import { PartnerStage } from './partnerParts.js';
 import {
   PARTNER_OFFICE_TASKS,
   PARTNER_SMALL_TASKS,

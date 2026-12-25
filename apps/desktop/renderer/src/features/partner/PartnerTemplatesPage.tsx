@@ -25,6 +25,7 @@ import {
 } from '../slides/templates/index.js';
 import { boardChoice, bookChoice, deckChoice, docChoice } from '../templates/ownTemplatePrompt.js';
 import { OwnTemplateSection } from '../templates/OwnTemplateSection.js';
+import { WhenNear } from '../templates/WhenNear.js';
 import { PartnerAssetsPage } from './PartnerAssetsPage.js';
 import { BoardTemplateCard, BoardTemplateDialog } from './PartnerBoardTemplates.js';
 import { PartnerDeckPages, turnPage } from './PartnerDeckPages.js';
@@ -35,7 +36,29 @@ import { SheetTemplateCard, SheetTemplateDialog } from './PartnerSheetTemplates.
 
 type Tab = 'templates' | 'assets';
 
+/** Room for a page and a third of one below it, with a gap of 2% between all of them. */
+const COVER_AND_PAGES = 1 / (0.75 + 0.625 * 0.02);
+
 /** A cover with three of its pages below, so a template is judged by more than its cover. */
+function TemplatePages({ id }: { readonly id: SlideTemplateId }): JSX.Element {
+  const { effectiveLocale } = useI18n();
+  const { pages, style } = slideTemplateDeck(id, effectiveLocale);
+  return (
+    <>
+      <span className="block overflow-hidden rounded-[10px]">
+        <SlidePageView page={pages[0]!} styleId={style} />
+      </span>
+      <span className="mt-[2%] grid grid-cols-3 gap-x-[2%]">
+        {pages.slice(2, 5).map((page) => (
+          <span key={page.id} className="block overflow-hidden rounded-[5px]">
+            <SlidePageView page={page} styleId={style} />
+          </span>
+        ))}
+      </span>
+    </>
+  );
+}
+
 function TemplateCard({
   id,
   onOpen,
@@ -44,7 +67,6 @@ function TemplateCard({
   readonly onOpen: () => void;
 }): JSX.Element {
   const { effectiveLocale } = useI18n();
-  const deck = slideTemplateDeck(id, effectiveLocale);
   const { name, about } = slideTemplateText(id, effectiveLocale);
   return (
     <button
@@ -54,19 +76,12 @@ function TemplateCard({
       data-testid="slide-template"
     >
       <span
-        className="block space-y-1.5 rounded-2xl p-1.5 transition-colors group-hover:bg-surface-3 group-focus-visible:ring-2 group-focus-visible:ring-accent-border"
+        className="block rounded-2xl p-1.5 transition-colors group-hover:bg-surface-3 group-focus-visible:ring-2 group-focus-visible:ring-accent-border"
         aria-hidden
       >
-        <span className="block overflow-hidden rounded-[10px]">
-          <SlidePageView page={deck.pages[0]!} styleId={deck.style} />
-        </span>
-        <span className="grid grid-cols-3 gap-1.5">
-          {deck.pages.slice(2, 5).map((page) => (
-            <span key={page.id} className="block overflow-hidden rounded-[5px]">
-              <SlidePageView page={page} styleId={deck.style} />
-            </span>
-          ))}
-        </span>
+        <WhenNear ratio={COVER_AND_PAGES}>
+          <TemplatePages id={id} />
+        </WhenNear>
       </span>
       <span className="mt-2 block px-1.5 text-[15px] font-semibold text-fg-primary">{name}</span>
       <span className="mt-0.5 block px-1.5 text-[13px] leading-5 text-fg-muted">{about}</span>
@@ -117,7 +132,8 @@ function TemplatePreview({
   readonly onClose: () => void;
 }): JSX.Element {
   const { t, effectiveLocale } = useI18n();
-  const { name, about } = slideTemplateText(id, effectiveLocale);
+  const text = slideTemplateText(id, effectiveLocale);
+  const { name, about } = text;
   const own = slideTemplateDeck(id, effectiveLocale);
   const [style, setStyle] = useState(own.style);
   const [index, setIndex] = useState(0);
@@ -147,7 +163,7 @@ function TemplatePreview({
           <StyleSwatches style={style} onChoose={setStyle} />
           <button
             type="button"
-            onClick={() => onUse({ id, style })}
+            onClick={() => onUse({ id, style, text })}
             className="btn-accent mt-8 h-11 rounded-full text-[15px] font-medium"
           >
             {t('templates.use')}
@@ -212,7 +228,7 @@ export function PartnerTemplatesPage({
       <h2 className="mt-12 text-[15px] font-semibold text-fg-primary">
         {t('partner.works.slides')}
       </h2>
-      <div className="mt-4 grid grid-cols-[repeat(auto-fill,minmax(300px,1fr))] gap-x-5 gap-y-9">
+      <div className="mt-4 grid items-start grid-cols-[repeat(auto-fill,minmax(300px,1fr))] gap-x-5 gap-y-9">
         {SLIDE_TEMPLATES.map(({ id }) => (
           <TemplateCard key={id} id={id} onOpen={() => setOpen(id)} />
         ))}
@@ -220,7 +236,7 @@ export function PartnerTemplatesPage({
       <h2 className="mt-12 text-[15px] font-semibold text-fg-primary">
         {t('partner.works.document')}
       </h2>
-      <div className="mt-4 grid grid-cols-[repeat(auto-fill,minmax(210px,1fr))] gap-x-6 gap-y-9">
+      <div className="mt-4 grid items-start grid-cols-[repeat(auto-fill,minmax(210px,1fr))] gap-x-6 gap-y-9">
         {DOC_TEMPLATES.map(({ id, style }) => (
           <DocTemplateCard key={id} id={id} style={style} onOpen={() => setPaper(id)} />
         ))}
@@ -228,7 +244,7 @@ export function PartnerTemplatesPage({
       <h2 className="mt-12 text-[15px] font-semibold text-fg-primary">
         {t('partner.works.spreadsheet')}
       </h2>
-      <div className="mt-4 grid grid-cols-[repeat(auto-fill,minmax(270px,1fr))] gap-x-5 gap-y-9">
+      <div className="mt-4 grid items-start grid-cols-[repeat(auto-fill,minmax(270px,1fr))] gap-x-5 gap-y-9">
         {SHEET_TEMPLATES.map(({ id, style }) => (
           <SheetTemplateCard key={id} id={id} style={style} onOpen={() => setTable(id)} />
         ))}
@@ -236,7 +252,7 @@ export function PartnerTemplatesPage({
       <h2 className="mt-12 text-[15px] font-semibold text-fg-primary">
         {t('partner.works.whiteboard')}
       </h2>
-      <div className="mt-4 grid grid-cols-[repeat(auto-fill,minmax(270px,1fr))] gap-x-5 gap-y-9">
+      <div className="mt-4 grid items-start grid-cols-[repeat(auto-fill,minmax(270px,1fr))] gap-x-5 gap-y-9">
         {BOARD_TEMPLATES.map(({ id, style }) => (
           <BoardTemplateCard key={id} id={id} style={style} onOpen={() => setPlane(id)} />
         ))}

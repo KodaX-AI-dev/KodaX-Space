@@ -7,7 +7,7 @@ import { useAppStore } from '../../store/appStore.js';
 import { SlideNotice } from '../slides/SlideNotice.js';
 import { BoardThumb } from './BoardItems.js';
 import type { BoardTemplateChoice } from './boardTemplateChoice.js';
-import { boardOfTemplate } from './templates/index.js';
+import { boardOfText } from './templates/boardOfText.js';
 
 export function BoardStarting({
   title,
@@ -17,16 +17,13 @@ export function BoardStarting({
   readonly title: string | null;
   readonly template: BoardTemplateChoice | null;
 }): JSX.Element {
-  const { t, effectiveLocale } = useI18n();
+  const { t } = useI18n();
   const { isStreaming } = useActivityState();
   const asking = useAppStore((state) =>
     state.askUserQueue.some((request) => request.sessionId === state.currentSessionId),
   );
   const board =
-    template &&
-    ('own' in template
-      ? template.work
-      : boardOfTemplate(template.id, template.style, effectiveLocale));
+    template && ('own' in template ? template.work : boardOfText(template.text, template.style));
   const busy = isStreaming && !asking;
   return (
     <div className="slides-frame h-full" data-testid="board-starting">

@@ -11,12 +11,29 @@ import {
   type SlideTemplateId,
 } from '../slides/templates/index.js';
 import { deckChoice, type OwnDeckChoice } from '../templates/ownTemplatePrompt.js';
-import { useOwnTemplates, type OwnTemplate } from '../templates/ownTemplates.js';
+import type { OwnTemplate } from '../templates/ownTemplates.js';
 import { OwnTemplateTiles } from '../templates/OwnTemplateTiles.js';
+import { WhenNear } from '../templates/WhenNear.js';
 import { draftTopic } from './homeTopic.js';
 import { PartnerDeckPages, turnPage } from './PartnerDeckPages.js';
 import { PartnerDialog } from './PartnerDialog.js';
 import { reelFrames } from './PartnerReel.js';
+
+/** The cover of a template, with what was asked for on it. */
+function Cover({
+  template,
+  topic,
+}: {
+  readonly template: (typeof SLIDE_TEMPLATES)[number];
+  readonly topic: string | null;
+}): JSX.Element {
+  const { effectiveLocale } = useI18n();
+  const cover = useMemo(
+    () => reelFrames(template, topic, effectiveLocale)[0]!,
+    [template, topic, effectiveLocale],
+  );
+  return <SlidePageView page={cover.page} styleId={cover.style} />;
+}
 
 export function PartnerTemplatePicker({
   request,
@@ -37,16 +54,13 @@ export function PartnerTemplatePicker({
   const { t, effectiveLocale } = useI18n();
   const [id, setId] = useState<SlideTemplateId>(first ?? SLIDE_TEMPLATES[0].id);
   const [index, setIndex] = useState(0);
-  const owns = useOwnTemplates() ?? [];
   const [own, setOwn] = useState<OwnDeckChoice | null>(named && deckChoice(named));
-  const decks = useMemo(() => {
-    const topic = draftTopic(request);
-    return SLIDE_TEMPLATES.map((template) => ({
-      ...{ template, frames: reelFrames(template, topic, effectiveLocale) },
-      name: slideTemplateText(template.id, effectiveLocale).name,
-    }));
-  }, [request, effectiveLocale]);
-  const { template, frames } = decks.find((deck) => deck.template.id === id)!;
+  const topic = draftTopic(request);
+  const template = SLIDE_TEMPLATES.find((one) => one.id === id)!;
+  const frames = useMemo(
+    () => reelFrames(template, topic, effectiveLocale),
+    [template, topic, effectiveLocale],
+  );
   const pages = own ? own.work.pages : frames.map((frame) => frame.page);
   return (
     <PartnerDialog
@@ -83,14 +97,13 @@ export function PartnerTemplatePicker({
           >
             <OwnTemplateTiles
               kind="slides"
-              all={owns}
               picked={own?.own ?? null}
               onPick={(one) => {
                 setOwn(deckChoice(one));
                 setIndex(0);
               }}
             />
-            {decks.map(({ template: one, frames: [cover], name }) => (
+            {SLIDE_TEMPLATES.map((one) => (
               <button
                 key={one.id}
                 type="button"
@@ -104,10 +117,12 @@ export function PartnerTemplatePicker({
                 className="no-ix group rounded-xl p-1.5 text-left hover:bg-hover-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-border aria-checked:bg-accent-soft"
               >
                 <span className="block overflow-hidden rounded-md ring-1 ring-border-default group-aria-checked:ring-2 group-aria-checked:ring-accent-ink">
-                  <SlidePageView page={cover!.page} styleId={one.style} />
+                  <WhenNear ratio={16 / 9}>
+                    <Cover template={one} topic={topic} />
+                  </WhenNear>
                 </span>
                 <span className="mt-1 block truncate px-0.5 text-xs text-fg-secondary group-aria-checked:font-medium group-aria-checked:text-accent-ink">
-                  {name}
+                  {slideTemplateText(one.id, effectiveLocale).name}
                 </span>
               </button>
             ))}
@@ -119,7 +134,9 @@ export function PartnerTemplatePicker({
               autoFocus
               // The key that brought this up may still be held down.
               onKeyDown={(event) => event.repeat && event.preventDefault()}
-              onClick={() => onStart(own ?? template)}
+              onClick={() =>
+                onStart(own ?? { ...template, text: slideTemplateText(id, effectiveLocale) })
+              }
               className="btn-accent h-11 w-full rounded-full text-[15px] font-medium"
             >
               {t('templates.start')}

@@ -59,20 +59,23 @@ function workOf({ id, kind }: Pick<PartnerTemplateT, 'id' | 'kind'>): Promise<Ow
   return known;
 }
 
-/** The user's templates with what they hold, newest first; null until they have been read once. */
-export function useOwnTemplates(): readonly OwnTemplate[] | null {
-  const [all, setAll] = useState<readonly OwnTemplate[] | null>(null);
+/** One of them with what it holds. */
+export const readOwn = async (template: PartnerTemplateT): Promise<OwnTemplate> => ({
+  template,
+  work: await workOf(template),
+});
+
+const NONE: readonly PartnerTemplateT[] = [];
+/** The user's templates, newest first. There may be many: what one holds is read by itself. */
+export function useOwnTemplates(): readonly PartnerTemplateT[] {
+  const [all, setAll] = useState(NONE);
   useEffect(() => {
     const bridge = window.kodaxSpace;
     let turn = 0;
     const load = async (): Promise<void> => {
       const mine = (turn += 1);
       const result = await bridge?.invoke('partner.templates.list', undefined);
-      const templates = result?.ok ? result.data.templates : [];
-      const next = await Promise.all(
-        templates.map(async (template) => ({ template, work: await workOf(template) })),
-      );
-      if (mine === turn) setAll(next);
+      if (mine === turn) setAll(result?.ok ? result.data.templates : NONE);
     };
     void load();
     const stop = bridge?.on('partner.templates.changed', () => void load());
@@ -84,20 +87,26 @@ export function useOwnTemplates(): readonly OwnTemplate[] | null {
   return all;
 }
 
-/** The deck a template holds; null while it is read, and where there is no such template any more. */
-export function useOwnDeck(id: string | undefined): SlideDeck | null {
-  const [deck, setDeck] = useState<SlideDeck | null>(null);
+/** What a template holds; null while it is read, and when it cannot be shown any more. */
+export function useOwnWork(id: string | undefined, kind: PartnerTemplateKindT): OwnWork | null {
+  const [read, setRead] = useState<{ readonly id: string; readonly work: OwnWork | null }>();
   useEffect(() => {
     let isWanted = true;
     if (id)
-      void workOf({ id, kind: 'slides' }).then((work) => {
-        if (isWanted && work?.kind === 'slides') setDeck(work.deck);
+      void workOf({ id, kind }).then((work) => {
+        if (isWanted) setRead({ id, work });
       });
     return () => {
       isWanted = false;
     };
-  }, [id]);
-  return id ? deck : null;
+  }, [id, kind]);
+  return read && read.id === id ? read.work : null;
+}
+
+/** The deck a template holds. */
+export function useOwnDeck(id: string | undefined): SlideDeck | null {
+  const work = useOwnWork(id, 'slides');
+  return work?.kind === 'slides' ? work.deck : null;
 }
 
 /** Files a template can be made from; the older kinds are taken to say what to do with them. */

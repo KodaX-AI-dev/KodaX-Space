@@ -11,10 +11,8 @@ import {
   type Doc,
   type DocBlock,
   type DocStyleId,
-  type SharedDocStyleId,
 } from '@kodax-space/space-ipc-schema';
 import { useI18n } from '../../i18n/I18nProvider.js';
-import type { MessageKey } from '../../i18n/messages.js';
 import {
   CHARTS,
   Choice,
@@ -43,15 +41,6 @@ import {
 } from './docCommands.js';
 import { ALIGNMENTS, KindMenu, LeadingMenu, LISTS } from './DocControls.js';
 import { DocThumb } from './DocView.js';
-
-export const DOC_STYLE_LABELS: Readonly<Record<SharedDocStyleId, MessageKey>> = {
-  plain: 'docs.style.plain',
-  report: 'docs.style.report',
-  serif: 'docs.style.serif',
-  official: 'docs.style.official',
-  contract: 'docs.style.contract',
-  fresh: 'docs.style.fresh',
-};
 
 const Row = ({
   label,
@@ -395,7 +384,7 @@ export function DocInspector({
                 className="no-ix doc-look"
               >
                 <DocThumb doc={{ ...doc, style: id }} />
-                <span>{t(DOC_STYLE_LABELS[id])}</span>
+                <span>{t(`docs.style.${id}`)}</span>
               </button>
             ))}
           </div>
