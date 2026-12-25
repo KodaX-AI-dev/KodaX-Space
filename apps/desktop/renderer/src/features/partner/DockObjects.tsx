@@ -1,8 +1,8 @@
-// The small things below the line on the home page, each made of what it stands for. They hold
+// The small things above the line on the home page, each made of what it stands for. They hold
 // still until pointed at; then the deck fans out, the page is written, the table fills up, the
 // notes are joined, and the tray shows what else is in it. The movements are in partner.css.
 
-import type { CSSProperties, ReactNode } from 'react';
+import { useId, type CSSProperties, type ReactNode } from 'react';
 
 export type DockObjectId = 'slides' | 'document' | 'spreadsheet' | 'whiteboard' | 'more';
 
@@ -13,16 +13,17 @@ const step = (n: number, tilt = 0): CSSProperties =>
 const WAVES = Array.from({ length: 8 }, () => 't18.5 0').join('');
 
 function Deck(): JSX.Element {
+  const picture = useId();
   return (
     <>
       <rect className="dock-deck-back" x="11" y="21" width="74" height="50" rx="5" fill="#E7B79E" />
       <rect className="dock-deck-next" x="11" y="21" width="74" height="50" rx="5" fill="#F3DCCB" />
       <g className="dock-deck-front">
         <rect x="8" y="27" width="80" height="54" rx="5.5" fill="#fff" />
-        <clipPath id="dock-deck-picture">
+        <clipPath id={picture}>
           <path d="M8 32.5a5.5 5.5 0 0 1 5.5-5.5h69a5.5 5.5 0 0 1 5.5 5.5V57H8z" />
         </clipPath>
-        <g clipPath="url(#dock-deck-picture)">
+        <g clipPath={`url(#${picture})`}>
           <rect x="8" y="27" width="80" height="30" fill="#D9694C" />
           <g className="dock-deck-waves">
             <path d={`M8 45q9.25-12 18.5 0${WAVES}V60H8z`} fill="#F2A987" />

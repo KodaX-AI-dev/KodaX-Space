@@ -97,7 +97,7 @@ createRoot(document.getElementById('root')).render(<I18nProvider><SpaceExtension
     await page.goto('https://starter.test');
     await page.addScriptTag({ content: bundle.outputFiles[0]!.text });
     const kinds = page.getByTestId('partner-kinds');
-    const below = page.getByTestId('partner-home-more');
+    const below = page.getByTestId('partner-home-notes');
     const more = page.getByTestId('partner-dock-more');
     const others = page.getByTestId('partner-starter-tasks');
     const picker = page.getByTestId('slide-template-picker');

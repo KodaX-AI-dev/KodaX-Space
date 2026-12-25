@@ -305,292 +305,274 @@ html[data-surface='partner'] .ask-card-submit {
   color: rgb(var(--accent-fg));
 }
 
-/* —— home: a line to say it in, and finished works drifting past all around it —— */
+/* —— home: what could be asked for, what to make of it, and a line to say it in —— */
 .partner-home {
   container-type: size;
   overflow: hidden auto;
 }
 .partner-home-grid {
-  --home-width: min(680px, 100cqw - 48px);
+  --home-width: min(700px, 100cqw - 48px);
   position: relative;
   display: grid;
   grid-template:
     '.' minmax(8px, 1fr)
     'headline' auto
+    'dock' auto
     'composer' auto
-    'more' auto
-    '.' minmax(8px, 0.86fr)
+    'notes' auto
+    '.' minmax(8px, 1.1fr)
     / var(--home-width);
   justify-content: center;
   min-height: 100cqh;
   isolation: isolate;
-  background: radial-gradient(
-    56% 58% at 50% 48%,
-    rgb(var(--surface-4)) 0,
-    rgb(var(--surface-4) / 0) 100%
-  );
 }
-.partner-orbit {
+/* White sheets on white, seen by their shadows. */
+.partner-backdrop {
   position: absolute;
   inset: 0;
   z-index: -1;
   overflow: clip;
-}
-/* They come from behind the bar above them, and are not cut off by it. */
-.partner-orbit::after {
-  content: '';
-  position: absolute;
-  inset: 0 0 auto;
-  z-index: 2;
-  height: 64px;
-  background: linear-gradient(rgb(var(--surface)), rgb(var(--surface) / 0));
   pointer-events: none;
 }
-.partner-work {
+.partner-backdrop > svg {
   position: absolute;
-  top: 50%;
-  left: 50%;
-  overflow: hidden;
-  border-radius: 9px;
-  background: #fff;
-  box-shadow:
-    0 0 0 1px rgb(60 44 28 / 0.05),
-    0 2px 3px rgb(60 44 28 / 0.08),
-    0 22px 40px -12px rgb(60 44 28 / 0.28);
-  cursor: pointer;
-  contain: strict;
-  will-change: transform;
-  transition:
-    opacity 500ms,
-    box-shadow 250ms;
+  overflow: visible;
+  translate: -50% -50%;
+  filter: drop-shadow(0 1px 1px rgb(60 44 28 / 0.05)) drop-shadow(0 18px 26px rgb(60 44 28 / 0.08));
+  animation: partner-sheet-float 15s ease-in-out calc(var(--turn) * -3.7s) infinite alternate;
 }
-/* The ones closer to the middle are further away. */
-.partner-work[data-ring='0'] {
-  opacity: 0.6;
-}
-.partner-work[data-ring='1'] {
-  opacity: 0.92;
-}
-.partner-work[data-rank='near'],
-.partner-work[data-rank='star'] {
-  opacity: 1;
-}
-.partner-work[data-rank='away'] {
-  opacity: 0.13;
-}
-.partner-work:hover,
-.partner-work[data-chosen='true'] {
-  z-index: 1;
-  box-shadow:
-    0 0 0 3px rgb(var(--surface-4)),
-    0 0 0 6px rgb(var(--accent-ink)),
-    0 28px 54px -10px rgb(60 44 28 / 0.4);
-}
-.partner-work > * {
-  pointer-events: none;
-  animation: partner-work-in 700ms cubic-bezier(0.2, 0.9, 0.3, 1) both;
-  animation-delay: calc(var(--turn) * 26ms);
-}
-@keyframes partner-work-in {
+@keyframes partner-sheet-float {
   from {
-    opacity: 0;
-    transform: scale(0.8);
+    transform: translateY(8px);
+  }
+  to {
+    transform: translateY(-8px);
   }
 }
-
-/* What could be asked for. It stays on one line, whatever its language. */
+.sheet-paper {
+  fill: rgb(var(--surface-4));
+}
+.sheet-mark {
+  fill: rgb(var(--fg-primary) / 0.05);
+}
+.sheet-line {
+  fill: none;
+  stroke: rgb(var(--fg-primary) / 0.07);
+}
+.partner-backdrop :is(.sheet-mark, .sheet-line) {
+  transition:
+    fill 600ms,
+    stroke 600ms;
+}
+.partner-backdrop [data-near='true'] .sheet-mark {
+  fill: rgb(var(--accent-ink) / 0.17);
+}
+.partner-backdrop [data-near='true'] .sheet-line {
+  stroke: rgb(var(--accent-ink) / 0.26);
+}
+/* A narrow page has no room beside the middle for them. */
+@container (max-width: 860px) {
+  .partner-backdrop > svg {
+    opacity: 0.5;
+  }
+}
+/* It stays on one line, whatever its language. */
 .partner-headline {
   grid-area: headline;
   justify-self: center;
-  display: flex;
-  align-items: center;
   height: 1.3em;
-  margin-bottom: 26px;
-  font-size: min(60px, 5.4cqw, (100cqw - 72px) / var(--letters, 12));
+  font-size: min(56px, 5.2cqw, (100cqw - 72px) / var(--letters, 12));
   font-weight: 650;
   line-height: 1.3;
   letter-spacing: -0.03em;
   white-space: nowrap;
   color: rgb(var(--fg-primary));
   pointer-events: none;
+  /* The row below keeps room to grow; at rest it is not to look like a gap. */
+  margin-bottom: -10px;
 }
-.partner-headline-work {
-  width: 0;
-  height: 0.86em;
-  overflow: hidden;
-  border-radius: 0.15em;
-  background: #fff;
-  box-shadow:
-    0 0 0 1px rgb(60 44 28 / 0.06),
-    0 0.12em 0.34em -0.04em rgb(60 44 28 / 0.4);
-  transition:
-    width 480ms cubic-bezier(0.2, 0.9, 0.3, 1.12),
-    margin-left 480ms;
-}
-.partner-headline-work[data-in='true'] {
-  width: 1.45em;
-  margin-left: 0.24em;
-}
-.partner-headline-work[data-in='true'][data-kind='document'] {
-  width: 0.68em;
-}
-.partner-headline-work > * {
-  width: 1.45em;
-}
-.partner-headline-work[data-kind='document'] > * {
-  width: 0.68em;
+.partner-home-notes {
+  grid-area: notes;
+  padding-top: 12px;
+  text-align: center;
+  font-size: 12px;
+  color: rgb(var(--fg-muted));
 }
 
-/* —— home: the composer as a single line; its settings stand below it —— */
+/* —— home: the composer. What is written is on top; all that can be set is in one row below —— */
 .partner-home-composer {
   grid-area: composer;
-  /* Its menus open over the large letters and the row below. */
+  /* Its menus open over the row and the large letters above it. */
   position: relative;
   z-index: 2;
   min-width: 0;
-  /* The composer brings margins of its own; the line is as wide as the column. */
+  /* The composer brings margins of its own; its card is as wide as the column. */
   margin-inline: -20px;
 }
 .partner-home .workspace-composer {
   padding-block: 0;
 }
-html[data-surface='partner'] .partner-home .composer-surface:is(*, :focus-within) {
+html[data-surface='partner'] .partner-home .composer-surface {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto auto auto;
+  column-gap: 2px;
+  align-items: center;
+  padding: 14px 12px 11px;
+  border-radius: 26px;
+  box-shadow:
+    0 1px 2px rgb(60 44 28 / 0.05),
+    0 22px 50px -18px rgb(60 44 28 / 0.26);
   /* Over the dog, which stands on it. */
   position: relative;
   z-index: 11;
-  display: grid;
-  grid-template: auto auto 34px / auto minmax(0, 1fr) auto auto;
-  column-gap: 2px;
-  align-items: end;
-  padding: 0;
-  border: 0;
-  background: none;
-  box-shadow: none;
 }
-.partner-home .composer-surface > :is(div, span) {
+html[data-surface='partner'] .partner-home .composer-surface > :is(div, span) {
   margin: 0;
-}
-/* The line itself, behind what is written and what is added to it. */
-html[data-surface='partner'] .partner-home .composer-surface::before {
-  content: '';
-  display: block;
-  position: static;
-  opacity: 1;
-  z-index: -1;
-  grid-area: 1 / 1 / 3 / -1;
-  align-self: stretch;
-  padding: 0;
-  /* The edge of glass it would be otherwise is cut out of it. */
-  mask: none;
-  border: 1px solid rgb(var(--border-default));
-  border-radius: 31px;
-  background: rgb(var(--surface-4));
-  box-shadow:
-    0 1px 2px rgb(60 44 28 / 0.05),
-    0 18px 44px -14px rgb(60 44 28 / 0.26);
-  transition: border-color 200ms;
-}
-html[data-surface='partner'] .partner-home .composer-surface:focus-within::before {
-  border-color: rgb(var(--accent-ink) / 0.4);
 }
 /* Files and pictures that go with it. */
 .partner-home .composer-surface > .space-y-1 {
   grid-area: 1 / 1 / 2 / -1;
-  padding: 12px 18px 0;
+  padding: 0 4px 10px;
+}
+/* What it is for stands in front of the words, as if it were the first of them. */
+.partner-home .composer-context-toolbar {
+  grid-area: 3 / 1;
+  align-self: start;
+  padding: 2px 0 0;
+}
+.partner-home .composer-context-toolbar > :nth-child(2) {
+  margin: 0 4px 0 2px;
+}
+/* With more than one such thing they have a line of their own. */
+.partner-home .composer-context-toolbar:has(> :nth-child(3)) {
+  grid-area: 2 / 1 / 3 / -1;
+  flex-wrap: wrap;
+  padding-bottom: 6px;
 }
 .partner-home .composer-surface > .relative {
-  grid-area: 2 / 2;
-  padding-block: 13px;
+  grid-area: 3 / 1 / 4 / -1;
 }
-/* There is more room for the lists of commands and files below than above. */
-.partner-home .composer-completions {
-  top: calc(100% + 4px);
-  bottom: auto;
-  max-height: min(340px, 46cqh);
+.partner-home
+  .composer-surface:has(.composer-context-toolbar > :nth-child(2):last-child)
+  > .relative {
+  grid-column-start: 2;
 }
 .partner-home .composer-editor {
-  min-height: 34px;
+  min-height: 38px;
   max-height: 34cqh;
-  padding: 4px 6px;
+  padding: 5px 8px;
   font-size: 16px;
 }
 .partner-home .composer-surface :is(.partner-composer-footer, .partner-composer-footer > div) {
   display: contents;
 }
-.partner-home .composer-context-toolbar {
-  grid-area: 3 / 1 / auto / 3;
-  align-self: end;
-  justify-self: start;
-  min-width: 0;
-  padding: 0 0 0 14px;
-}
-.partner-home .composer-context-toolbar button {
-  border-color: transparent;
-  background: none;
-}
-.partner-home .composer-context-toolbar button:hover {
-  background: rgb(var(--hover-bg));
+.partner-home .partner-composer-footer > div > * {
+  grid-row: 4;
+  margin-top: 14px;
 }
 .partner-home .partner-composer-footer__primary > * {
-  grid-area: 3 / 2 / auto / 4;
-  align-self: end;
-  justify-self: end;
+  grid-column: 3;
 }
 .partner-home .partner-composer-footer__primary > :first-child {
-  grid-area: 2 / 1;
-  align-self: end;
-  padding: 14px 2px 14px 14px;
+  grid-column: 1;
+  justify-self: start;
+}
+/* The folder is beside the plus, wherever what else there is has to stand. */
+.partner-home .composer-context-toolbar > :first-child {
+  position: absolute;
+  bottom: 16px;
+  left: 50px;
+}
+.partner-home .composer-context-toolbar > :first-child button {
+  height: 28px;
+  padding-inline: 7px;
+  border-color: transparent;
+  border-radius: 8px;
+  background: none;
+  font-size: 12.5px;
+  color: rgb(var(--fg-muted));
+}
+.partner-home .composer-context-toolbar > :first-child button:hover {
+  background: rgb(var(--hover-bg));
+  color: rgb(var(--fg-primary));
 }
 .partner-home [data-testid='partner-work-mode'] {
   position: absolute;
 }
 .partner-home .partner-composer-footer__secondary > * {
-  grid-area: 2 / 3;
-  margin: 0 0 14px;
+  grid-column: 5;
 }
 .partner-home .partner-composer-footer__secondary > :has(> .partner-model-selector) {
-  grid-area: 3 / 4;
-  align-self: end;
-  justify-self: end;
-  margin: 0 12px 0 0;
+  grid-column: 4;
 }
+/* It still says what it is, in the color of its neighbours; the sign keeps the warning. */
 html[data-surface='partner']
   .partner-home
   .partner-composer-footer
-  :is(.partner-permission-selector, .partner-model-selector) {
-  height: 26px;
-  min-height: 26px;
-  font-size: 12px;
+  .partner-permission-selector[data-mode='full-access'] {
+  color: rgb(var(--fg-muted));
+}
+.partner-home .partner-permission-selector[data-mode='full-access'] > svg {
+  color: rgb(var(--warn));
 }
 .partner-home .partner-permission-selector__compact {
-  font-size: 12px;
+  font-size: 12.5px;
 }
 .partner-home .composer-surface .composer-send {
-  grid-area: 2 / 4;
-  width: 42px;
-  height: 42px;
-  margin: 0 10px 10px 6px;
-  transition: transform 180ms;
-}
-.partner-home .composer-surface .composer-send:not(:disabled):hover {
-  transform: scale(1.06);
+  grid-column: 6;
+  width: 38px;
+  height: 38px;
+  margin-left: 6px;
 }
 .partner-home .composer-focus-light {
   display: none;
 }
-/* Nothing round to sit on at the very end of the line. */
 .partner-home .kodax-dog-mascot {
-  right: 52px;
+  right: 34px;
 }
 /* While something is suggested above, the empty line says how to take it. */
 .partner-home[style*='--example'] .composer-editor:has(> p:only-child > br:only-child)::before {
   content: var(--example);
 }
+.partner-task-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 5px 0 6px;
+  border-radius: 11px;
+  background: var(--accent-soft);
+  font-size: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+  color: rgb(var(--accent-ink));
+  animation: partner-chip-in 380ms cubic-bezier(0.2, 1.4, 0.35, 1);
+}
+.partner-task-chip > svg {
+  width: 25px;
+  height: 25px;
+}
+.partner-task-chip > button {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  opacity: 0.6;
+}
+.partner-task-chip > button:hover {
+  background: rgb(var(--accent-ink) / 0.12);
+  opacity: 1;
+}
+/* It comes from the row above. */
+@keyframes partner-chip-in {
+  from {
+    opacity: 0;
+    transform: translateY(-26px) scale(1.35);
+  }
+}
 
 /* —— home: what to make, as small things that wake up under the pointer —— */
-.partner-home-more {
-  grid-area: more;
-}
 .partner-dock {
   --size: 64px;
   display: flex;
@@ -598,7 +580,12 @@ html[data-surface='partner']
   justify-content: center;
   gap: 8px;
   height: calc(var(--size) * 1.72 + 32px);
-  margin-top: 2px;
+  grid-area: dock;
+  margin-bottom: 20px;
+}
+/* Once one is chosen the others step back. */
+.partner-dock[data-chosen='true'] .partner-dock-item:not([aria-pressed='true'], :hover) {
+  opacity: 0.42;
 }
 .partner-dock-item {
   display: flex;
@@ -612,6 +599,7 @@ html[data-surface='partner']
   color: rgb(var(--fg-secondary));
   transition:
     width 140ms ease-out,
+    opacity 250ms,
     color 200ms;
 }
 .partner-dock-item:is(:hover, :focus-visible, [aria-pressed='true']) {
@@ -810,19 +798,6 @@ html[data-surface='partner']
     margin-bottom: 18px;
     font-size: min(42px, 5.4cqw, (100cqw - 72px) / var(--letters, 12));
   }
-}
-html.dark[data-surface='partner'] :is(.partner-work, .partner-headline-work) {
-  filter: brightness(0.88);
-  box-shadow:
-    0 0 0 1px rgb(255 255 255 / 0.08),
-    0 22px 40px -12px rgb(0 0 0 / 0.6);
-}
-html.dark[data-surface='partner'] .partner-work:is(:hover, [data-chosen='true']) {
-  filter: none;
-  box-shadow:
-    0 0 0 3px rgb(var(--surface)),
-    0 0 0 6px rgb(var(--accent-ink)),
-    0 28px 54px -10px rgb(0 0 0 / 0.7);
 }
 html.q-minimal .partner-home-grid *,
 html.q-minimal .partner-home-grid ::before {

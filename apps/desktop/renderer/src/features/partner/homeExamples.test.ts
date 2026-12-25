@@ -9,6 +9,12 @@ import { PARTNER_SMALL_TASKS } from './partnerOfficeTasks.js';
 
 const ids = (all: readonly { readonly id: string }[]): string[] => all.map(({ id }) => id).sort();
 
+test('no two kinds have a template of the same id, so an id alone finds the request', () => {
+  const all = [SLIDE_TEMPLATES, DOC_TEMPLATES, SHEET_TEMPLATES, BOARD_TEMPLATES].flatMap(ids);
+  assert.equal(new Set(all).size, all.length);
+  assert.ok(!all.includes('own'));
+});
+
 for (const locale of ['zh-CN', 'en'])
   test(`there is a request for every template, short enough for large letters (${locale})`, () => {
     const { slides, document, spreadsheet, whiteboard, small, review } = homeExamples(locale);

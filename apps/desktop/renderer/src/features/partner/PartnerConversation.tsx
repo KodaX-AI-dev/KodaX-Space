@@ -8,7 +8,7 @@
 import { useAppStore } from '../../store/appStore.js';
 import { ConversationStreamV2 } from '../../shell/ConversationStreamV2.js';
 import { BottomBar } from '../../shell/BottomBar.js';
-import { PartnerHomeSections, PartnerHomeTitle } from './PartnerHome.js';
+import { PartnerHomeNotes, PartnerHomeTop } from './PartnerHome.js';
 import { showHomeDraft, useHomeStage } from './homeTopic.js';
 import {
   BoardTemplateDialog,
@@ -33,7 +33,11 @@ export function PartnerConversation(): JSX.Element {
       data-testid="partner-conversation"
     >
       <div className={home ? 'partner-home-grid' : 'contents'}>
-        {home ? <PartnerHomeTitle /> : <ConversationStreamV2 key={currentSessionId} />}
+        {home ? (
+          <PartnerHomeTop starter={starter} />
+        ) : (
+          <ConversationStreamV2 key={currentSessionId} />
+        )}
         <div className={home ? 'partner-home-composer' : 'mx-auto w-full max-w-[784px] shrink-0'}>
           <BottomBar
             onDraftChange={showHomeDraft}
@@ -41,7 +45,7 @@ export function PartnerConversation(): JSX.Element {
             standIn={home && hasExample}
           />
         </div>
-        {home && <PartnerHomeSections starter={starter} />}
+        {home && <PartnerHomeNotes starter={starter} />}
       </div>
       {home && picking?.work === 'slides' && (
         <PartnerTemplatePicker

@@ -210,7 +210,7 @@ test('Partner layout remains usable without panel overlap across common widths',
     await page.setViewportSize({ width: 1280, height: 760 });
     await saveScreenshot(page, '01-desktop-welcome');
     await expect(page.getByTestId('partner-workbench')).toHaveCount(0);
-    // What to make is a row of things below the line; the last one holds everything else.
+    // What to make is a row of things above the line; the last one holds everything else.
     const kinds = page.getByTestId('partner-kinds');
     await expect(kinds.getByRole('button')).toHaveCount(5);
     const thing = kinds.getByRole('button', { name: 'Make slides' });
@@ -241,38 +241,41 @@ test('Partner layout remains usable without panel overlap across common widths',
     await expect(headline).toHaveText(new RegExp(`^${first}`));
     await expect(composer).toHaveText('');
     await expect(headline).not.toHaveAttribute('data-text', first!, { timeout: 9_000 });
-    // Pointing at a kind of work brings the finished ones of that kind forward, for as long.
-    const work = (name: string) => stage.locator(`[title="${name}"]`);
+    // Pointing at a kind of work gives its sheets behind the page some color, for as long.
     await kinds.getByRole('button', { name: 'Build a spreadsheet' }).hover();
     await expect(stage).toHaveAttribute('data-kind', 'spreadsheet');
     await expect(headline).toHaveAttribute('data-text', 'Make a launch budget');
-    await expect(work('Make a stock list')).toHaveAttribute('data-rank', 'near');
-    await expect(work('Make a brand guide')).toHaveAttribute('data-rank', 'away');
+    await expect(stage.locator('[data-near="true"]')).toHaveCount(1);
     await saveScreenshot(page, '01-desktop-pointed');
     await page.mouse.move(4, 4);
     await expect(stage).toHaveAttribute('data-kind', '');
-    // Someone who types sees it on the works themselves, and is asked nothing else.
+    // Someone who types is suggested nothing else, and sees what their words stand for.
     await composer.fill('Slides about the spring launch for investors');
-    await expect(work('Make a brand guide')).toContainText('the spring launch');
     await expect(headline).toHaveText('What is due today?');
+    await expect(stage).toHaveAttribute('data-kind', 'slides');
     await composer.fill('A report about the store visits');
     await expect(stage).toHaveAttribute('data-kind', 'document');
     await composer.fill('');
-    await expect(stage).not.toContainText('the store visits');
-    // Choosing keeps it on, and still writes nothing into the line.
+    await expect(stage).toHaveAttribute('data-kind', '');
+    // Choosing keeps it on. It stands in the line as a thing of its own, not as words.
+    const chip = page.getByTestId('partner-task-chip');
+    await expect(chip).toHaveCount(0);
     await kinds.getByRole('button', { name: 'Build a spreadsheet' }).click();
     await page.mouse.move(4, 4);
     await expect(headline).toHaveAttribute('data-text', 'Make a launch budget');
     await expect(composer).toHaveText('');
+    await expect(chip).toHaveText('Spreadsheet');
     await kinds.getByRole('button', { name: 'Build a spreadsheet' }).click();
     await page.mouse.move(4, 4);
     await expect(stage).toHaveAttribute('data-kind', '');
-    // A finished work that is pressed is the template for the next request, until pressed again.
-    await work('Make a stock list').dispatchEvent('click');
-    await expect(page.getByTestId('sheet-template-chip')).toContainText('Stock');
-    await expect(headline).toHaveAttribute('data-text', 'Make a stock list');
-    await work('Make a stock list').dispatchEvent('click');
-    await expect(page.getByTestId('sheet-template-chip')).toHaveCount(0);
+    // Taken out of the line, it is given up in the row as well.
+    const document = kinds.getByRole('button', { name: 'Write a document' });
+    await document.click();
+    await expect(chip).toHaveText('Document');
+    await chip.getByRole('button', { name: 'Not Document' }).click();
+    await expect(chip).toHaveCount(0);
+    await expect(document).toHaveAttribute('aria-pressed', 'false');
+    await page.mouse.move(4, 4);
     await expectUsablePartnerLayout(page);
 
     await sendPrompt(page, 'partner visual overlap audit prompt');
@@ -480,12 +483,11 @@ test('the editors and the templates are only loaded and drawn once they are look
     await expect(page.getByTestId('composer-input')).toBeVisible({ timeout: 10_000 });
     // Shows that a file is counted once it is there.
     expect(isLoaded('index')).toBe(true);
-    for (const part of [...editors, 'PartnerOrbit', 'PartnerTemplatesPage'])
+    for (const part of [...editors, 'PartnerTemplatesPage'])
       expect(isLoaded(part), part).toBe(false);
 
     await switchToPartner(page);
-    await expect(page.locator('.partner-work').first()).toBeVisible();
-    expect(isLoaded('PartnerOrbit')).toBe(true);
+    await expect(page.getByTestId('partner-headline')).toBeVisible();
     expect(isLoaded('PartnerTemplatesPage')).toBe(false);
 
     await page.getByRole('button', { name: /^(?:Templates|模版)$/ }).click();

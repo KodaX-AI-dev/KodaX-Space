@@ -6,7 +6,8 @@ import type { BoardTemplateId } from '../boards/templates/index.js';
 import type { DocTemplateId } from '../docs/templates/index.js';
 import type { SheetTemplateId } from '../sheets/templates/index.js';
 import type { SlideTemplateId } from '../slides/templates/index.js';
-import type { PartnerOfficeTaskId } from './partnerOfficeTasks.js';
+import type { PartnerOfficeTaskId, PartnerTaskId } from './partnerOfficeTasks.js';
+import { usePartnerRequest } from './partnerRequest.js';
 
 /** The request shown above the empty line. Enter sends it; typing makes it go away. */
 export type HomeExample = { readonly text: string } & (
@@ -81,6 +82,14 @@ const MENTIONS: readonly (readonly [PartnerOfficeTaskId, RegExp])[] = [
 /** What the request mentions, so the stage can show it before a kind has been chosen. */
 export function draftKind(draft: string): PartnerOfficeTaskId | null {
   return MENTIONS.find(([, words]) => words.test(draft))?.[0] ?? null;
+}
+
+/** The kind that is meant: pointed at, chosen, or named in what has been typed. */
+export function useAppliedKind(): PartnerTaskId | null {
+  const pointed = useHomeStage((state) => state.pointed);
+  const named = useHomeStage((state) => draftKind(state.draft));
+  const task = usePartnerRequest((state) => state.task);
+  return pointed ?? task ?? named;
 }
 
 const DECK = '(?:PPT|幻灯片|演示文稿|\\bslides?\\b|\\b(?:slide )?deck\\b|\\bpresentation\\b)';

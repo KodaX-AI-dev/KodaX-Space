@@ -44,6 +44,7 @@ import {
   pickOnBoard,
 } from '../features/boards/boardSelection.js';
 import { boardTemplatePrompt, useBoardTemplate } from '../features/boards/boardTemplateChoice.js';
+import { PartnerTaskChip } from '../features/partner/PartnerTaskChip.js';
 import { SlideSelectionChip } from '../features/slides/SlideSelectionChip.js';
 import {
   slideContext,
@@ -2923,6 +2924,7 @@ export function BottomBar({
             className="composer-context-toolbar flex items-center gap-1.5"
           >
             <ChipBar />
+            {currentSurface === 'partner' && currentSessionId === null && <PartnerTaskChip />}
             {currentSurface === 'partner' && <SlideSelectionChip sessionId={currentSessionId} />}
             {currentSurface === 'partner' && currentSessionId === null && <SlideTemplateChip />}
             {currentSurface === 'partner' && <DocSelectionChip sessionId={currentSessionId} />}
