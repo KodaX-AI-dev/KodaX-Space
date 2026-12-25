@@ -17,7 +17,7 @@ import { WhenNear } from '../templates/WhenNear.js';
 import { draftTopic } from './homeTopic.js';
 import { PartnerDeckPages, turnPage } from './PartnerDeckPages.js';
 import { PartnerDialog } from './PartnerDialog.js';
-import { reelFrames } from './PartnerReel.js';
+import { styledPages } from './styledPages.js';
 
 /** The cover of a template, with what was asked for on it. */
 function Cover({
@@ -29,10 +29,10 @@ function Cover({
 }): JSX.Element {
   const { effectiveLocale } = useI18n();
   const cover = useMemo(
-    () => reelFrames(template, topic, effectiveLocale)[0]!,
+    () => styledPages(template, topic, effectiveLocale)[0]!,
     [template, topic, effectiveLocale],
   );
-  return <SlidePageView page={cover.page} styleId={cover.style} />;
+  return <SlidePageView page={cover} styleId={template.style} />;
 }
 
 export function PartnerTemplatePicker({
@@ -57,11 +57,11 @@ export function PartnerTemplatePicker({
   const [own, setOwn] = useState<OwnDeckChoice | null>(named && deckChoice(named));
   const topic = draftTopic(request);
   const template = SLIDE_TEMPLATES.find((one) => one.id === id)!;
-  const frames = useMemo(
-    () => reelFrames(template, topic, effectiveLocale),
+  const shared = useMemo(
+    () => styledPages(template, topic, effectiveLocale),
     [template, topic, effectiveLocale],
   );
-  const pages = own ? own.work.pages : frames.map((frame) => frame.page);
+  const pages = own ? own.work.pages : shared;
   return (
     <PartnerDialog
       label={t('templates.pick')}
@@ -78,7 +78,7 @@ export function PartnerTemplatePicker({
           <PartnerDeckPages
             pages={pages}
             styleId={own ? own.work.style : template.style}
-            brand={own ? own.work.brand : frames[0]!.brand}
+            brand={own ? own.work.brand : slideTemplateText(id, effectiveLocale).brand}
             index={index}
             onIndex={setIndex}
           />

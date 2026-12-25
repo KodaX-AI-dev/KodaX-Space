@@ -4,7 +4,7 @@ import { VoiceInputButton } from '../features/voice/VoiceInputButton.js';
 // Composer footer: chips, textarea, attachments, mode controls, and send/stop.
 
 import { readCatalog } from './readCatalog.js';
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowUp, FileText, Film, Folder, Plus, X } from 'lucide-react';
 import {
   readPendingSessionStops,
@@ -599,13 +599,10 @@ function maybePrewarmRepoIntel(value: string, projectRoot: string | null): void 
 }
 
 export function BottomBar({
-  header,
   onDraftChange,
   onSubmit,
   standIn = false,
 }: {
-  /** Shown at the top of the composer card, such as what the message is for. */
-  readonly header?: ReactNode;
   /** `attached`: files or pictures wait here to be sent. */
   readonly onDraftChange?: (draft: string, attached: boolean, files: readonly string[]) => void;
   /** Asked before the text here is sent; true when the page sends the request itself. */
@@ -2922,27 +2919,20 @@ export function BottomBar({
           ].join(' ')}
         >
           <div
-            className={
-              header ? 'flex flex-wrap items-center justify-between gap-x-4 gap-y-2' : 'contents'
-            }
+            data-testid="composer-context-toolbar"
+            className="composer-context-toolbar flex items-center gap-1.5"
           >
-            {header}
-            <div
-              data-testid="composer-context-toolbar"
-              className="composer-context-toolbar flex items-center gap-1.5"
-            >
-              <ChipBar />
-              {currentSurface === 'partner' && <SlideSelectionChip sessionId={currentSessionId} />}
-              {currentSurface === 'partner' && currentSessionId === null && <SlideTemplateChip />}
-              {currentSurface === 'partner' && <DocSelectionChip sessionId={currentSessionId} />}
-              {currentSurface === 'partner' && currentSessionId === null && <DocTemplateChip />}
-              {currentSurface === 'partner' && <SheetSelectionChip sessionId={currentSessionId} />}
-              {currentSurface === 'partner' && currentSessionId === null && <SheetTemplateChip />}
-              {currentSurface === 'partner' && <BoardSelectionChip sessionId={currentSessionId} />}
-              {currentSurface === 'partner' && currentSessionId === null && <BoardTemplateChip />}
-              {currentSurface === 'partner' && <PartnerConnectorChips />}
-              {currentSurface === 'partner' && <PartnerExpertChip running={isStreaming} />}
-            </div>
+            <ChipBar />
+            {currentSurface === 'partner' && <SlideSelectionChip sessionId={currentSessionId} />}
+            {currentSurface === 'partner' && currentSessionId === null && <SlideTemplateChip />}
+            {currentSurface === 'partner' && <DocSelectionChip sessionId={currentSessionId} />}
+            {currentSurface === 'partner' && currentSessionId === null && <DocTemplateChip />}
+            {currentSurface === 'partner' && <SheetSelectionChip sessionId={currentSessionId} />}
+            {currentSurface === 'partner' && currentSessionId === null && <SheetTemplateChip />}
+            {currentSurface === 'partner' && <BoardSelectionChip sessionId={currentSessionId} />}
+            {currentSurface === 'partner' && currentSessionId === null && <BoardTemplateChip />}
+            {currentSurface === 'partner' && <PartnerConnectorChips />}
+            {currentSurface === 'partner' && <PartnerExpertChip running={isStreaming} />}
           </div>
           {(pendingImages.length > 0 ||
             pendingVideos.length > 0 ||

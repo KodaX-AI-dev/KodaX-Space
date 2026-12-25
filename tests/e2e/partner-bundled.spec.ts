@@ -104,6 +104,7 @@ test('bundled Partner is available with the default Coder runtime', async () => 
       .toBe('ready');
     await page.getByRole('button', { name: 'Partner', exact: true }).click();
     await expect(page.getByTestId('partner-plugins-nav')).toBeVisible();
+    await page.getByTestId('partner-dock-more').click();
     await page
       .getByTestId('partner-starter-tasks')
       .getByRole('button', { name: /Polish your writing/ })
@@ -140,6 +141,7 @@ test('a fresh Space profile can select and use the bundled Partner expert', asyn
 
     await page.getByRole('button', { name: 'Partner', exact: true }).click();
     const composer = page.getByTestId('composer-input');
+    await page.getByTestId('partner-dock-more').click();
     await page
       .getByTestId('partner-starter-tasks')
       .getByRole('button', { name: /Polish your writing/ })

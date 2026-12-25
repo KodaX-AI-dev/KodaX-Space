@@ -305,290 +305,532 @@ html[data-surface='partner'] .ask-card-submit {
   color: rgb(var(--accent-fg));
 }
 
-/* —— home: one line to say it, and above it a show of what comes of it —— */
+/* —— home: a line to say it in, and finished works drifting past all around it —— */
 .partner-home {
   container-type: size;
-  overflow-y: auto;
+  overflow: hidden auto;
 }
 .partner-home-grid {
-  --home-width: min(760px, 100cqw - 48px);
-  --stage-height: clamp(176px, 45cqh, 388px);
+  --home-width: min(680px, 100cqw - 48px);
+  position: relative;
   display: grid;
   grid-template:
-    '.' minmax(8px, 0.8fr)
-    'title' auto
-    'stage' auto
+    '.' minmax(8px, 1fr)
+    'headline' auto
     'composer' auto
     'more' auto
-    '.' minmax(20px, 1.2fr)
+    '.' minmax(8px, 0.86fr)
     / var(--home-width);
   justify-content: center;
   min-height: 100cqh;
-}
-.partner-home-title {
-  grid-area: title;
-  padding-bottom: 24px;
-  text-align: center;
-  font-size: 26px;
-  font-weight: 600;
-  line-height: 1.3;
-  letter-spacing: -0.01em;
-  color: rgb(var(--fg-primary));
-}
-.partner-home-composer {
-  grid-area: composer;
-  position: relative;
-  z-index: 1;
-  min-width: 0;
-  /* The composer brings margins of its own; its card is as wide as the column. */
-  margin-inline: -24px;
-}
-.partner-home-more {
-  grid-area: more;
-  min-height: 74px;
-  padding-top: 8px;
-}
-/* The example being typed takes the place of the empty line's own words. */
-.partner-home[style*='--example'] .composer-editor:has(> p:only-child > br:only-child)::before {
-  content: var(--example);
-  max-width: calc(100% - 150px);
-  overflow: hidden;
-  white-space: nowrap;
-  border-right: 2px solid rgb(var(--accent-ink) / 0.75);
-  padding-right: 2px;
-  line-height: 20px;
-  margin-top: 3px;
-}
-.partner-home[style*='--example-key'] .composer-editor:has(> p:only-child > br:only-child)::after {
-  content: '↵  ' var(--example-key);
-  position: absolute;
-  top: 5px;
-  right: 4px;
-  pointer-events: none;
-  border: 1px solid rgb(var(--border-default));
-  border-radius: 6px;
-  padding: 0 7px;
-  font-size: 12px;
-  line-height: 22px;
-  color: rgb(var(--fg-muted));
-}
-
-/* The stage is as wide as the page, so that what passes by can come and go at its sides. */
-.partner-stage {
-  grid-area: stage;
-  position: relative;
-  /* Its pages lie over each other, not over the menus of the composer. */
   isolation: isolate;
-  justify-self: center;
-  width: 100cqw;
-  height: var(--stage-height);
-  overflow-x: clip;
-}
-.partner-scene {
-  position: absolute;
-  inset: 0;
-  transition:
-    opacity 460ms ease-in,
-    translate 460ms cubic-bezier(0.5, 0, 0.75, 0);
-}
-.partner-scene[data-leaving='true'] {
-  opacity: 0;
-  translate: 0 -36px;
-}
-
-/* Slides: one in the middle, the ones around it waiting. */
-.partner-reel {
-  --page-width: min(var(--home-width), (var(--stage-height) - 26px) * 16 / 9);
-  position: absolute;
-  inset: 0;
-}
-.partner-reel-page {
-  position: absolute;
-  bottom: 26px;
-  left: calc(50% - var(--page-width) / 2);
-  width: var(--page-width);
-  overflow: hidden;
-  border-radius: 10px;
-  box-shadow:
-    0 0 0 1px rgb(20 28 40 / 0.06),
-    0 14px 36px rgb(20 28 40 / 0.13);
-  opacity: 0;
-  transform: translateX(calc(var(--place) * 74%)) scale(0.68);
-  transition:
-    transform 900ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 900ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-/* A veil, not a see-through page: one passes over another on its way to the middle. */
-.partner-reel-page::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background: rgb(var(--surface));
-  opacity: 0.6;
-  transition: opacity 900ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-.partner-reel-page[data-place='0']::after {
-  opacity: 0;
-}
-.partner-reel-page:is([data-place='-1'], [data-place='1']) {
-  opacity: 1;
-  transform: translateX(calc(var(--place) * 66%)) scale(0.8);
-}
-.partner-reel-page[data-place='0'] {
-  z-index: 1;
-  opacity: 1;
-  transform: none;
-}
-@starting-style {
-  .partner-reel-page {
-    opacity: 0;
-    transform: translateX(calc(var(--place) * 60%)) translateY(24px) scale(0.72);
-  }
-}
-/* What is on a page is not given away before its turn. */
-.partner-reel-page:is([data-place='1'], [data-place='2']) .slide-part {
-  visibility: hidden;
-}
-/* A page that is on comes a little closer all the time. */
-.partner-reel-drift {
-  transition: scale 900ms ease-out;
-}
-.partner-reel-page[data-place='0'] > .partner-reel-drift {
-  scale: 1.035;
-  transition: scale 4200ms linear;
-}
-.partner-reel-marks {
-  position: absolute;
-  bottom: 10px;
-  left: 50%;
-  display: flex;
-  gap: 5px;
-  translate: -50% 0;
-}
-.partner-reel-marks > span {
-  width: 22px;
-  height: 3px;
-  overflow: hidden;
-  border-radius: 99px;
-  background: rgb(var(--fg-primary) / 0.13);
-}
-.partner-reel-marks > span[data-done='true'],
-.partner-reel-marks i {
-  background: rgb(var(--accent-ink));
-}
-.partner-reel-marks i {
-  display: block;
-  height: 100%;
-  transform-origin: left;
-  animation: partner-reel-mark linear both;
-}
-@keyframes partner-reel-mark {
-  from {
-    transform: scaleX(0);
-  }
-}
-
-/* Paper: how far the work on it has come, from 0 to 1. Everything on it follows. */
-@property --feed {
-  syntax: '<number>';
-  inherits: true;
-  initial-value: 0;
-}
-.partner-paper-feed {
-  position: absolute;
-  inset: 0 auto -10px 50%;
-  width: min(600px, var(--home-width) * 0.86);
-  translate: -50% 0;
-  /* Its end is behind the composer's card. Cut off only where it goes in there. */
-  clip-path: inset(-40px -60px 0);
-}
-.partner-paper {
-  container-type: inline-size;
-  position: absolute;
-  inset: 0;
-  overflow: hidden;
-  border: 1px solid rgb(var(--border-default));
-  border-bottom: 0;
-  border-radius: 8px 8px 0 0;
-  background: rgb(var(--surface-4));
-  color: rgb(var(--fg-primary));
-  box-shadow: 0 12px 34px rgb(20 28 40 / 0.07);
-  /* It is out before the work on it begins. */
-  transform: translateY(calc(max(0, 1 - var(--feed) * 14) * 60px));
-  opacity: calc(var(--feed) * 18);
-  --feed: var(--until);
-  transition: --feed 7000ms linear;
-}
-.partner-paper[data-pace='quick'] {
-  transition: --feed 900ms cubic-bezier(0.16, 1, 0.3, 1);
-}
-@starting-style {
-  .partner-paper {
-    --feed: 0;
-  }
-}
-/* A sheet that fills up moves on, so that the line being written stays in sight. */
-.paper-scroll {
-  transform: translateY(
-    calc(max(0, var(--feed) - 0.4) / 0.6 * min(0px, var(--stage-height) - var(--length)))
+  background: radial-gradient(
+    56% 58% at 50% 48%,
+    rgb(var(--surface-4)) 0,
+    rgb(var(--surface-4) / 0) 100%
   );
 }
-/* The composer's shadow on the paper, where it goes behind it. */
-.partner-paper-feed::after {
+.partner-orbit {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  overflow: clip;
+}
+/* They come from behind the bar above them, and are not cut off by it. */
+.partner-orbit::after {
   content: '';
   position: absolute;
-  inset: auto 0 0;
-  height: 24px;
-  background: linear-gradient(to top, rgb(20 28 40 / 0.07), transparent);
+  inset: 0 0 auto;
+  z-index: 2;
+  height: 64px;
+  background: linear-gradient(rgb(var(--surface)), rgb(var(--surface) / 0));
+  pointer-events: none;
 }
-.paper-ink,
-.paper-pop,
-.paper-mark {
-  --written: clamp(0, (var(--feed) - var(--at)) * 12, 1);
-}
-.paper-ink {
-  clip-path: inset(-10% calc((1 - var(--written)) * 100%) -10% -2px);
-}
-.paper-pop {
-  opacity: var(--written);
-}
-.paper-mark {
-  color: inherit;
-  background: linear-gradient(rgb(var(--accent-ink) / 0.2), rgb(var(--accent-ink) / 0.2)) no-repeat
-    0 60% / calc(var(--written) * 100%) 82%;
-}
-.paper-bar {
-  display: inline-block;
-  height: 0.62em;
-  border-radius: 99px;
-  background: rgb(var(--fg-primary) / 0.09);
-}
-.paper-cell {
-  /* Four cells to a row, the first and third a little wider: see the table's columns. */
-  --cell: clamp(0, round(down, (var(--feed) - 0.09) / 0.03625, 1), 23);
-  --row: round(down, var(--cell) / 4, 1);
-  --column: mod(var(--cell), 4);
-  --narrow: mod(var(--column), 2);
+.partner-work {
   position: absolute;
-  top: 0;
-  left: calc(var(--column) * 25% + var(--narrow) * 2.27%);
-  width: calc(27.27% - var(--narrow) * 4.54%);
-  height: 8.1cqw;
-  border: 2px solid rgb(var(--accent-ink));
-  transform: translateY(calc(var(--row) * 8.1cqw));
+  top: 50%;
+  left: 50%;
+  overflow: hidden;
+  border-radius: 9px;
+  background: #fff;
+  box-shadow:
+    0 0 0 1px rgb(60 44 28 / 0.05),
+    0 2px 3px rgb(60 44 28 / 0.08),
+    0 22px 40px -12px rgb(60 44 28 / 0.28);
+  cursor: pointer;
+  contain: strict;
+  will-change: transform;
+  transition:
+    opacity 500ms,
+    box-shadow 250ms;
 }
-html.dark[data-surface='partner'] :is(.partner-paper, .partner-reel-page) {
+/* The ones closer to the middle are further away. */
+.partner-work[data-ring='0'] {
+  opacity: 0.6;
+}
+.partner-work[data-ring='1'] {
+  opacity: 0.92;
+}
+.partner-work[data-rank='near'],
+.partner-work[data-rank='star'] {
+  opacity: 1;
+}
+.partner-work[data-rank='away'] {
+  opacity: 0.13;
+}
+.partner-work:hover,
+.partner-work[data-chosen='true'] {
+  z-index: 1;
+  box-shadow:
+    0 0 0 3px rgb(var(--surface-4)),
+    0 0 0 6px rgb(var(--accent-ink)),
+    0 28px 54px -10px rgb(60 44 28 / 0.4);
+}
+.partner-work > * {
+  pointer-events: none;
+  animation: partner-work-in 700ms cubic-bezier(0.2, 0.9, 0.3, 1) both;
+  animation-delay: calc(var(--turn) * 26ms);
+}
+@keyframes partner-work-in {
+  from {
+    opacity: 0;
+    transform: scale(0.8);
+  }
+}
+
+/* What could be asked for. It stays on one line, whatever its language. */
+.partner-headline {
+  grid-area: headline;
+  justify-self: center;
+  display: flex;
+  align-items: center;
+  height: 1.3em;
+  margin-bottom: 26px;
+  font-size: min(60px, 5.4cqw, (100cqw - 72px) / var(--letters, 12));
+  font-weight: 650;
+  line-height: 1.3;
+  letter-spacing: -0.03em;
+  white-space: nowrap;
+  color: rgb(var(--fg-primary));
+  pointer-events: none;
+}
+.partner-headline-work {
+  width: 0;
+  height: 0.86em;
+  overflow: hidden;
+  border-radius: 0.15em;
+  background: #fff;
+  box-shadow:
+    0 0 0 1px rgb(60 44 28 / 0.06),
+    0 0.12em 0.34em -0.04em rgb(60 44 28 / 0.4);
+  transition:
+    width 480ms cubic-bezier(0.2, 0.9, 0.3, 1.12),
+    margin-left 480ms;
+}
+.partner-headline-work[data-in='true'] {
+  width: 1.45em;
+  margin-left: 0.24em;
+}
+.partner-headline-work[data-in='true'][data-kind='document'] {
+  width: 0.68em;
+}
+.partner-headline-work > * {
+  width: 1.45em;
+}
+.partner-headline-work[data-kind='document'] > * {
+  width: 0.68em;
+}
+
+/* —— home: the composer as a single line; its settings stand below it —— */
+.partner-home-composer {
+  grid-area: composer;
+  /* Its menus open over the large letters and the row below. */
+  position: relative;
+  z-index: 2;
+  min-width: 0;
+  /* The composer brings margins of its own; the line is as wide as the column. */
+  margin-inline: -20px;
+}
+.partner-home .workspace-composer {
+  padding-block: 0;
+}
+html[data-surface='partner'] .partner-home .composer-surface:is(*, :focus-within) {
+  /* Over the dog, which stands on it. */
+  position: relative;
+  z-index: 11;
+  display: grid;
+  grid-template: auto auto 34px / auto minmax(0, 1fr) auto auto;
+  column-gap: 2px;
+  align-items: end;
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+}
+.partner-home .composer-surface > :is(div, span) {
+  margin: 0;
+}
+/* The line itself, behind what is written and what is added to it. */
+html[data-surface='partner'] .partner-home .composer-surface::before {
+  content: '';
+  display: block;
+  position: static;
+  opacity: 1;
+  z-index: -1;
+  grid-area: 1 / 1 / 3 / -1;
+  align-self: stretch;
+  padding: 0;
+  /* The edge of glass it would be otherwise is cut out of it. */
+  mask: none;
+  border: 1px solid rgb(var(--border-default));
+  border-radius: 31px;
+  background: rgb(var(--surface-4));
+  box-shadow:
+    0 1px 2px rgb(60 44 28 / 0.05),
+    0 18px 44px -14px rgb(60 44 28 / 0.26);
+  transition: border-color 200ms;
+}
+html[data-surface='partner'] .partner-home .composer-surface:focus-within::before {
+  border-color: rgb(var(--accent-ink) / 0.4);
+}
+/* Files and pictures that go with it. */
+.partner-home .composer-surface > .space-y-1 {
+  grid-area: 1 / 1 / 2 / -1;
+  padding: 12px 18px 0;
+}
+.partner-home .composer-surface > .relative {
+  grid-area: 2 / 2;
+  padding-block: 13px;
+}
+/* There is more room for the lists of commands and files below than above. */
+.partner-home .composer-completions {
+  top: calc(100% + 4px);
+  bottom: auto;
+  max-height: min(340px, 46cqh);
+}
+.partner-home .composer-editor {
+  min-height: 34px;
+  max-height: 34cqh;
+  padding: 4px 6px;
+  font-size: 16px;
+}
+.partner-home .composer-surface :is(.partner-composer-footer, .partner-composer-footer > div) {
+  display: contents;
+}
+.partner-home .composer-context-toolbar {
+  grid-area: 3 / 1 / auto / 3;
+  align-self: end;
+  justify-self: start;
+  min-width: 0;
+  padding: 0 0 0 14px;
+}
+.partner-home .composer-context-toolbar button {
+  border-color: transparent;
+  background: none;
+}
+.partner-home .composer-context-toolbar button:hover {
+  background: rgb(var(--hover-bg));
+}
+.partner-home .partner-composer-footer__primary > * {
+  grid-area: 3 / 2 / auto / 4;
+  align-self: end;
+  justify-self: end;
+}
+.partner-home .partner-composer-footer__primary > :first-child {
+  grid-area: 2 / 1;
+  align-self: end;
+  padding: 14px 2px 14px 14px;
+}
+.partner-home [data-testid='partner-work-mode'] {
+  position: absolute;
+}
+.partner-home .partner-composer-footer__secondary > * {
+  grid-area: 2 / 3;
+  margin: 0 0 14px;
+}
+.partner-home .partner-composer-footer__secondary > :has(> .partner-model-selector) {
+  grid-area: 3 / 4;
+  align-self: end;
+  justify-self: end;
+  margin: 0 12px 0 0;
+}
+html[data-surface='partner']
+  .partner-home
+  .partner-composer-footer
+  :is(.partner-permission-selector, .partner-model-selector) {
+  height: 26px;
+  min-height: 26px;
+  font-size: 12px;
+}
+.partner-home .partner-permission-selector__compact {
+  font-size: 12px;
+}
+.partner-home .composer-surface .composer-send {
+  grid-area: 2 / 4;
+  width: 42px;
+  height: 42px;
+  margin: 0 10px 10px 6px;
+  transition: transform 180ms;
+}
+.partner-home .composer-surface .composer-send:not(:disabled):hover {
+  transform: scale(1.06);
+}
+.partner-home .composer-focus-light {
+  display: none;
+}
+/* Nothing round to sit on at the very end of the line. */
+.partner-home .kodax-dog-mascot {
+  right: 52px;
+}
+/* While something is suggested above, the empty line says how to take it. */
+.partner-home[style*='--example'] .composer-editor:has(> p:only-child > br:only-child)::before {
+  content: var(--example);
+}
+
+/* —— home: what to make, as small things that wake up under the pointer —— */
+.partner-home-more {
+  grid-area: more;
+}
+.partner-dock {
+  --size: 64px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 8px;
+  height: calc(var(--size) * 1.72 + 32px);
+  margin-top: 2px;
+}
+.partner-dock-item {
+  display: flex;
+  border-radius: 12px;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  width: calc(var(--size) * var(--swell) + 14px);
+  font-size: 13px;
+  line-height: 18px;
+  color: rgb(var(--fg-secondary));
+  transition:
+    width 140ms ease-out,
+    color 200ms;
+}
+.partner-dock-item:is(:hover, :focus-visible, [aria-pressed='true']) {
+  color: rgb(var(--fg-primary));
+}
+/* Reached with the keyboard, it grows as it does under the pointer. */
+.partner-dock-item:focus-visible {
+  --swell: 1.45 !important;
+}
+.partner-dock-item:disabled {
+  opacity: 0.45;
+}
+.partner-dock-item > svg {
+  width: calc(var(--size) * var(--swell));
+  height: calc(var(--size) * var(--swell));
+  overflow: visible;
+  filter: drop-shadow(0 1px 1px rgb(60 44 28 / 0.14)) drop-shadow(0 7px 9px rgb(60 44 28 / 0.16));
+  transition:
+    width 140ms ease-out,
+    height 140ms ease-out;
+}
+.partner-dock[data-away='true'] :is(.partner-dock-item, .partner-dock-item > svg) {
+  transition-duration: 420ms;
+  transition-timing-function: cubic-bezier(0.2, 1.2, 0.3, 1);
+}
+.partner-dock-item > span {
+  position: relative;
+  max-width: 9em;
+  white-space: nowrap;
+}
+.partner-dock-item[aria-pressed='true'] > span::after {
+  content: '';
+  position: absolute;
+  bottom: -9px;
+  left: calc(50% - 2px);
+  width: 4px;
+  height: 4px;
+  border-radius: 2px;
+  background: rgb(var(--accent-ink));
+}
+.partner-dock-item svg * {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.partner-dock-item
+  :is(.dock-deck-back, .dock-deck-next, .dock-deck-front, .dock-paper, .dock-table, .dock-slip) {
+  transition: transform 500ms cubic-bezier(0.2, 1.4, 0.35, 1);
+}
+.dock-deck-back {
+  transform: rotate(-9deg) translate(-4%, -2%);
+}
+.dock-deck-next {
+  transform: rotate(7deg) translate(4%, -5%);
+}
+[data-live='true'] .dock-deck-back {
+  transform: rotate(-19deg) translate(-17%, 0);
+}
+[data-live='true'] .dock-deck-next {
+  transform: rotate(17deg) translate(17%, -3%);
+}
+[data-live='true'] .dock-deck-waves {
+  animation: dock-run 3.4s linear infinite;
+}
+.dock-paper {
+  transform: rotate(-4deg);
+}
+.dock-table {
+  transform: rotate(3deg);
+}
+[data-live='true'] :is(.dock-paper, .dock-table) {
+  transform: scale(1.03);
+}
+.partner-dock-item svg .dock-ink {
+  transform-origin: left;
+}
+[data-live='true'] .dock-ink {
+  animation: dock-ink 3.4s cubic-bezier(0.3, 0, 0.3, 1) infinite;
+  animation-delay: calc(var(--n) * 0.24s);
+}
+[data-live='true'] .dock-cell {
+  animation: dock-cell 3.4s infinite;
+  animation-delay: calc(var(--n) * 0.13s);
+}
+.partner-dock-item svg .dock-bar {
+  transform-origin: bottom;
+}
+[data-live='true'] .dock-bar {
+  animation: dock-bar 3.4s cubic-bezier(0.2, 1.2, 0.4, 1) infinite;
+  animation-delay: calc(0.9s + var(--n) * 0.12s);
+}
+.dock-note {
+  transform: rotate(var(--tilt));
+}
+[data-live='true'] .dock-note {
+  animation: dock-note 3.4s cubic-bezier(0.2, 1.5, 0.4, 1) infinite;
+  animation-delay: calc(var(--n) * 0.36s);
+}
+.dock-join {
+  stroke-dasharray: 1;
+}
+[data-live='true'] .dock-join {
+  animation: dock-join 3.4s ease-in-out infinite;
+  animation-delay: calc(var(--n) * 0.36s);
+}
+.dock-slip {
+  transform: rotate(var(--tilt));
+}
+[data-live='true'] .dock-slip {
+  transform: translateY(-26%) rotate(calc(var(--tilt) * 1.7));
+}
+@keyframes dock-run {
+  to {
+    transform: translateX(-74px);
+  }
+}
+@keyframes dock-ink {
+  0% {
+    transform: scaleX(0);
+  }
+  14%,
+  84% {
+    transform: none;
+    opacity: 1;
+  }
+  94%,
+  100% {
+    transform: none;
+    opacity: 0;
+  }
+}
+@keyframes dock-cell {
+  0% {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+  8%,
+  86% {
+    opacity: 1;
+    transform: none;
+  }
+  96%,
+  100% {
+    opacity: 0;
+  }
+}
+@keyframes dock-bar {
+  0% {
+    transform: scaleY(0.12);
+  }
+  16%,
+  86% {
+    transform: none;
+  }
+  96%,
+  100% {
+    transform: scaleY(0.12);
+  }
+}
+@keyframes dock-note {
+  0% {
+    opacity: 0;
+    transform: scale(0.4);
+  }
+  13%,
+  86% {
+    opacity: 1;
+    transform: rotate(var(--tilt));
+  }
+  96%,
+  100% {
+    opacity: 0;
+    transform: rotate(var(--tilt));
+  }
+}
+@keyframes dock-join {
+  0% {
+    stroke-dashoffset: 1;
+  }
+  13%,
+  86% {
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+  96%,
+  100% {
+    stroke-dashoffset: 0;
+    opacity: 0;
+  }
+}
+/* A low window keeps the line and the row, and lets go of the air around them. */
+@container (max-height: 600px) {
+  .partner-dock {
+    --size: 50px;
+  }
+  .partner-headline {
+    margin-bottom: 18px;
+    font-size: min(42px, 5.4cqw, (100cqw - 72px) / var(--letters, 12));
+  }
+}
+html.dark[data-surface='partner'] :is(.partner-work, .partner-headline-work) {
+  filter: brightness(0.88);
   box-shadow:
     0 0 0 1px rgb(255 255 255 / 0.08),
-    0 14px 36px rgb(0 0 0 / 0.4);
+    0 22px 40px -12px rgb(0 0 0 / 0.6);
 }
-html.q-minimal .partner-stage *,
-html.q-minimal .partner-stage ::after {
+html.dark[data-surface='partner'] .partner-work:is(:hover, [data-chosen='true']) {
+  filter: none;
+  box-shadow:
+    0 0 0 3px rgb(var(--surface)),
+    0 0 0 6px rgb(var(--accent-ink)),
+    0 28px 54px -10px rgb(0 0 0 / 0.7);
+}
+html.q-minimal .partner-home-grid *,
+html.q-minimal .partner-home-grid ::before {
   transition: none;
   animation: none;
 }
 @media (prefers-reduced-motion: reduce) {
-  .partner-stage * {
+  .partner-home-grid :is(*, ::before) {
     transition: none;
     animation: none;
   }
@@ -4124,53 +4366,6 @@ body:has(.board-print),
   width: min(100%, 760px);
   opacity: 0.3;
   mask-image: linear-gradient(#000 40%, transparent);
-}
-.paper-board {
-  position: relative;
-  height: 100%;
-  background: radial-gradient(circle, rgb(128 128 128 / 0.28) 0.5px, transparent 0.7px) 0 0 / 2.6cqw
-    2.6cqw;
-}
-.paper-step,
-.paper-note {
-  position: absolute;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  text-align: center;
-  line-height: 1.3;
-  color: #1f2937;
-}
-.paper-step {
-  border: 1px solid #6c97e6;
-  border-radius: 1.2cqw;
-  background: #e8f0ff;
-}
-.paper-step[data-end='true'] {
-  border-radius: 99px;
-  background: #cfe0ff;
-}
-.paper-step--decision {
-  border: 0;
-  background: none;
-}
-.paper-step--decision::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background: #f0b860;
-  clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
-}
-.paper-step--decision > span {
-  position: relative;
-}
-.paper-note {
-  top: 36cqw;
-  width: 20cqw;
-  height: 13cqw;
-  padding: 1.4cqw;
-  border-radius: 2px;
-  box-shadow: 0 0.5cqw 1.4cqw rgb(20 28 40 / 0.1);
 }
 /* Out of the way while something is being moved or drawn. */
 .board-stage[data-active='true'] .slides-float {

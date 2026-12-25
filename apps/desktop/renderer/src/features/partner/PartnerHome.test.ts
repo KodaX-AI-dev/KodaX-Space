@@ -97,13 +97,25 @@ createRoot(document.getElementById('root')).render(<I18nProvider><SpaceExtension
     await page.goto('https://starter.test');
     await page.addScriptTag({ content: bundle.outputFiles[0]!.text });
     const kinds = page.getByTestId('partner-kinds');
-    const cards = page.getByTestId('partner-starter-tasks');
+    const below = page.getByTestId('partner-home-more');
+    const more = page.getByTestId('partner-dock-more');
+    const others = page.getByTestId('partner-starter-tasks');
     const picker = page.getByTestId('slide-template-picker');
     const attached = page.getByTestId('slide-template-chip');
     const composer = page.getByTestId('composer-input');
     const kind = (name: string) => kinds.getByRole('button', { name });
-    const task = (name: string) => cards.getByRole('button', { name });
     const pressed = (button: ReturnType<typeof kind>) => button.getAttribute('aria-pressed');
+    /** Without the page's styles its pictures lie over what is to be pressed. */
+    const press = (button: ReturnType<typeof kind>) => button.dispatchEvent('click');
+    /** One of those that are kept together in the last thing of the row. */
+    const chooseOther = async (name: string): Promise<void> => {
+      if ((await others.count()) === 0) await press(more);
+      await press(others.getByRole('button', { name }));
+    };
+    const isNothingChosen = () =>
+      page.waitForFunction(
+        () => !document.querySelector('[data-testid="partner-kinds"] [aria-pressed="true"]'),
+      );
     const lastExpert = async (): Promise<unknown> => {
       const calls = await page.evaluate(() => Reflect.get(window, 'calls'));
       return calls
@@ -116,7 +128,7 @@ createRoot(document.getElementById('root')).render(<I18nProvider><SpaceExtension
           document.querySelector('[data-testid="composer-input"]')!.textContent!.includes(value),
         text,
       );
-      await cards.getByRole('status').waitFor({ state: 'detached' });
+      await below.getByRole('status').waitFor({ state: 'detached' });
     };
     const chip = page.getByTestId('partner-expert-chip');
     const expectExpert = async (id: string | null): Promise<void> => {
@@ -134,41 +146,45 @@ createRoot(document.getElementById('root')).render(<I18nProvider><SpaceExtension
     };
 
     // The home names results, not experts.
+    await press(more);
     assert.doesNotMatch(
-      (await kinds.innerText()) + (await cards.innerText()),
+      (await kinds.innerText()) + (await others.innerText()),
       /专家|文档处理|数据分析及可视化/,
     );
+    await page.keyboard.press('Escape');
 
-    // What could be asked for is shown in the empty line, which stays empty.
+    // What could be asked for stands above the line, which stays empty.
     const example = (text: string) =>
       page.waitForFunction(
         (value) =>
           document
-            .querySelector<HTMLElement>('.partner-home')!
-            .style.getPropertyValue('--example')
+            .querySelector('[data-testid="partner-headline"]')!
+            .getAttribute('data-text')!
             .includes(value),
         text,
       );
-    for (const [button, id, text] of [
-      [kind('做表格'), null, '报销单'],
-      [kind('写文档'), null, '门店巡检报告'],
-      [kind('读材料'), 'knowledge-synthesis', '比对两版合同'],
-      [task('整理会议纪要'), 'meeting-minutes', '周会的记录'],
-      [kind('做表格'), null, '报销单'],
+    for (const [name, id, text] of [
+      ['做表格', null, '推广预算表'],
+      ['写文档', null, '三季度工作汇报'],
+      ['读材料', 'knowledge-synthesis', '比对两版合同'],
+      ['整理会议纪要', 'meeting-minutes', '周会的记录'],
+      ['做表格', null, '推广预算表'],
     ] as const) {
-      await button.click();
+      if (id === null) await press(kind(name));
+      else await chooseOther(name);
+      const button = id === null ? kind(name) : more.filter({ hasText: name });
       await button.and(page.locator('[aria-pressed="true"]')).waitFor();
       await page.mouse.move(0, 0);
       await example(text);
       await expectExpert(id);
       assert.equal(await composer.innerText().then((words) => words.trim()), '');
     }
-    assert.equal(await page.locator('[aria-pressed="true"][title]').count(), 1);
+    assert.equal(await kinds.locator('[aria-pressed="true"]').count(), 1);
     // The same again undoes it, and so does taking its expert away.
-    await kind('做表格').click();
+    await press(kind('做表格'));
     await expectExpert(null);
     assert.equal(await pressed(kind('做表格')), 'false');
-    await task('整理会议纪要').click();
+    await chooseOther('整理会议纪要');
     await chip.waitFor();
     await chip
       .locator('..')
@@ -176,27 +192,28 @@ createRoot(document.getElementById('root')).render(<I18nProvider><SpaceExtension
       .first()
       .click();
     await expectExpert(null);
-    await page.waitForFunction(() => !document.querySelector('[aria-pressed="true"][title]'));
+    await isNothingChosen();
 
     // A deck: the request waits while its look is chosen, and is still there when that is given up.
-    await kind('做 PPT').click();
+    await press(kind('做 PPT'));
     await kind('做 PPT').and(page.locator('[aria-pressed="true"]')).waitFor();
     await composer.fill('三季度复盘，给董事会看');
     await composer.press('Enter');
     await picker.waitFor();
     assert.equal(await picker.getByRole('radio').count(), 8);
-    assert.match(await picker.getByRole('radio').last().innerText(), /三季度复盘/);
+    // Covers are drawn once they come near; the words are on every one of them.
+    await picker.getByRole('radio').first().getByText('三季度复盘').first().waitFor();
     await picker.press('Escape');
     await picker.waitFor({ state: 'detached' });
     assert.equal(await composer.innerText(), '三季度复盘，给董事会看');
     // Without a word typed, the example is what is asked for.
     await composer.fill('');
     await composer.press('Enter');
-    await picker.getByText('做一份三季度经营复盘，给管理层看').waitFor();
+    await picker.getByText('做一份三季度经营复盘', { exact: true }).waitFor();
     await picker.press('Escape');
     // Words that ask for one do, whatever has been chosen; others go straight out.
-    await kind('做 PPT').click();
-    await page.waitForFunction(() => !document.querySelector('[aria-pressed="true"][title]'));
+    await press(kind('做 PPT'));
+    await isNothingChosen();
     await composer.fill('做一份年会的 PPT');
     await composer.press('Enter');
     await picker.getByRole('radio', { name: '作品集' }).click();
@@ -208,10 +225,10 @@ createRoot(document.getElementById('root')).render(<I18nProvider><SpaceExtension
     await draftHas('做一份年会的 PPT');
     await page.getByRole('alert').getByText('暂无已配置服务商').waitFor();
     // Another kind has no use for a template.
-    await kind('写文档').click();
+    await press(kind('写文档'));
     await attached.waitFor({ state: 'detached' });
-    await kind('写文档').click();
-    await page.waitForFunction(() => !document.querySelector('[aria-pressed="true"][title]'));
+    await press(kind('写文档'));
+    await isNothingChosen();
     assert.equal(await composer.innerText(), '做一份年会的 PPT');
     // The composer takes focus and places its caret on the next frame.
     await page.evaluate(
@@ -227,19 +244,19 @@ createRoot(document.getElementById('root')).render(<I18nProvider><SpaceExtension
     await page.evaluate(() => {
       Reflect.set(window, 'fail', true);
     });
-    await task('调研一个主题').click();
-    await cards.getByRole('alert').waitFor();
+    await chooseOther('调研一个主题');
+    await below.getByRole('alert').waitFor();
     assert.equal(await composer.innerText(), before);
     await page.evaluate(() => {
       Reflect.set(window, 'fail', false);
       Reflect.set(window, 'hold', true);
     });
-    await task('调研一个主题').click();
+    await chooseOther('调研一个主题');
     await page.waitForFunction(() => !!Reflect.get(window, 'release'));
-    assert.equal(await task('起草一封邮件').isDisabled(), true);
+    assert.equal(await kind('写文档').isDisabled(), true);
     await page.getByRole('button', { name: '换项目' }).dispatchEvent('click');
     await page.evaluate(() => Reflect.get(window, 'release')());
-    await cards.getByRole('status').waitFor({ state: 'detached' });
+    await below.getByRole('status').waitFor({ state: 'detached' });
     assert.equal(await composer.innerText(), before);
     const requests = await page.evaluate(() => Reflect.get(window, 'calls'));
     assert.ok(!requests.some((call: { channel: string }) => call.channel === 'session.send'));

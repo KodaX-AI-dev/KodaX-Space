@@ -23,6 +23,7 @@ test('Partner uses its selected expert default in Agent mode and retains shell t
   const { space } = await launchRealSdkSpace(`beta1-expert-${Date.now()}`, provider.url);
   try {
     await space.page.getByRole('button', { name: 'Partner', exact: true }).click();
+    await space.page.getByTestId('partner-dock-more').click();
     await space.page
       .getByTestId('partner-starter-tasks')
       .getByRole('button', { name: /Polish your writing/ })
@@ -55,6 +56,7 @@ test('Partner uses its selected expert default in Agent mode and retains shell t
     await expect(space.page.getByTestId('partner-work-mode')).toHaveText('Agent');
     // Revisit a cached idle Session; its foreground subscription must be restored too.
     await space.page.getByRole('button', { name: 'New', exact: true }).click();
+    await space.page.getByTestId('partner-dock-more').click();
     await space.page
       .getByTestId('partner-starter-tasks')
       .getByRole('button', { name: /Polish your writing/ })

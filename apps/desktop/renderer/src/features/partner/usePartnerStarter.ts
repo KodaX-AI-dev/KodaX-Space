@@ -1,5 +1,5 @@
 // Choosing what to make on the Partner home: binds whatever expert does that work. The composer
-// stays the user's own; what could be asked for is only shown in it (see `PartnerStage.tsx`).
+// stays the user's own; what could be asked for is only shown in it (see `PartnerOrbit.tsx`).
 
 import { useEffect, useRef, useState } from 'react';
 import type { SpaceExpertDefinitionT } from '@kodax-space/space-ipc-schema';

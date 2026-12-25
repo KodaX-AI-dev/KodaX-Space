@@ -20,9 +20,9 @@ export const BoardsView = onDemand(() =>
   import('../boards/BoardsView.js').then((file) => file.BoardsView),
 );
 
-export const PartnerStage = onDemand(
-  () => import('./PartnerStage.js').then((file) => file.PartnerStage),
-  <div className="partner-stage" aria-hidden />,
+export const PartnerOrbit = onDemand(
+  () => import('./PartnerOrbit.js').then((file) => file.PartnerOrbit),
+  <div className="partner-headline" aria-hidden />,
 );
 export const PartnerTemplatesPage = onDemand(() =>
   import('./PartnerTemplatesPage.js').then((file) => file.PartnerTemplatesPage),

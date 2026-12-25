@@ -2,16 +2,21 @@
 // It only labels a preview: when nothing usable is found the sample keeps its own title.
 
 import { create } from 'zustand';
+import type { BoardTemplateId } from '../boards/templates/index.js';
+import type { DocTemplateId } from '../docs/templates/index.js';
+import type { SheetTemplateId } from '../sheets/templates/index.js';
 import type { SlideTemplateId } from '../slides/templates/index.js';
 import type { PartnerOfficeTaskId } from './partnerOfficeTasks.js';
 
-/** The request shown in the empty line. Enter sends it; typing makes it go away. */
-export interface HomeExample {
-  readonly text: string;
-  readonly kind: PartnerOfficeTaskId | null;
-  /** The template it was written for. */
-  readonly deck?: SlideTemplateId;
-}
+/** The request shown above the empty line. Enter sends it; typing makes it go away. */
+export type HomeExample = { readonly text: string } & (
+  | { readonly kind: 'review' | null }
+  // With the template it was written for.
+  | { readonly kind: 'slides'; readonly id: SlideTemplateId }
+  | { readonly kind: 'document'; readonly id: DocTemplateId }
+  | { readonly kind: 'spreadsheet'; readonly id: SheetTemplateId }
+  | { readonly kind: 'whiteboard'; readonly id: BoardTemplateId }
+);
 
 /** What the stage follows. Kept apart: neither typing nor pointing may redraw the whole page. */
 export const useHomeStage = create<{

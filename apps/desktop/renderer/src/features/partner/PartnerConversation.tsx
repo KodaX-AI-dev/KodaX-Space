@@ -8,7 +8,7 @@
 import { useAppStore } from '../../store/appStore.js';
 import { ConversationStreamV2 } from '../../shell/ConversationStreamV2.js';
 import { BottomBar } from '../../shell/BottomBar.js';
-import { PartnerHomeSections, PartnerHomeTitle, PartnerKindTabs } from './PartnerHome.js';
+import { PartnerHomeSections, PartnerHomeTitle } from './PartnerHome.js';
 import { showHomeDraft, useHomeStage } from './homeTopic.js';
 import {
   BoardTemplateDialog,
@@ -25,6 +25,7 @@ export function PartnerConversation(): JSX.Element {
   const home = currentSessionId === null;
   const hasExample = useHomeStage((state) => state.example !== null);
   const { picking, submit, start, cancel } = usePartnerSubmit();
+  const example = picking?.example;
   const files = useHomeStage((state) => state.files);
   return (
     <div
@@ -35,7 +36,6 @@ export function PartnerConversation(): JSX.Element {
         {home ? <PartnerHomeTitle /> : <ConversationStreamV2 key={currentSessionId} />}
         <div className={home ? 'partner-home-composer' : 'mx-auto w-full max-w-[784px] shrink-0'}>
           <BottomBar
-            header={home ? <PartnerKindTabs starter={starter} /> : undefined}
             onDraftChange={showHomeDraft}
             onSubmit={home ? submit : undefined}
             standIn={home && hasExample}
@@ -46,7 +46,7 @@ export function PartnerConversation(): JSX.Element {
       {home && picking?.work === 'slides' && (
         <PartnerTemplatePicker
           request={picking.request}
-          first={picking.example?.deck}
+          first={example?.kind === 'slides' ? example.id : undefined}
           named={picking.own}
           onStart={(template) => start({ work: 'slides', template })}
           onClose={cancel}
@@ -55,6 +55,7 @@ export function PartnerConversation(): JSX.Element {
       {home && picking?.work === 'document' && (
         <DocTemplateDialog
           request={picking.request}
+          first={example?.kind === 'document' ? example.id : undefined}
           named={picking.own}
           onUse={(template) => start({ work: 'document', template })}
           onClose={cancel}
@@ -63,6 +64,7 @@ export function PartnerConversation(): JSX.Element {
       {home && picking?.work === 'spreadsheet' && (
         <SheetTemplateDialog
           request={picking.request}
+          first={example?.kind === 'spreadsheet' ? example.id : undefined}
           named={picking.own}
           files={files.filter((name) => /\.(?:xlsx|xlsm|xls|csv|tsv)$/i.test(name))}
           onUse={(template) => start({ work: 'spreadsheet', template })}
@@ -72,6 +74,7 @@ export function PartnerConversation(): JSX.Element {
       {home && picking?.work === 'whiteboard' && (
         <BoardTemplateDialog
           request={picking.request}
+          first={example?.kind === 'whiteboard' ? example.id : undefined}
           named={picking.own}
           onUse={(template) => start({ work: 'whiteboard', template })}
           onClose={cancel}

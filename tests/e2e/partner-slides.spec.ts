@@ -30,11 +30,13 @@ test('make a deck, point at one title, change only it, save as PPTX', async () =
     await mkdir(SHOTS, { recursive: true });
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.getByRole('button', { name: 'Partner', exact: true }).click();
-    // An empty line stands for the example in it; that is asked for by Return, not written there.
+    // An empty line stands for the example above it; Return asks for that one.
     const picker = page.getByTestId('slide-template-picker');
-    await expect(page.locator('.partner-reel-page').first()).toBeVisible();
+    await page.getByTestId('partner-kinds').getByRole('button', { name: 'Make slides' }).hover();
+    const headline = page.getByTestId('partner-headline');
+    await expect(headline).toHaveAttribute('data-text', 'Review the third quarter');
     await page.getByTestId('composer-input').press('Enter');
-    await expect(picker).toContainText('A third quarter review for the leadership team');
+    await expect(picker).toContainText('Review the third quarter');
     await picker.press('Escape');
     await expect(page.getByTestId('composer-input')).toHaveText('');
     await page.getByTestId('partner-kinds').getByRole('button', { name: 'Make slides' }).click();
