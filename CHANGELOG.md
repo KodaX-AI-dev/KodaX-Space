@@ -14,6 +14,24 @@ KodaX-Space is the Electron desktop client for the [KodaX SDK](https://github.co
 
 ## [Unreleased]
 
+## [0.2.0-alpha.6] - 2026-12-24
+
+This prerelease pairs Space with `@kodax-ai/kodax@0.8.0-alpha.6` (`kodax/2` revision 11). [v0.1.47](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.47) remains the stable release.
+
+### Changed
+
+- Task Dock keeps open plan items and running child Agents visible alongside the latest three completed items and finished Agents. Expand older entries independently. Background commands also keep the latest three finished entries visible.
+- Background command logs refresh while open and follow new output when scrolled to the end. Scroll up to read earlier output. The viewer refreshes once the command finishes to show its final output.
+- The context gauge uses the effective auto-compaction threshold for its 70% and 90% warnings. The breakdown shows both the model window and the threshold.
+
+### Fixed
+
+- The updated SDK preserves copyable Unix file metadata and ACLs during trusted text replacement. Replacement files also clear inherited ACLs when the original had none. [KodaX 0.8.0-alpha.6](https://github.com/icetomoyo/KodaX/releases/tag/v0.8.0-alpha.6)
+
+### Documentation
+
+- Updated in-app `space_manual` topics and the Chinese user manual for Task Dock, background logs and the context gauge. The SDK supplies the refreshed `kodax_manual` and the underlying mechanism topics. [User manual](https://github.com/KodaX-AI-dev/KodaX-Space/blob/v0.2.0-alpha.6/docs/USER_MANUAL.zh-CN.md) · [Release record](https://github.com/KodaX-AI-dev/KodaX-Space/blob/v0.2.0-alpha.6/docs/releases/v0.2.0-alpha.6-release-readiness.md)
+
 ## [0.2.0-alpha.5] - 2026-12-24
 
 This prerelease pairs Space with `@kodax-ai/kodax@0.8.0-alpha.5` (`kodax/2` revision 11). [v0.1.47](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.47) remains the stable release.

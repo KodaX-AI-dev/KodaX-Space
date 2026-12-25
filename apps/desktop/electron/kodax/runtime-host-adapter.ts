@@ -57,8 +57,10 @@ import {
   onProviderCredentialInvalidation,
 } from '../providers/credential-invalidation.js';
 import path from 'node:path';
+import { tmpdir } from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { readLogTail } from '../diagnostics/log-collection.js';
 
 import type {
   KodaXClientHostAuthorization,
@@ -820,6 +822,8 @@ type RuntimeProviderCredentialResolver = (
   context?: RuntimeScopedCredentialRequest,
 ) => Promise<string | undefined>;
 
+const DARWIN_RUNTIME_DAEMON_TMPDIR = '/tmp';
+
 export async function withDarwinRuntimeDaemonTmpdir<T>(
   platform: NodeJS.Platform,
   operation: () => Promise<T>,
@@ -831,7 +835,7 @@ export async function withDarwinRuntimeDaemonTmpdir<T>(
   // TMPDIR can overflow once KodaX appends the scoped daemon endpoint filename.
   // Keep the SDK default endpoint (required for auto-start), but compute and
   // spawn it under the canonical short /tmp alias.
-  env.TMPDIR = '/tmp';
+  env.TMPDIR = DARWIN_RUNTIME_DAEMON_TMPDIR;
   try {
     return await operation();
   } finally {
@@ -5138,6 +5142,33 @@ export class RuntimeHostAdapter {
       ...(shellId !== undefined ? { shellId } : {}),
     });
     return { stopped: result.stopped };
+  }
+
+  async readBackgroundLog(sessionId: string, shellId: string): Promise<{
+    text: string;
+    truncated: boolean;
+  }> {
+    const observation = this.observations.get(sessionId);
+    const shell = observation && this.isObserving(observation)
+      ? observation.productView?.view.backgroundShells?.find(({ id }) => id === shellId)
+      : undefined;
+    if (!shell?.outputFile || !path.isAbsolute(shell.outputFile)) {
+      throw new Error('Background command log is unavailable for this session.');
+    }
+    const relativePath = path.basename(shell.outputFile);
+    const logDirectory = path.dirname(shell.outputFile);
+    const allowedDirectories = process.platform === 'darwin'
+      ? [tmpdir(), DARWIN_RUNTIME_DAEMON_TMPDIR]
+      : [tmpdir()];
+    const root = allowedDirectories.find((directory) => path.relative(directory, logDirectory) === '');
+    if (!root || !/^kodax-bg-\d+-[a-z0-9]{0,6}\.log$/.test(relativePath)) {
+      throw new Error('Background command log is outside the local SDK log location.');
+    }
+    const tail = await readLogTail({ root, relativePath }, 65_536);
+    if (!observation || !this.isObserving(observation)) {
+      throw new Error('Background command log is unavailable for this session.');
+    }
+    return tail;
   }
 
   /** G02: List Host-owned schedules for a Session. */

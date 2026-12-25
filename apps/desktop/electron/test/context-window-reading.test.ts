@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { I18nProvider } from '../../renderer/src/i18n/I18nProvider.js';
+import { ContextWindowIndicator } from '../../renderer/src/shell/ContextWindowIndicator.js';
+import { useAppStore } from '../../renderer/src/store/appStore.js';
 import {
   isEstimatedContextInput,
   resolveActiveInputReading,
@@ -7,6 +12,28 @@ import {
   resolveContextWindowReading,
   resolveProviderReportedTokens,
 } from '../../renderer/src/shell/contextWindowReading.js';
+
+test('the context gauge warns at 70% and 90% of the effective compaction threshold', (t) => {
+  const initial = useAppStore.getInitialState();
+  const original = { ...initial };
+  t.after(() => Object.assign(initial, original));
+  // The desktop fallback requests compaction at 150k tokens for the default 200k window.
+  for (const [tokens, tone] of [
+    [104_999, 'ok'],
+    [105_000, 'warn'],
+    [134_999, 'warn'],
+    [135_000, 'danger'],
+  ] as const) {
+    Object.assign(initial, { currentSessionId: 's', tokensBySession: { s: { tokens } } });
+    const gauge = renderToStaticMarkup(
+      createElement(I18nProvider, null, createElement(ContextWindowIndicator)),
+    );
+    assert.ok(
+      gauge.includes(`--cw-level:rgb(var(--${tone}))`),
+      `${tokens} tokens should use ${tone}`,
+    );
+  }
+});
 
 test('Runtime-derived readings retain their approximate marker', () => {
   assert.equal(isEstimatedContextInput('budget', 'run', 'api'), true);

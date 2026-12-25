@@ -1,6 +1,6 @@
 # Space builtin skill maintenance
 
-> 2026-12-24 · [Space 0.2.0-alpha.5](releases/v0.2.0-alpha.5-release-readiness.md) 使用 KodaX 0.8.0-alpha.5（kodax/2 revision 11）。仍随包分发 18 个内置 Skill。快速档选择由 Space 处理，知识库入库默认关闭快速档，语义 Lint 在可用时默认开启。
+> 2026-12-24 · [Space 0.2.0-alpha.6](releases/v0.2.0-alpha.6-release-readiness.md) 使用 KodaX 0.8.0-alpha.6 (kodax/2 revision 11)。应用随包分发 18 个内置 Skill。`space_manual` 提供桌面操作说明并继承 SDK 机制主题，`kodax_manual` 由 SDK 提供。
 
 > 2026-12-23 版本基线：Space `0.2.0-alpha.4` / Registry SDK `0.8.0-alpha.4`（内置 Skill 集合不变，随包仍为 18 个）。打包解包策略升级后，内置 Skill 及其脚本所需纯 JS 包（`yaml`、`fflate`、`jszip`、`pngjs`、`fast-xml-parser`、`pptxgenjs`）改为在 `afterPack` 中以单文件 esbuild bundle 落盘于 `app.asar.unpacked/node_modules`，仍由 `npm run skills:check`、`consolidate-unpacked-deps.test.mjs` 与 `smoke-pack` 校验完整性。发布门见 [0.2.0-alpha.4 发布记录](releases/v0.2.0-alpha.4-release-readiness.md)；下方记录保留原语境。
 
@@ -161,15 +161,15 @@ KodaX Space. Use a redistributable implementation or obtain explicit
 redistribution permission before adding equivalent builtin skills.
 
 F137 plans independent Chinese-first `docx`, `pdf`, `xlsx`, and `pptx`
-implementations for `v0.2.15`, bound as one Space document Host Tool for Coder and Partner. Their design starts from Space's own document
+implementations for `v1.5.0` (moved from `v0.2.15`), bound as one Space document Host Tool for Coder and Partner. Their design starts from Space's own document
 contracts and public format/library documentation; a later capability-only
 comparison is recorded without copying or translating proprietary prompts,
 code, examples, assets, tests, or structure. GA uses bounded Worker/child-process
 inspection and execution, cancellable jobs, and truthful validation while
 delivering complete format workflows. F137 owns reusable native PPTX mechanics;
-F129 later reuses them for Studio and target-Office verification. Adapter-backed
+F129 (`v1.6.0`) later reuses them for Studio and target-Office verification. Adapter-backed
 OCR/recalculation/render operations remain unavailable only when their adapters
-or functional/fidelity fixtures do not qualify; the post-v0.5.x F138 OS sandbox
+or functional/fidelity fixtures do not qualify; the `post-v1.x` F138 OS sandbox
 is not a prerequisite. First-party authored sources are kept separate from
 generated builtin snapshots. See
-[the v0.2.15 design](features/v0.2.15.md).
+[the v1.5.0 design](features/v1.5.0.md).

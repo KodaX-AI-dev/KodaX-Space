@@ -2,13 +2,35 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildAgentStatuses,
+  partitionTaskDockAgents,
   scopeAgentActorSnapshotToCurrentTurn,
+  type AgentStatusViewModel,
 } from '../../renderer/src/shell/agentStatusProjection.js';
 import { messages, type MessageKey } from '../../renderer/src/i18n/messages.js';
 import type { AgentActorTreeSnapshotT, SessionProductItem } from '@kodax-space/space-ipc-schema';
 import { productToolCalls } from '../../renderer/src/features/session/productTools.js';
 
 type Status = Parameters<typeof buildAgentStatuses>[0];
+
+test('Task Dock folds only finished child agents beyond the first three', () => {
+  const agent = (id: string, state: AgentStatusViewModel['state']): AgentStatusViewModel => ({
+    id,
+    title: id,
+    state,
+  });
+  const root = agent('/root', 'completed');
+  const active = agent('/root/active', 'active');
+  const waiting = agent('/root/waiting', 'waiting');
+  const finished = [
+    agent('/root/latest', 'completed'),
+    agent('/root/failed', 'error'),
+    agent('/root/interrupted', 'interrupted'),
+    agent('/root/earliest', 'completed'),
+  ];
+  const { visible, overflow } = partitionTaskDockAgents([root, active, ...finished, waiting]);
+  assert.deepEqual(visible, [root, active, ...finished.slice(0, 3), waiting]);
+  assert.deepEqual(overflow, finished.slice(3));
+});
 
 test('Runtime root state never overrides the active managed worker', () => {
   const agents = buildAgentStatuses(

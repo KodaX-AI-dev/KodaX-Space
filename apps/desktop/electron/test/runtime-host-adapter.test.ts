@@ -1,5 +1,7 @@
 import type { RuntimeExitSettlement } from '../kodax/runtime-host-adapter.js';
 import assert from 'node:assert/strict';
+import { appendFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { afterEach, beforeEach } from 'node:test';
 
@@ -10709,6 +10711,43 @@ test('a disconnected compaction marker cannot keep a fresh terminal observation 
   assert.deepEqual(second.calls.observed, ['s_compaction_reconnect']);
   assert.equal(second.calls.observationCloses, 1);
   await adapter.close();
+});
+
+test('background log reads follow the selected Host shell and return bounded current output', async () => {
+  const sessionId = 's_background_log';
+  const shellId = 'sh_background_log';
+  const log = path.join(tmpdir(), `kodax-bg-${Date.now()}-spacet.log`);
+  const fake = createFakeRuntime();
+  fake.sessions.add(sessionId);
+  const adapter = new RuntimeHostAdapter({
+    profileRoot: path.resolve('C:\\isolated-profile'),
+    runtimeFactory: async () => fake.runtime,
+    identityStore: testIdentityStore,
+  });
+  await writeFile(log, 'first line\n', { flag: 'wx' });
+  try {
+    await adapter.readSessionLiveSnapshot(sessionId, true);
+    fake.publishView(sessionId, { backgroundShells: [{
+      id: shellId, command: 'example', outputFile: log, status: 'running', startedAt: Date.now(),
+    }] });
+    assert.deepEqual(await adapter.readBackgroundLog(sessionId, shellId), {
+      text: 'first line\n', truncated: false,
+    });
+    await appendFile(log, 'x'.repeat(65_536));
+    assert.deepEqual(await adapter.readBackgroundLog(sessionId, shellId), {
+      text: 'x'.repeat(65_536), truncated: true,
+    });
+    await assert.rejects(adapter.readBackgroundLog(sessionId, 'wrong-shell'), /unavailable/);
+    await assert.rejects(adapter.readBackgroundLog('missing-session', shellId), /unavailable/);
+    fake.publishView(sessionId, { backgroundShells: [{
+      id: shellId, command: 'example', outputFile: path.join(tmpdir(), 'other.log'),
+      status: 'running', startedAt: Date.now(),
+    }] });
+    await assert.rejects(adapter.readBackgroundLog(sessionId, shellId), /outside/);
+  } finally {
+    await adapter.close();
+    await rm(log, { force: true });
+  }
 });
 
 test('an active context compaction retains observation until its canonical end', async () => {

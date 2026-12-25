@@ -735,6 +735,9 @@ test('the installed Host contract declares the core methods used by Space', () =
     'skill.resolve',
     'agent.registration.list',
     'actor.agents',
+    'actor.tree',
+    'actor.wait',
+    'stats.get',
     'workflow.start',
     'workflow.list',
     'workflow.get',
@@ -762,7 +765,7 @@ test('Space pins the same SDK in both manifests and verifies Registry or local c
   const lock = require('../../../../package-lock.json') as {
     packages: Record<string, { version?: string; resolved?: string; integrity?: string }>;
   };
-  const expected = '0.8.0-alpha.5';
+  const expected = '0.8.0-alpha.6';
   const rootPin = root.dependencies['@kodax-ai/kodax']!;
   const desktopPin = desktop.dependencies['@kodax-ai/kodax']!;
   assert.equal(INSTALLED_KODAX_VERSION, expected);

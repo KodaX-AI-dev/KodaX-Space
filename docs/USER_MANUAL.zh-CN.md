@@ -4,7 +4,7 @@
   <img src="../resources/icon.png" alt="KodaX Space 应用图标" width="96">
 </p>
 
-> 本手册适用于 [Space 0.2.0-alpha.5](releases/v0.2.0-alpha.5-release-readiness.md)，使用 KodaX 0.8.0-alpha.5（kodax/2 revision 11）。应用内可用 space_manual 查询操作步骤，用 kodax_manual 查询 SDK 和 CLI 机制。下方旧版说明保留当时的操作背景。
+> 本手册适用于 [Space 0.2.0-alpha.6](releases/v0.2.0-alpha.6-release-readiness.md)，使用 KodaX 0.8.0-alpha.6（kodax/2 revision 11）。应用内可用 space_manual 查询操作步骤，用 kodax_manual 查询 SDK 和 CLI 机制。下方旧版说明保留当时的操作背景。
 
 > 2026-12-22 预发布基线：**Space `0.2.0-alpha.2` / Registry SDK `@kodax-ai/kodax@0.8.0-alpha.3`（`kodax/2` revision 10）**。本版原样携带 `0.2.0-alpha.1`，只修复其后的五处问题，界面、快捷键与操作步骤均无变化，正文不改动；修复让正文已有的描述在边界情况下同样成立：Runtime 连接被替换后，已应答的权限弹窗与提问不会重新出现；向下读取中间消息时阅读位置保持不动、不会跳到最新消息，读完后仍停在原处；只有读者自己到达最新消息才恢复跟随。详见 [0.2.0-alpha.2 发布记录](releases/v0.2.0-alpha.2-release-readiness.md)。
 
@@ -586,6 +586,8 @@ Quick Ask 的临时 session 会尽力在关闭时清理。点击 Continue in Cod
 | 知识库（Wiki） | 左侧栏全覆盖工作面：本地 LLM Wiki 挂载、入库整理、Lint 与撤销   |
 
 Smart Popout Director 在首次出现 plan、diff 或 task 信号时自动打开一次对应面板。可在 Settings → Preferences 关闭。
+
+Task Dock 的 Plan 保留待处理、进行中和最近三项已完成事项。Agents 保留运行中的子 Agent 和最近三项已结束的子 Agent。更早的已完成事项与已结束的子 Agent 可分别展开。打开后台命令日志后，停留在末尾会跟随输出，向上滚动可继续阅读之前的内容。上下文量规按实际自动压缩阈值在 70% 和 90% 提示，展开可查看模型窗口上限。
 
 v0.1.44 的 Task Dock 以当前 Run 的 live activity 为准：活跃 Agent/Workflow 不会因较旧的 canonical snapshot 消失，结束后也不会被旧状态继续占位。Runtime 的 repo-intelligence trace 会投影到 Repointel 状态芯片，供你确认索引/检索活动；它不创建第二份 Runtime 状态。
 

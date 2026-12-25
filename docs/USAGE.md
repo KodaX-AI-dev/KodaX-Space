@@ -1,6 +1,6 @@
 # KodaX Space 运行与开发指南
 
-> 2026-12-24 · [Space 0.2.0-alpha.5](releases/v0.2.0-alpha.5-release-readiness.md) 使用 KodaX 0.8.0-alpha.5（kodax/2 revision 11）。在「设置 → 模型与服务商」选择快速档后，可通过 Quick Ask 检查模型切换。用 space_manual 查询桌面操作，用 kodax_manual 查询 SDK 和 CLI 行为。详见[用户手册](USER_MANUAL.zh-CN.md)。
+> 2026-12-24 · [Space 0.2.0-alpha.6](releases/v0.2.0-alpha.6-release-readiness.md) 使用 KodaX 0.8.0-alpha.6 (kodax/2 revision 11)。验证 Task Dock 时可打开后台命令日志，观察末尾跟随、向上滚动和命令结束后的最终输出。用 `space_manual` 查询桌面操作，用 `kodax_manual` 查询 SDK 和 CLI 行为。详见[用户手册](USER_MANUAL.zh-CN.md)。
 
 > 2026-12-23 预发布准备：版本基线更新为 Space `0.2.0-alpha.4`（跳过 `0.2.0-alpha.3` 以对齐 KodaX `0.8.0-alpha.4`），锁定 npm Registry `@kodax-ai/kodax@0.8.0-alpha.4`（`kodax/2` revision 11，五平台原生组件，`sha512-IKCPWE3K/z4C6ULw7A88qhSx5x0WjhtbgooEVs7w5MZ0e75lIKxCyziKJSFTQ7Jt8BoKQcO5oonJOlfT57554g==`）：Root、Desktop、两个 package 与 `package-lock.json` 统一为 `0.2.0-alpha.4`。tag `v0.2.0-alpha.4` 带预发布后缀（GitHub Release `prerelease=true`），最新正式版仍为 `v0.1.47`（KodaX `0.7.97`）。打包流程新增 `scripts/consolidate-unpacked-deps.mjs`（在 `scripts/after-pack.cjs` 中自动执行，由 `scripts/test/consolidate-unpacked-deps.test.mjs` 回归校验），将 real-Node 与 ASRT 纯 JS 解包依赖合并为单文件 bundle 并关闭 `asar.smartUnpack`；开发、测试与发布验证命令保持不变。发布门见 [0.2.0-alpha.4 发布记录](releases/v0.2.0-alpha.4-release-readiness.md)；下方 `0.2.0-alpha.2` 及更早记录保留原语境。
 

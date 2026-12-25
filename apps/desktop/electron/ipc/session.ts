@@ -1014,6 +1014,9 @@ export function registerSessionChannels(options: SessionChannelsOptions = {}): v
   registerChannel('session.stopBackground', async (input) => {
     return runtimeHostAdapter.stopBackground(input.sessionId, input.shellId);
   });
+  registerChannel('session.readBackgroundLog', (input) =>
+    runtimeHostAdapter.readBackgroundLog(input.sessionId, input.shellId),
+  );
   registerChannel('session.listSchedules', async (input) => {
     return runtimeHostAdapter.listSchedules(input.sessionId);
   });

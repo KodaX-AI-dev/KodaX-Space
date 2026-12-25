@@ -699,6 +699,13 @@ export const sessionStopBackgroundChannel = {
     .strict(),
 } as const;
 
+export const sessionReadBackgroundLogChannel = {
+  name: 'session.readBackgroundLog',
+  direction: 'invoke',
+  input: z.object({ sessionId: z.string().min(1).max(256), shellId: z.string().min(1).max(64) }).strict(),
+  output: z.object({ text: z.string().max(65_536), truncated: z.boolean() }).strict(),
+} as const;
+
 export const sessionScheduleItemSchema = z
   .object({
     id: z.string().min(1).max(64),

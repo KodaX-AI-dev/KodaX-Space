@@ -256,6 +256,7 @@ export {
   sessionPauseRunChannel,
   sessionResumeRunChannel,
   sessionStopBackgroundChannel,
+  sessionReadBackgroundLogChannel,
   sessionListSchedulesChannel,
   sessionDeleteScheduleChannel,
   sessionScheduleItemSchema,
