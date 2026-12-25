@@ -1774,7 +1774,10 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
                   )}
                 </div>
 
-                <BottomBar />
+                {/* Keep the draft mounted while the knowledge base takes over the conversation area. */}
+                <div className={activePopout === 'wiki' ? 'hidden' : 'contents'}>
+                  <BottomBar />
+                </div>
               </div>
             )}
 

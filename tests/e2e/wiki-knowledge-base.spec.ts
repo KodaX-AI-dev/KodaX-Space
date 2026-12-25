@@ -14,6 +14,26 @@ async function sha256File(filePath: string): Promise<string> {
   return createHash('sha256').update(bytes).digest('hex');
 }
 
+test('the full-cover knowledge base hides the conversation input and preserves its draft', async () => {
+  const space = await launchSpace(`wiki-composer-${Date.now()}`);
+  try {
+    const { page } = space;
+    const composer = page.getByTestId('composer-input');
+    await composer.fill('Question for the current conversation');
+
+    await page.getByTestId('sidebar-wiki-nav').click();
+    const wiki = page.getByTestId('popout-wiki');
+    await expect(wiki.getByTestId('wiki-panel')).toBeVisible();
+    await expect(composer).toBeHidden();
+
+    await wiki.getByRole('button', { name: 'Close popout' }).click();
+    await expect(composer).toBeVisible();
+    await expect(composer).toHaveText('Question for the current conversation');
+  } finally {
+    await space.close();
+  }
+});
+
 test('Q14 migrates seeded partner-kb.json at startup without mutating backup and renders migrated pages', async () => {
   test.setTimeout(90_000);
   const testId = `wiki-q14-migration-${Date.now()}`;
