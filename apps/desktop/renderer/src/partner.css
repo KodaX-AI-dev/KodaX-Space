@@ -145,6 +145,11 @@ html[data-surface='partner'] .space-shell .composer-surface:focus-within {
   border-color: rgb(var(--accent-ink) / 0.55);
   box-shadow: var(--partner-shadow);
 }
+/* No dog on the composer here, nor the switch for it in the title bar; Coder keeps both. */
+html[data-surface='partner'] :is(.kodax-dog-mascot, .kodax-dog-sprite-mascot),
+html[data-surface='partner'] .app-titlebar button:has(> .lucide-paw-print) {
+  display: none;
+}
 html[data-surface='partner'] .composer-send {
   border-radius: 999px;
 }
@@ -422,9 +427,7 @@ html[data-surface='partner'] .partner-home .composer-surface {
   box-shadow:
     0 1px 2px rgb(60 44 28 / 0.05),
     0 22px 50px -18px rgb(60 44 28 / 0.26);
-  /* Over the dog, which stands on it. */
   position: relative;
-  z-index: 11;
 }
 html[data-surface='partner'] .partner-home .composer-surface > :is(div, span) {
   margin: 0;
@@ -526,9 +529,6 @@ html[data-surface='partner']
 }
 .partner-home .composer-focus-light {
   display: none;
-}
-.partner-home .kodax-dog-mascot {
-  right: 34px;
 }
 /* While something is suggested above, the empty line says how to take it. */
 .partner-home[style*='--example'] .composer-editor:has(> p:only-child > br:only-child)::before {
