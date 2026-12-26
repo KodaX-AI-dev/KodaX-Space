@@ -23,6 +23,7 @@ Space 初始化共享 Host 时仍检查 `REQUIRED_HOST_METHODS`，其中包括�
 - 后台命令日志从当前会话中 Host 已登记的本机日志读取，打开后持续刷新，命令结束时读取最终输出。日志跟随由用户的滚动位置决定。上下文量规按有效自动压缩阈值在 70% / 90% 提示，明细同时展示模型窗口上限。
 - 更新后的 Linux / macOS 原生文本事务随 SDK 交付，应用内 `space_manual` 自动继承 SDK 的可复制扩展属性与 ACL 保留说明。
 - **2026-12-26 · F156 T8 验收闭环（Registry `0.8.0-alpha.6` / `kodax/2` rev 11）**：对照包内 `host-protocol.contract.json`（SHA-256 `445ce509b7157132aac38c542eb4d14245347e898164ff8a92f468720d06762f`）复核 `provenance.verification`、`eligibility.explicit`、`HostProtocolError` 映射与收据保留策略均一致；核心模块 Node 覆盖率达行 95.85% / 分支 88.57% / 函数 92.20%；未打包真实 Host E2E 30/30（含完整重启 3/3）与 Windows x64 打包版真实 Host E2E 14/14（`app.asar` SHA-256 `b43ee7c7c19d00991ff1c34d4d8857b7baf3ccdbe8b8f8a1a5de35129da95698`）均零重试一次通过，详见 [F156 验收指南](test-guides/FEATURE_156_v0.2.12_TEST_GUIDE.md)。KodaX `0.8.0` GA 正式发布时将随标准 GA 门禁复验。
+- **2026-12-26 · F157 T10/T11 验收闭环（Registry `0.8.0-alpha.6` / `kodax/2` rev 11）**：在同版包内契约（SHA-256 `445ce509b7157132aac38c542eb4d14245347e898164ff8a92f468720d06762f`）上完成 v7 首页卡片与应用菜单未打包真实 Host E2E 7/7 及 Windows x64 打包版 E2E 9/9（`app.asar` SHA-256 `5f2085bca1c7542d0e63160511213d7f0d3fd243fb3d7e56022e8b166d84197e`，含 T10 三包静态交付 2/2 与 T11 精确 Skill 联验 7/7：Coder/Partner 已有会话与无会话“新建并核对”各执行一次、目标替换/策略拒绝零执行且同包模板可用、禁用并卸载 v7 包后跨 Space + Host 完整重启自动单次 `input.get` 找回原 `runId` 且零重投），详见 [F157 测试指南](test-guides/FEATURE_157_v1.0.0_TEST_GUIDE.md)。macOS/Linux 打包实机与 KodaX `0.8.0` GA 正式发布时将随标准发布门禁例行复验。
 
 ## 2026-12-24 · Space `0.2.0-alpha.5` / Registry SDK `0.8.0-alpha.5`
 

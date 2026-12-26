@@ -2,7 +2,8 @@ import { expect, test } from '@playwright/test';
 import JSZip from 'jszip';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { launchSpace, type SpaceInstance } from './fixtures.js';
+import { closeElectronBounded, launchSpace, type SpaceInstance } from './fixtures.js';
+import { stopOwnedTestDaemon } from './fixture-daemon-cleanup.js';
 import { enableFinance, seedSkillSessions } from './skill-binding-fixture.js';
 import {
   createLocalSdkProvider,
@@ -10,7 +11,7 @@ import {
   waitSdkIdle,
 } from './sdk-provider-fixture.js';
 import { runIsolatedSdkProbe } from './sdk-runtime-probe.js';
-import { prepareProfile, runs, writeSkill } from './skill-sdk-fixture.js';
+import { prepareProfile, runs, watchSkillSocket, writeSkill } from './skill-sdk-fixture.js';
 
 const V7_PACK_ID = 'org.example.finance-v7';
 const SKILL_PROVIDER = 'org.example.finance';
@@ -446,8 +447,188 @@ test('F157 T9: no-session application menu Skill opens Create & Verify in Partne
       await waitSdkIdle(space, createdSessionId);
 
       expect(provider.requests).toEqual(['Partner 报销核实']);
+      expect(provider.lastMessages.match(/FINANCE_EXACT\[.*?\]/)?.[0]).toBe(
+        'FINANCE_EXACT[Partner 报销核实]',
+      );
+      expect(provider.lastMessages).not.toContain('PROJECT_SHADOW');
       expect(await runs(space, createdSessionId)).toHaveLength(1);
     },
     { partner: true },
   );
+});
+
+async function readHostHandshakeAndIdentity(
+  space: SpaceInstance,
+  expectedReceipt?: { readonly sessionId: string; readonly id: string; readonly runId: string },
+): Promise<{
+  readonly pid: number;
+  readonly runtimeId: string;
+  readonly protocol: string;
+  readonly revision: number;
+}> {
+  const { stdout } = await runIsolatedSdkProbe(
+    space,
+    `assert.equal(client.handshake.protocol, 'kodax/2');
+     assert.ok(client.handshake.revision >= 11, 'Expected kodax/2 revision >= 11');
+     assert.ok(client.handshake.methods.includes('skill.resolve'));
+     assert.ok(client.handshake.methods.includes('input.submit'));
+     assert.ok(client.handshake.methods.includes('input.get'));
+     if (process.env.EXPECTED_SKILL_RECEIPT) {
+       const { sessionId, id, runId } = JSON.parse(process.env.EXPECTED_SKILL_RECEIPT);
+       const { input } = await client.call('input.get', { sessionId, inputId: id });
+       assert.equal(input.id, id);
+       assert.equal(input.state, 'submitted');
+       assert.equal(input.runId, runId);
+     }
+     process.stdout.write(JSON.stringify({
+       pid: descriptor.pid,
+       runtimeId: client.handshake.host.id,
+       protocol: client.handshake.protocol,
+       revision: client.handshake.revision,
+     }));`,
+    expectedReceipt ? { EXPECTED_SKILL_RECEIPT: JSON.stringify(expectedReceipt) } : {},
+    15_000,
+  );
+  return JSON.parse(stdout) as {
+    readonly pid: number;
+    readonly runtimeId: string;
+    readonly protocol: string;
+    readonly revision: number;
+  };
+}
+
+test('F157 T11: v7 home card Skill submission recovers original receipt across full Space and Host restart after v7 pack removal without resubmission', async () => {
+  test.setTimeout(120_000);
+  const testId = `f157-t11-restart-${Date.now()}`;
+  let space = await launchSpace(testId, { prepareProfile });
+  const provider = await createLocalSdkProvider();
+  try {
+    const isPackagedExpected = Boolean(process.env.SPACE_E2E_EXECUTABLE);
+    expect(await space.app.evaluate(({ app }) => app.isPackaged)).toBe(isPackagedExpected);
+
+    await registerFixtureProvider(space.page, provider.url);
+    await seedSkillSessions(space);
+    const projectRoot = path.join(space.testDataDir, 'North');
+    await writeSkill(path.join(projectRoot, '.kodax', 'skills'), 'PROJECT_SHADOW');
+    const archivePath = path.join(space.testDataDir, 'finance-v7.space-extension');
+    await writeV7FinanceArchive(archivePath);
+    await enableFinance(space.page, archivePath);
+
+    const originalHost = await readHostHandshakeAndIdentity(space);
+    expect(originalHost.protocol).toBe('kodax/2');
+    expect(originalHost.revision).toBeGreaterThanOrEqual(11);
+
+    const listSessionIds = async (): Promise<string[]> =>
+      space.page.evaluate(async () => {
+        const res = await window.kodaxSpace!.invoke('session.list', {});
+        return res.ok ? res.data.sessions.map((s) => s.sessionId) : [];
+      });
+
+    // 1. Trigger Skill from v7 home card via Create & Verify (creates 1 empty session, 0 model requests)
+    await space.page.getByRole('button', { name: 'New session in this project: North' }).click();
+    const beforeIds = await listSessionIds();
+    const skillCard = space.page.getByTestId(
+      `extension-home-card-${V7_PACK_ID}:finance-cards-expense`,
+    );
+    await expect(skillCard).toBeVisible();
+    await skillCard.click();
+    await expect(space.page.getByTestId('extension-create-skill-session-dialog')).toBeVisible();
+    await space.page.getByTestId('no-session-skill-confirm').click();
+
+    const args = space.page.getByRole('textbox', { name: 'Skill parameters' });
+    await expect(args).toBeVisible();
+    await expect(space.page.getByRole('status')).toContainText(
+      `Verified Skill · ${SKILL_PROVIDER} / expense-query`,
+    );
+
+    const createdIds = (await listSessionIds()).filter((id) => !beforeIds.includes(id));
+    expect(createdIds).toHaveLength(1);
+    const createdSessionId = createdIds[0]!;
+    expect(provider.requests).toHaveLength(0);
+
+    // 2. Submit with receipt reply held & dropped after real Host admits and finishes the single Run
+    const literalText = 'T11 重启收据核实';
+    await args.fill(literalText);
+    await watchSkillSocket(space.app, createdSessionId, 'hold');
+    await space.page.getByRole('button', { name: 'Send to Skill' }).click();
+
+    await expect.poll(() => space.app.evaluate(() => globalThis.skillWire.lost)).toBeTruthy();
+    await expect.poll(() => provider.requests, { timeout: 15_000 }).toHaveLength(1);
+    await waitSdkIdle(space, createdSessionId);
+    await space.app.evaluate(() => {
+      globalThis.dropSkillReply();
+    });
+
+    await expect(space.page.getByText(/Acceptance unknown/)).toBeVisible();
+    const firstWire = await space.app.evaluate(() => globalThis.skillWire);
+    expect(firstWire.submits).toBe(1);
+    const { id: operationId, runId } = firstWire.lost!;
+    expect(provider.requests).toEqual([literalText]);
+    expect(provider.lastMessages.match(/FINANCE_EXACT\[.*?\]/)?.[0]).toBe(
+      `FINANCE_EXACT[${literalText}]`,
+    );
+    expect(provider.lastMessages).not.toContain('PROJECT_SHADOW');
+
+    // 3. Disable and uninstall the v7 pack BEFORE full Space + Host restart (US24)
+    const disabled = await space.page.evaluate(
+      (extId) =>
+        window.kodaxSpace!.invoke('space.extensions.setEnabled', {
+          extensionId: extId,
+          enabled: false,
+        }),
+      V7_PACK_ID,
+    );
+    expect(disabled).toMatchObject({ ok: true });
+    const uninstalled = await space.page.evaluate(
+      (extId) => window.kodaxSpace!.invoke('space.extensions.uninstall', { extensionId: extId }),
+      V7_PACK_ID,
+    );
+    expect(uninstalled).toMatchObject({ ok: true });
+
+    // 4. Full Space + Host restart -> automatic receipt-only check recovers original runId with 0 resubmissions
+    await closeElectronBounded(space.app, space.testDataDir);
+    await stopOwnedTestDaemon(space.testDataDir);
+    space = await launchSpace(testId, {
+      reuseProfile: true,
+      onLaunched: (app) => watchSkillSocket(app, createdSessionId),
+    });
+
+    expect(await space.app.evaluate(({ app }) => app.isPackaged)).toBe(isPackagedExpected);
+
+    await space.page
+      .locator(`[data-testid="sidebar-session-row"][data-session-id="${createdSessionId}"]`)
+      .click();
+
+    const restartedHost = await readHostHandshakeAndIdentity(space, {
+      sessionId: createdSessionId,
+      id: operationId,
+      runId,
+    });
+    expect(restartedHost.pid).not.toBe(originalHost.pid);
+    expect(restartedHost.runtimeId).not.toBe(originalHost.runtimeId);
+    expect(restartedHost.protocol).toBe('kodax/2');
+    expect(restartedHost.revision).toBeGreaterThanOrEqual(11);
+
+    await expect
+      .poll(() => space.app.evaluate(() => globalThis.skillWire.reads))
+      .toEqual([operationId]);
+    await expect(space.page.getByRole('textbox', { name: 'Skill parameters' })).toBeHidden();
+
+    const recovered = await space.page.evaluate(
+      (input) => window.kodaxSpace!.invoke('space.extensions.recoverSkill', input),
+      {
+        sessionId: createdSessionId,
+        surface: 'code' as const,
+        projectRoot,
+        operationId,
+      },
+    );
+    expect(recovered).toMatchObject({ ok: true, data: { state: 'accepted', runId } });
+    expect(await runs(space, createdSessionId)).toEqual([{ id: runId, inputId: operationId }]);
+    expect(await space.app.evaluate(() => globalThis.skillWire.submits)).toBe(0);
+    expect(provider.requests).toHaveLength(1);
+  } finally {
+    await provider.close();
+    await space.close();
+  }
 });
