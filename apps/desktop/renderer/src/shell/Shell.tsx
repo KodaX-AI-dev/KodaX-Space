@@ -88,8 +88,14 @@ import { AutomationsWorkspace } from '../features/automations/AutomationsWorkspa
 import { setSpaceSurface } from '../space-control/semanticActions.js';
 import {
   SpaceExtensionsProvider,
+  useOptionalSpaceExtensions,
   useSpaceExtensions,
 } from '../features/extensions/SpaceExtensionsProvider.js';
+import { ExtensionTitlebarMenu } from '../features/extensions/ExtensionTitlebarMenu.js';
+import { useExtensionMenuBridge } from '../features/extensions/useExtensionMenuBridge.js';
+import type { ExtensionMenuCommandItem } from '../features/extensions/extensionMenus.js';
+import { interactionsForSession } from '../features/session/sessionInteractionRouting.js';
+import { useConfirmStore } from '../store/confirmStore.js';
 import { PartnerExtensionView } from '../features/extensions/PartnerExtensionView.js';
 import { PartnerConnectorDialog } from '../features/extensions/PartnerConnectorDialog.js';
 import {
@@ -428,7 +434,12 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
     coderHomeVisible,
   ]);
   const currentProjectPathForPartnerDetail = useAppStore((s) => s.currentProjectPath);
-  const { snapshot: extensionCatalog } = useSpaceExtensions();
+  const permissionQueue = useAppStore((s) => s.permissionQueue);
+  const confirmDialogOpen = useConfirmStore((s) => s.current !== null);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [helpOverlayOpen, setHelpOverlayOpen] = useState(false);
+  const [proposalDialogOpen, setProposalDialogOpen] = useState(false);
+  const { catalog: extensionCatalogStore, snapshot: extensionCatalog } = useSpaceExtensions();
   const [extensionSelection, setExtensionSelection] = useState<ExtensionViewSelection | null>(null);
   const [extensionTab, setExtensionTab] = useState<'experts' | 'connectors'>('experts');
   const [extensionNavigationRevision, setExtensionNavigationRevision] = useState(0);
@@ -1545,6 +1556,31 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
   const rightSidebarWorkspaceMode =
     currentSurface === 'code' && rightSidebarVisible && rightSidebarWidthMode === 'max';
 
+  const permissionModalOpen =
+    interactionsForSession(permissionQueue, currentSessionIdForPlan).length > 0;
+  const {
+    eligible: extensionMenuEligible,
+    dispatchTitlebarCommand: handleSelectExtensionMenuCommand,
+  } = useExtensionMenuBridge({
+    catalog: extensionCatalogStore,
+    surface: currentSurface,
+    sessionId: currentSessionIdForPlan,
+    projectRoot: currentProjectPathForPartnerDetail,
+    eligibility: {
+      settingsOpen,
+      automationsOpen,
+      visibleExtensionOpen: visibleExtension !== null,
+      connectorDialogOpen: connectorDialog !== null,
+      wikiPopoutOpen: currentSurface === 'code' && activePopout === 'wiki',
+      rightSidebarWorkspaceMode,
+      commandPaletteOpen,
+      helpOverlayOpen,
+      permissionModalOpen,
+      confirmDialogOpen,
+      proposalDialogOpen,
+    },
+  });
+
   // FEATURE_032 v2：内联提问卡与停靠条都在 center-pane 内，右侧栏 max 模式（display:none）
   // 下不可见（旧 modal 挂 Shell 根不受影响）。「查看」召回时退出 max 模式，让问题卡回到可视区。
   useEffect(() => {
@@ -1581,6 +1617,8 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
           showHistoryNavigation={currentSurface === 'code'}
           focusMode={fullscreenRead}
           diagnosticsOpen={diagnosticsOpen}
+          extensionMenuEligible={extensionMenuEligible}
+          onSelectExtensionMenuCommand={handleSelectExtensionMenuCommand}
           onToggleLeftSidebar={toggleLeftSidebar}
           onToggleRightSidebar={() => {
             closeSettings();
@@ -1998,10 +2036,10 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
         onOpenSettings={openSettingsAt}
         onSetTaskDockWidthMode={setTaskDockWidthPreset}
       />
-      <SpaceExtensionProposalDialog />
+      <SpaceExtensionProposalDialog onOpenChange={setProposalDialogOpen} />
       <AutomationProposalCard />
-      <HelpOverlayController />
-      <CommandPaletteController />
+      <HelpOverlayController onOpenChange={setHelpOverlayOpen} />
+      <CommandPaletteController onOpenChange={setCommandPaletteOpen} />
 
       <ToastContainer />
       <ZoomController />
@@ -2009,7 +2047,7 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
   );
 }
 
-type AppMenuId = 'file' | 'edit' | 'view' | 'help';
+type AppMenuId = 'file' | 'edit' | 'view' | 'help' | 'extensions';
 
 interface AppTopMenuProps {
   readonly leftSidebarOpen: boolean;
@@ -2018,6 +2056,8 @@ interface AppTopMenuProps {
   readonly showHistoryNavigation: boolean;
   readonly focusMode: boolean;
   readonly diagnosticsOpen: boolean;
+  readonly extensionMenuEligible?: boolean;
+  readonly onSelectExtensionMenuCommand?: (item: ExtensionMenuCommandItem) => void;
   readonly onToggleLeftSidebar: () => void;
   readonly onToggleRightSidebar: () => void;
   readonly onToggleFocusMode: () => void;
@@ -2037,6 +2077,12 @@ interface AppMenuItem {
 
 function isMacPlatform(): boolean {
   return /Mac|iPhone|iPad|iPod/i.test(navigator.platform) || /Mac OS X/i.test(navigator.userAgent);
+}
+
+function isNativeMacMenuPlatform(): boolean {
+  const bridgePlatform = typeof window !== 'undefined' ? window.kodaxSpace?.platform : undefined;
+  if (bridgePlatform !== undefined) return bridgePlatform === 'darwin';
+  return isMacPlatform();
 }
 
 function isPrimaryShortcut(e: KeyboardEvent): boolean {
@@ -2069,6 +2115,8 @@ export function AppTopMenu({
   showHistoryNavigation,
   focusMode,
   diagnosticsOpen,
+  extensionMenuEligible = true,
+  onSelectExtensionMenuCommand,
   onToggleLeftSidebar,
   onToggleRightSidebar,
   onToggleFocusMode,
@@ -2079,6 +2127,9 @@ export function AppTopMenu({
   const theme = useAppStore((s) => s.theme);
   const visualQuality = useAppStore((s) => s.visualQuality);
   const setVisualQuality = useAppStore((s) => s.setVisualQuality);
+  const currentSurface = useSurfaceStore((s) => s.currentSurface);
+  const optionalExtensions = useOptionalSpaceExtensions();
+  const isMacNativeMenu = isNativeMacMenuPlatform();
   const [openMenu, setOpenMenu] = useState<AppMenuId | null>(null);
   const ref = useRef<HTMLDivElement | null>(null);
   const lastEditableTargetRef = useRef<HTMLElement | null>(null);
@@ -2413,6 +2464,21 @@ export function AppTopMenu({
           )}
         </div>
       ))}
+
+      {optionalExtensions && onSelectExtensionMenuCommand && (
+        <ExtensionTitlebarMenu
+          isMac={isMacNativeMenu}
+          uiCatalog={optionalExtensions.snapshot.uiCatalog}
+          surface={currentSurface}
+          eligible={extensionMenuEligible}
+          open={openMenu === 'extensions'}
+          onOpenChange={(nextOpen) => setOpenMenu(nextOpen ? 'extensions' : null)}
+          onMouseEnterTrigger={() => {
+            if (openMenu !== null) setOpenMenu('extensions');
+          }}
+          onSelectCommand={onSelectExtensionMenuCommand}
+        />
+      )}
 
       <span className="ml-2 hidden max-w-[180px] truncate text-[13px] font-semibold tracking-tight text-fg-primary sm:inline">
         KodaX <span className="text-accent-ink">Space</span>

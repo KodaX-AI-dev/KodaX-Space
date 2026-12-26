@@ -18,10 +18,15 @@ import type { ExtensionCatalogSnapshot } from './extensionCatalog.js';
 import { EMPTY_HOME_PREFS } from './extensionHomePrefs.js';
 import { projectHomeLayoutOptions, type ProjectedHomeLayoutOption } from './extensionHome.js';
 import {
+  ExtensionApplicationMenuPreview,
   ExtensionHomeLayoutControls,
   ExtensionHomeLayoutPreview,
   HomeLayoutSummaryCard,
 } from './ExtensionHomeLayoutSettings.js';
+import {
+  projectExtensionMenuPreviews,
+  type ExtensionMenuPreviewGroup,
+} from './extensionMenus.js';
 import {
   buildCreateExtensionPrompt,
   buildEditExtensionPrompt,
@@ -328,6 +333,7 @@ function ExtensionSettingsHeader({
 function ExtensionListItem({
   extension,
   layoutOptions,
+  menuPreviewGroups,
   homePrefs,
   busy,
   onEditWithAi,
@@ -338,6 +344,7 @@ function ExtensionListItem({
 }: {
   readonly extension: SpaceExtensionT;
   readonly layoutOptions: readonly ProjectedHomeLayoutOption[];
+  readonly menuPreviewGroups: readonly ExtensionMenuPreviewGroup[];
   readonly homePrefs: SpaceExtensionHomePrefsSnapshotT;
   readonly busy: string | null;
   readonly onEditWithAi?: (extension: SpaceExtensionT) => void;
@@ -379,6 +386,11 @@ function ExtensionListItem({
             {(extension.homeLayoutCount ?? 0) > 0 && (
               <span className="rounded bg-surface-3 px-1.5 py-0.5 text-[10px] text-fg-muted">
                 {t('extensions.home.layoutCount', { count: extension.homeLayoutCount ?? 0 })}
+              </span>
+            )}
+            {(extension.applicationMenuCount ?? 0) > 0 && (
+              <span className="rounded bg-surface-3 px-1.5 py-0.5 text-[10px] text-fg-muted">
+                {t('extensions.menu.groupCount', { count: extension.applicationMenuCount ?? 0 })}
               </span>
             )}
           </div>
@@ -430,6 +442,9 @@ function ExtensionListItem({
           onPreview={onPreviewLayout}
           onApply={onApplyLayout}
         />
+      )}
+      {menuPreviewGroups.length > 0 && (
+        <ExtensionApplicationMenuPreview groups={menuPreviewGroups} />
       )}
       <div className="mt-3 flex justify-end gap-2">
         {onEditWithAi && isDeclarativeEditableExtension(extension) && (
@@ -501,6 +516,10 @@ export function ExtensionSettingsContent({
     }
     return map;
   }, [allLayoutOptions]);
+  const menuPreviewsByInstallation = useMemo(
+    () => projectExtensionMenuPreviews(snapshot.uiCatalog),
+    [snapshot.uiCatalog],
+  );
   const previewOption = useMemo(
     () =>
       previewKey
@@ -587,6 +606,7 @@ export function ExtensionSettingsContent({
               key={extension.installationId}
               extension={extension}
               layoutOptions={layoutsByInstallation.get(extension.installationId) ?? []}
+              menuPreviewGroups={menuPreviewsByInstallation.get(extension.installationId) ?? []}
               homePrefs={homePrefs}
               busy={busy}
               onEditWithAi={onEditWithAi}

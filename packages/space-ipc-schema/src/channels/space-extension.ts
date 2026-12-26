@@ -40,6 +40,7 @@ export const spaceExtensionHostCapabilitySchema = z.enum([
   'spaceUiQuickActionsV1',
   'spaceSkillDraftV1',
   'spaceHomeV1',
+  'spaceApplicationMenuV1',
 ]);
 export type SpaceExtensionHostCapabilityT = z.infer<typeof spaceExtensionHostCapabilitySchema>;
 
@@ -74,6 +75,8 @@ export type SpaceExtensionCommandIconT = z.infer<typeof spaceExtensionCommandIco
 const CONTROL_OR_BIDI_RE = /[\p{Cc}\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/u;
 const TEMPLATE_FORBIDDEN_CHAR_RE =
   /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/;
+const MENU_URL_RE = /(?:https?:\/\/|file:\/\/|javascript:|data:)/i;
+const MENU_MNEMONIC_RE = /(?:^|\s)&[A-Za-z0-9]/;
 
 export const spaceExtensionSurfaceScopeSchema = z
   .array(z.enum(['code', 'partner']))
@@ -150,6 +153,34 @@ export const spaceExtensionMenuContributionSchema = z
   })
   .strict();
 export type SpaceExtensionMenuContributionT = z.infer<typeof spaceExtensionMenuContributionSchema>;
+
+export const spaceExtensionApplicationMenuContributionSchema = z
+  .object({
+    id: spaceExtensionLocalIdSchema,
+    title: z
+      .string()
+      .trim()
+      .min(1)
+      .max(32)
+      .refine(
+        (value) => !CONTROL_OR_BIDI_RE.test(value),
+        'Application menu title cannot contain control or bidirectional override characters',
+      )
+      .refine(
+        (value) => !MENU_URL_RE.test(value),
+        'Application menu title cannot contain URLs or URI schemes',
+      )
+      .refine(
+        (value) => !MENU_MNEMONIC_RE.test(value),
+        'Application menu title cannot contain mnemonic accelerator syntax',
+      ),
+    surfaces: spaceExtensionSurfaceScopeSchema.optional(),
+    commands: z.array(spaceExtensionLocalIdSchema).min(1).max(16),
+  })
+  .strict();
+export type SpaceExtensionApplicationMenuContributionT = z.infer<
+  typeof spaceExtensionApplicationMenuContributionSchema
+>;
 
 export const spaceExtensionHomeSectionContributionSchema = z
   .object({
@@ -262,6 +293,7 @@ export const spaceExtensionContributesSchema = z
     commandPalette: z.array(spaceExtensionQuickActionContributionSchema).max(32).default([]),
     homeSections: z.array(spaceExtensionHomeSectionContributionSchema).max(4).optional(),
     homeLayouts: z.array(spaceExtensionHomeLayoutContributionSchema).max(2).optional(),
+    applicationMenus: z.array(spaceExtensionApplicationMenuContributionSchema).max(4).optional(),
   })
   .strict();
 export type SpaceExtensionContributesT = z.infer<typeof spaceExtensionContributesSchema>;
@@ -444,6 +476,65 @@ function validateV7HomeLayouts(
   });
 }
 
+function validateV7ApplicationMenus(
+  applicationMenus: readonly SpaceExtensionApplicationMenuContributionT[],
+  commandById: ReadonlyMap<string, SpaceExtensionCommandT>,
+  recordRef: (
+    cmdId: string,
+    entrySurfaces: SpaceExtensionSurfaceScopeT | undefined,
+    path: (string | number)[],
+  ) => readonly ('code' | 'partner')[],
+  ctx: z.RefinementCtx,
+): void {
+  const seenGroupIds = new Set<string>();
+  const seenBySurface: Record<'code' | 'partner', Set<string>> = {
+    code: new Set(),
+    partner: new Set(),
+  };
+  applicationMenus.forEach((group, index) => {
+    const basePath: (string | number)[] = ['contributes', 'applicationMenus', index];
+    if (seenGroupIds.has(group.id)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `Duplicate applicationMenu ID "${group.id}" within extension`,
+        path: [...basePath, 'id'],
+      });
+    }
+    seenGroupIds.add(group.id);
+    const seenInGroup = new Set<string>();
+    for (const cmdId of group.commands) {
+      if (!commandById.has(cmdId)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `applicationMenus[${index}] references unknown command "${cmdId}"`,
+          path: [...basePath, 'commands'],
+        });
+        continue;
+      }
+      if (seenInGroup.has(cmdId)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `applicationMenus[${index}] contains duplicate command reference "${cmdId}"`,
+          path: [...basePath, 'commands'],
+        });
+        continue;
+      }
+      seenInGroup.add(cmdId);
+      const overlap = recordRef(cmdId, group.surfaces, [...basePath, 'commands']);
+      for (const surface of overlap) {
+        if (seenBySurface[surface].has(cmdId)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: `applicationMenus references command "${cmdId}" more than once on surface "${surface}"`,
+            path: [...basePath, 'commands'],
+          });
+        }
+        seenBySurface[surface].add(cmdId);
+      }
+    }
+  });
+}
+
 function validateV7HomeAndReachability(
   manifest: {
     readonly commands: readonly SpaceExtensionCommandT[];
@@ -455,11 +546,12 @@ function validateV7HomeAndReachability(
 ): void {
   const homeSections = manifest.contributes.homeSections ?? [];
   const homeLayouts = manifest.contributes.homeLayouts ?? [];
-  if (homeSections.length === 0 && homeLayouts.length === 0) {
+  const applicationMenus = manifest.contributes.applicationMenus ?? [];
+  if (homeSections.length === 0 && homeLayouts.length === 0 && applicationMenus.length === 0) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
       message:
-        'Host API v7 extensions must declare at least one v7 contribution (homeSections or homeLayouts)',
+        'Host API v7 extensions must declare at least one v7 contribution (homeSections, homeLayouts, or applicationMenus)',
       path: ['contributes'],
     });
   }
@@ -468,6 +560,7 @@ function validateV7HomeAndReachability(
   const expectedCaps = new Set<SpaceExtensionHostCapabilityT>();
   if (manifest.commands.length > 0) expectedCaps.add('spaceUiQuickActionsV1');
   if (homeSections.length > 0 || homeLayouts.length > 0) expectedCaps.add('spaceHomeV1');
+  if (applicationMenus.length > 0) expectedCaps.add('spaceApplicationMenuV1');
   if (hasSkill) expectedCaps.add('spaceSkillDraftV1');
   const declaredCaps = new Set(manifest.requiredHostCapabilities);
   const capsMatch =
@@ -567,6 +660,7 @@ function validateV7HomeAndReachability(
   });
 
   validateV7HomeLayouts(homeLayouts, sectionById, commandById, ctx);
+  validateV7ApplicationMenus(applicationMenus, commandById, recordRef, ctx);
 
   for (const cmd of manifest.commands) {
     if (!reachable.has(cmd.id)) {
@@ -616,6 +710,7 @@ export const spaceExtensionManifestSchema = z
     const hasBinding = manifest.commands.some((cmd) => cmd.action.type === 'composer.prepareSkill');
     const hasBindingCap = manifest.requiredHostCapabilities.includes('spaceSkillDraftV1');
     const hasHomeCap = manifest.requiredHostCapabilities.includes('spaceHomeV1');
+    const hasAppMenuCap = manifest.requiredHostCapabilities.includes('spaceApplicationMenuV1');
     if (!isV7) {
       if (hasBinding !== isV6 || hasBindingCap !== isV6) {
         ctx.addIssue({
@@ -628,6 +723,13 @@ export const spaceExtensionManifestSchema = z
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           message: 'spaceHomeV1 requires host API version 7',
+          path: ['requiredHostCapabilities'],
+        });
+      }
+      if (hasAppMenuCap) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'spaceApplicationMenuV1 requires host API version 7',
           path: ['requiredHostCapabilities'],
         });
       }
@@ -645,6 +747,13 @@ export const spaceExtensionManifestSchema = z
           path: ['contributes', 'homeLayouts'],
         });
       }
+      if (manifest.contributes.applicationMenus !== undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'applicationMenus requires host API version 7',
+          path: ['contributes', 'applicationMenus'],
+        });
+      }
     }
     const hasQuickActionsCap = manifest.requiredHostCapabilities.includes('spaceUiQuickActionsV1');
     const hasAnyContributes =
@@ -652,7 +761,8 @@ export const spaceExtensionManifestSchema = z
       manifest.contributes.composerMenus.length > 0 ||
       manifest.contributes.commandPalette.length > 0 ||
       (manifest.contributes.homeSections?.length ?? 0) > 0 ||
-      (manifest.contributes.homeLayouts?.length ?? 0) > 0;
+      (manifest.contributes.homeLayouts?.length ?? 0) > 0 ||
+      (manifest.contributes.applicationMenus?.length ?? 0) > 0;
 
     if (isDeclarative) {
       if (manifest.ui !== undefined) {
@@ -937,6 +1047,9 @@ export function serializeExtensionManifest(
         ...(manifest.contributes.homeLayouts !== undefined
           ? { homeLayouts: manifest.contributes.homeLayouts }
           : {}),
+        ...(manifest.contributes.applicationMenus !== undefined
+          ? { applicationMenus: manifest.contributes.applicationMenus }
+          : {}),
       },
     };
   }
@@ -996,6 +1109,7 @@ export const spaceExtensionSchema = z
     hasView: z.boolean(),
     commandCount: z.number().int().min(0).max(32),
     homeLayoutCount: z.number().int().min(0).max(2).optional(),
+    applicationMenuCount: z.number().int().min(0).max(4).optional(),
     manifestSha256: z.string().regex(/^[a-f0-9]{64}$/).optional(),
     skillBindings: declaredSkillsSchema.optional(),
     expertCount: z.number().int().min(0).max(128),
@@ -1404,4 +1518,49 @@ export const extensionHomePrefsChangedChannel = {
       prefs: spaceExtensionHomePrefsSnapshotSchema,
     })
     .strict(),
+} as const;
+
+export const extensionMenuContextUpdateInputSchema = z
+  .object({
+    contextGeneration: z.number().int().nonnegative(),
+    surface: z.enum(['code', 'partner']),
+    eligible: z.boolean(),
+    sessionId: z.string().min(1).max(128).nullable(),
+    projectRoot: z.string().min(1).max(4096).nullable(),
+  })
+  .strict();
+export type ExtensionMenuContextUpdateInputT = z.infer<
+  typeof extensionMenuContextUpdateInputSchema
+>;
+
+export const extensionMenuContextUpdateChannel = {
+  name: 'extension.menuContext.update',
+  direction: 'invoke',
+  input: extensionMenuContextUpdateInputSchema,
+  output: z
+    .object({
+      accepted: z.boolean(),
+      menuRevision: z.number().int().nonnegative(),
+    })
+    .strict(),
+} as const;
+
+export const extensionMenuDispatchPayloadSchema = z
+  .object({
+    dispatchId: z.string().uuid(),
+    menuRevision: z.number().int().nonnegative(),
+    installationId: z.string().uuid(),
+    installedAt: z.number().int().nonnegative(),
+    commandId: spaceExtensionLocalIdSchema,
+    expectedContextGeneration: z.number().int().nonnegative(),
+    expectedSurface: z.enum(['code', 'partner']),
+    expectedSessionId: z.string().min(1).max(128).nullable(),
+  })
+  .strict();
+export type ExtensionMenuDispatchPayloadT = z.infer<typeof extensionMenuDispatchPayloadSchema>;
+
+export const extensionMenuDispatchChannel = {
+  name: 'extension.menuDispatch',
+  direction: 'push',
+  payload: extensionMenuDispatchPayloadSchema,
 } as const;

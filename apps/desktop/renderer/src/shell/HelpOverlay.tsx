@@ -81,9 +81,16 @@ const GROUPS: readonly ShortcutGroup[] = [
 ];
 
 /** Global `?` shortcut toggles the overlay. Returns the overlay node (or null when closed). */
-export function HelpOverlayController(): JSX.Element | null {
+export function HelpOverlayController({
+  onOpenChange,
+}: {
+  readonly onOpenChange?: (open: boolean) => void;
+} = {}): JSX.Element | null {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
+  useEffect(() => {
+    onOpenChange?.(open);
+  }, [onOpenChange, open]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {

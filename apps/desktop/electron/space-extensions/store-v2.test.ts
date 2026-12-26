@@ -854,3 +854,43 @@ test('v7 brand image lifecycle: stages assets/brand.png, projects sanitized data
   assert.equal(missingBrand?.statusReason?.includes('brand.png'), false);
   await assert.rejects(store.setEnabled(brandExt.id, true, brandExt.installationId));
 });
+
+test('v7 applicationMenus-only package installs cleanly, reports applicationMenuCount, and projects to uiCatalog only while active', async (t) => {
+  const { directory, rootDir } = await fixture(t);
+  const store = new SpaceExtensionStore(rootDir);
+
+  const menuArchive = await makeV7Archive(directory, 'dev-menus.space-extension', {
+    id: 'example.dev-menus',
+    name: '研发应用菜单',
+    requiredHostCapabilities: ['spaceUiQuickActionsV1', 'spaceApplicationMenuV1'],
+    commands: [
+      {
+        id: 'review-pr',
+        title: '评审变更',
+        action: { type: 'composer.insertText', text: '请评审当前改动。\n' },
+      },
+    ],
+    contributes: {
+      applicationMenus: [{ id: 'dev', title: '研发操作', commands: ['review-pr'] }],
+    },
+  });
+
+  const installed = await installConfirmed(store, menuArchive);
+  assert.equal(installed.status, 'disabled');
+  assert.equal(installed.applicationMenuCount, 1);
+  assert.deepEqual(await store.listUiCatalog(), []);
+
+  const enabled = await store.setEnabled(installed.id, true, installed.installationId);
+  assert.equal(enabled.status, 'active');
+  assert.equal(enabled.applicationMenuCount, 1);
+
+  const catalog = await store.listUiCatalog();
+  assert.equal(catalog.length, 1);
+  assert.deepEqual(catalog[0]?.contributes.applicationMenus, [
+    { id: 'dev', title: '研发操作', commands: ['review-pr'] },
+  ]);
+
+  // Disabling immediately removes applicationMenus from uiCatalog
+  await store.setEnabled(installed.id, false, installed.installationId);
+  assert.deepEqual(await store.listUiCatalog(), []);
+});

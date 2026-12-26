@@ -322,11 +322,19 @@ export function SpaceExtensionProposalCard({
   );
 }
 
-export function SpaceExtensionProposalDialog(): JSX.Element | null {
+export function SpaceExtensionProposalDialog({
+  onOpenChange,
+}: {
+  readonly onOpenChange?: (open: boolean) => void;
+} = {}): JSX.Element | null {
   const { t } = useI18n();
   const [proposals, setProposals] = useState<readonly SpaceExtensionProposalT[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const hasProposal = proposals.length > 0;
+  useEffect(() => {
+    onOpenChange?.(hasProposal);
+  }, [hasProposal, onOpenChange]);
 
   useEffect(() => {
     const bridge = window.kodaxSpace;

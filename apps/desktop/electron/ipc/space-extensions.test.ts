@@ -17,6 +17,7 @@ import {
   registerSpaceExtensionChannels,
 } from './space-extensions.js';
 import { SpaceExtensionStore } from '../space-extensions/store.js';
+import { ExtensionApplicationMenuController } from '../space-extensions/application-menu.js';
 
 test('extension lifecycle authorizes only the primary application main frame', () => {
   const mainFrame = { url: 'app://space/index.html' } as WebFrameMain;
@@ -627,4 +628,109 @@ test('extension.homePrefs IPC channels enforce main-frame sender, verify live la
     { surface: 'partner', revision: 1 },
     { surface: 'partner', revision: 2 },
   ]);
+});
+
+test('extension.menuContext.update enforces primary main frame, identifies sender via event.sender.id, and ignores auxiliary windows', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'space-ext-menu-ipc-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const store = new SpaceExtensionStore(path.join(dir, 'extensions'));
+  let menuBuildCount = 0;
+  const menuController = new ExtensionApplicationMenuController({
+    platform: 'darwin',
+    getAppName: () => 'KodaX Space',
+    getLocale: () => 'en-US',
+    getFocusedWebContents: () => null,
+    listUiCatalog: () => store.listUiCatalog(),
+    applyMenuTemplate: () => {
+      menuBuildCount += 1;
+    },
+  });
+  menuController.registry.registerMainWindow(901);
+
+  const handlers = new Map<
+    string,
+    (input: unknown, event: IpcMainInvokeEvent) => Promise<unknown>
+  >();
+  registerSpaceExtensionChannels(
+    ((channel: string, handler: (input: unknown, event: IpcMainInvokeEvent) => Promise<unknown>) => {
+      handlers.set(channel, handler);
+    }) as never,
+    {
+      store,
+      menuController,
+      publishChanged: async () => undefined,
+      chooseArchive: async () => undefined,
+    },
+  );
+
+  const mainFrame = { url: 'app://space/index.html' } as WebFrameMain;
+  const mainSender = { id: 901, mainFrame, isDestroyed: () => false } as WebContents;
+  const auxSender = { id: 902, mainFrame, isDestroyed: () => false } as WebContents;
+  setRendererTarget(() => mainSender);
+  t.after(() => setRendererTarget(() => null));
+
+  const updateMenuContext = handlers.get('extension.menuContext.update')!;
+  const validEvent = { sender: mainSender, senderFrame: mainFrame } as IpcMainInvokeEvent;
+
+  // Auxiliary window sender rejected by primary main-frame gate
+  await assert.rejects(
+    updateMenuContext(
+      {
+        contextGeneration: 1,
+        surface: 'code',
+        eligible: true,
+        sessionId: null,
+        projectRoot: null,
+      },
+      { sender: auxSender, senderFrame: mainFrame } as IpcMainInvokeEvent,
+    ),
+    /primary application/,
+  );
+
+  // Child extension iframe rejected
+  await assert.rejects(
+    updateMenuContext(
+      {
+        contextGeneration: 1,
+        surface: 'code',
+        eligible: true,
+        sessionId: null,
+        projectRoot: null,
+      },
+      {
+        sender: mainSender,
+        senderFrame: { url: 'app://space/__space-extension-frame' } as WebFrameMain,
+      } as IpcMainInvokeEvent,
+    ),
+    /primary application/,
+  );
+
+  // Primary main frame accepted and triggers macOS menu rebuild
+  const res1 = (await updateMenuContext(
+    {
+      contextGeneration: 1,
+      surface: 'partner',
+      eligible: true,
+      sessionId: 'sess-p1',
+      projectRoot: '/workspace/partner',
+    },
+    validEvent,
+  )) as { accepted: boolean; menuRevision: number };
+  assert.equal(res1.accepted, true);
+  assert.equal(menuBuildCount, 1);
+  assert.equal(menuController.registry.getWindowContext(901)?.surface, 'partner');
+
+  // Stale lower generation rejected without rebuilding menu
+  const resStale = (await updateMenuContext(
+    {
+      contextGeneration: 0,
+      surface: 'code',
+      eligible: false,
+      sessionId: null,
+      projectRoot: null,
+    },
+    validEvent,
+  )) as { accepted: boolean; menuRevision: number };
+  assert.equal(resStale.accepted, false);
+  assert.equal(menuBuildCount, 1);
 });

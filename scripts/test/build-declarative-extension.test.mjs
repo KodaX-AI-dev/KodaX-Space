@@ -149,7 +149,38 @@ test('builds a hostApiVersion 7 homeSections pack strictly and rejects unimpleme
   assert.deepEqual(rawBrand.commands, []);
   assert.equal(rawBrand.contributes.homeLayouts[0].id, 'office-home');
 
-  // Unimplemented applicationMenus must still fail packaging cleanly in T4
+  // Valid v7 applicationMenus-only pack builds cleanly and serializes applicationMenus
+  const menuOnlyDir = path.join(tmpDir, 'v7-menu-only');
+  await fs.mkdir(menuOnlyDir, { recursive: true });
+  await fs.writeFile(
+    path.join(menuOnlyDir, 'manifest.json'),
+    JSON.stringify({
+      formatVersion: 1,
+      hostApiVersion: 7,
+      id: 'example.dev-menu',
+      name: '研发应用菜单',
+      version: '1.0.0',
+      requiredHostCapabilities: ['spaceUiQuickActionsV1', 'spaceApplicationMenuV1'],
+      commands: [
+        {
+          id: 'review-diff',
+          title: '评审差异',
+          action: { type: 'composer.insertText', text: '请评审当前差异。\n' },
+        },
+      ],
+      contributes: {
+        applicationMenus: [{ id: 'dev', title: '研发操作', commands: ['review-diff'] }],
+      },
+    }),
+  );
+  const builtMenu = await buildDeclarativeExtension({ sourceDir: menuOnlyDir, outDir });
+  assert.equal(builtMenu.manifest.contributes.applicationMenus?.length, 1);
+  const menuZip = await JSZip.loadAsync(await fs.readFile(builtMenu.archivePath));
+  assert.deepEqual(Object.keys(menuZip.files).sort(), ['manifest.json']);
+  const rawMenu = JSON.parse(await menuZip.file('manifest.json').async('string'));
+  assert.equal(rawMenu.contributes.applicationMenus[0].id, 'dev');
+
+  // Invalid applicationMenus (missing capability or forbidden accelerator) fails packaging cleanly
   const badMenuDir = path.join(tmpDir, 'bad-v7-menu');
   await fs.mkdir(badMenuDir, { recursive: true });
   await fs.writeFile(
@@ -158,7 +189,7 @@ test('builds a hostApiVersion 7 homeSections pack strictly and rejects unimpleme
       formatVersion: 1,
       hostApiVersion: 7,
       id: 'example.bad-menu',
-      name: '未实现菜单',
+      name: '非法菜单',
       version: '1.0.0',
       requiredHostCapabilities: ['spaceUiQuickActionsV1', 'spaceHomeV1'],
       commands: [

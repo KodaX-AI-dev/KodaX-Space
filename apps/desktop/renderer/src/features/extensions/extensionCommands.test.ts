@@ -704,3 +704,87 @@ test('live ExtensionCatalog disable, replace, and Skill action mutation block st
     stop();
   }
 });
+
+test('unified command seam resolves applicationMenus placement and enforces surface & placement boundaries', () => {
+  const menuEntry: SpaceExtensionUiCatalogEntryT = {
+    installationId: '55555555-5555-4555-8555-555555555555',
+    extensionId: 'example.app-menus',
+    extensionName: 'App Menus Pack',
+    extensionVersion: '1.0.0',
+    firstInstalledAt: 300,
+    installedAt: 300,
+    commands: [
+      {
+        id: 'code-only',
+        title: '评审变更',
+        surfaces: ['code'],
+        action: { type: 'composer.insertText', text: '请评审当前改动。\n' },
+      },
+      {
+        id: 'both-surfaces',
+        title: '生成摘要',
+        action: { type: 'composer.insertText', text: '请生成摘要。\n' },
+      },
+    ],
+    contributes: {
+      composerQuickActions: [],
+      composerMenus: [],
+      commandPalette: [],
+      applicationMenus: [
+        { id: 'dev-ops', title: '研发工具', surfaces: ['code'], commands: ['code-only'] },
+        { id: 'common', title: '通用操作', commands: ['both-surfaces'] },
+      ],
+    },
+  };
+
+  const inserted: string[] = [];
+  const okCode = dispatchExtensionCommand({
+    getCatalog: () => ({ uiCatalog: [menuEntry], error: null }),
+    ref: {
+      installationId: menuEntry.installationId,
+      installedAt: menuEntry.installedAt,
+      commandId: 'code-only',
+      surface: 'code',
+      placement: 'applicationMenus',
+    },
+    onInsertTemplate: (text) => inserted.push(text),
+    onPrepareSkill: () => undefined,
+  });
+  assert.equal(okCode.ok, true);
+  assert.deepEqual(inserted, ['请评审当前改动。\n']);
+
+  // Wrong surface -> rejected
+  const wrongSurface = dispatchExtensionCommand({
+    getCatalog: () => ({ uiCatalog: [menuEntry], error: null }),
+    ref: {
+      installationId: menuEntry.installationId,
+      installedAt: menuEntry.installedAt,
+      commandId: 'code-only',
+      surface: 'partner',
+      placement: 'applicationMenus',
+    },
+    onInsertTemplate: () => {
+      throw new Error('must not insert on wrong surface');
+    },
+    onPrepareSkill: () => undefined,
+  });
+  assert.equal(wrongSurface.ok, false);
+
+  // Command only in applicationMenus must NOT resolve for homeSections placement
+  const wrongPlacement = dispatchExtensionCommand({
+    getCatalog: () => ({ uiCatalog: [menuEntry], error: null }),
+    ref: {
+      installationId: menuEntry.installationId,
+      installedAt: menuEntry.installedAt,
+      commandId: 'both-surfaces',
+      surface: 'partner',
+      placement: 'homeSections',
+    },
+    onInsertTemplate: () => {
+      throw new Error('must not insert from undeclared placement');
+    },
+    onPrepareSkill: () => undefined,
+  });
+  assert.equal(wrongPlacement.ok, false);
+  if (!wrongPlacement.ok) assert.equal(wrongPlacement.reason, 'not-contributed');
+});

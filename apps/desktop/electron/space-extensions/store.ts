@@ -932,6 +932,9 @@ export class SpaceExtensionStore {
         ...(manifest?.contributes.homeLayouts?.length
           ? { homeLayoutCount: manifest.contributes.homeLayouts.length }
           : {}),
+        ...(manifest?.contributes.applicationMenus?.length
+          ? { applicationMenuCount: manifest.contributes.applicationMenus.length }
+          : {}),
         manifestSha256: entry.manifestSha256,
         ...declaredSkills(manifest),
         expertCount: entry.expertCount,

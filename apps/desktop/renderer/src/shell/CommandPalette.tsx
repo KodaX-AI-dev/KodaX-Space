@@ -353,8 +353,15 @@ function CommandPalette({ open, onClose }: CommandPaletteProps): JSX.Element | n
  * 开发者一上手就懂；和 Linear/Slack 的"⌘K=快速问/搜"语义自然分开。
  * 模仿 HelpOverlayController 的形态，让 Shell.tsx 直接 `<CommandPaletteController />`。
  */
-export function CommandPaletteController(): JSX.Element | null {
+export function CommandPaletteController({
+  onOpenChange,
+}: {
+  readonly onOpenChange?: (open: boolean) => void;
+} = {}): JSX.Element | null {
   const [open, setOpen] = useState(false);
+  useEffect(() => {
+    onOpenChange?.(open);
+  }, [onOpenChange, open]);
   // Stable ref — feeding inline `() => setOpen(false)` would change every
   // parent render and re-trigger CommandPalette's IPC effect, occasionally
   // resetting candidates while the user was reading them. (review MEDIUM-1)

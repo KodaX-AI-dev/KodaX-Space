@@ -4,7 +4,11 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { I18nProvider } from '../../i18n/I18nProvider.js';
 import { ExtensionSettingsContent } from './ExtensionSettingsPanel.js';
-import { ExtensionHomeLayoutPreview } from './ExtensionHomeLayoutSettings.js';
+import {
+  ExtensionApplicationMenuPreview,
+  ExtensionHomeLayoutPreview,
+} from './ExtensionHomeLayoutSettings.js';
+import { projectExtensionMenuPreviews } from './extensionMenus.js';
 import { EMPTY_HOME_PREFS } from './extensionHomePrefs.js';
 import { ExtensionFrame } from './PartnerExtensionView.js';
 import { SPACE_EXTENSION_FRAME_URL } from '@kodax-space/space-ipc-schema';
@@ -321,4 +325,135 @@ test('settings render homeLayouts summary, per-surface apply/reset controls, and
   assert.match(previewHtml, /data-testid="preview-section-sharedCards"/);
   assert.match(previewHtml, /data-testid="preview-section-builtIn"/);
   assert.match(previewHtml, /Welcome to Office/);
+});
+
+test('settings render read-only applicationMenus group and command preview with zero execute buttons', () => {
+  const installationId = '44444444-4444-4444-8444-444444444444';
+  const html = renderToStaticMarkup(
+    createElement(
+      I18nProvider,
+      null,
+      createElement(ExtensionSettingsContent, {
+        snapshot: {
+          extensions: [
+            {
+              installationId,
+              id: 'example.sales-menus',
+              name: '销售菜单包',
+              description: '仅应用菜单',
+              version: '1.0.0',
+              enabled: true,
+              status: 'active',
+              source: 'user',
+              firstInstalledAt: 1,
+              installedAt: 1,
+              hasView: false,
+              commandCount: 2,
+              applicationMenuCount: 1,
+              expertCount: 0,
+              connectorCount: 0,
+            },
+          ],
+          uiCatalog: [
+            {
+              installationId,
+              extensionId: 'example.sales-menus',
+              extensionName: '销售菜单包',
+              extensionVersion: '1.0.0',
+              firstInstalledAt: 1,
+              installedAt: 1,
+              commands: [
+                {
+                  id: 'follow-up',
+                  title: '客户跟进',
+                  action: { type: 'composer.insertText', text: '跟进模板' },
+                },
+                {
+                  id: 'quote-skill',
+                  title: '核对报价',
+                  action: {
+                    type: 'composer.prepareSkill',
+                    target: { kind: 'skill', provider: 'org.sales', key: 'quote' },
+                    text: '核对报价',
+                  },
+                },
+              ],
+              contributes: {
+                composerQuickActions: [],
+                composerMenus: [],
+                commandPalette: [],
+                applicationMenus: [
+                  {
+                    id: 'clients',
+                    title: '客户管理',
+                    surfaces: ['partner'],
+                    commands: ['follow-up', 'quote-skill'],
+                  },
+                ],
+              },
+            },
+          ],
+          loading: false,
+          error: null,
+        },
+        busy: null,
+        actionError: null,
+        ...actions,
+      }),
+    ),
+  );
+
+  assert.match(html, /data-testid="extension-application-menus-preview"/);
+  assert.match(html, /data-testid="extension-menu-preview-group-clients"/);
+  assert.match(html, /客户管理/);
+  assert.match(html, /客户跟进/);
+  assert.match(html, /核对报价/);
+  // Render the preview component directly and verify it contains ZERO interactive <button> elements (strictly read-only!)
+  const menuGroups = projectExtensionMenuPreviews([
+    {
+      installationId,
+      extensionId: 'example.sales-menus',
+      extensionName: '销售菜单包',
+      extensionVersion: '1.0.0',
+      firstInstalledAt: 1,
+      installedAt: 1,
+      commands: [
+        {
+          id: 'follow-up',
+          title: '客户跟进',
+          action: { type: 'composer.insertText', text: '跟进模板' },
+        },
+        {
+          id: 'quote-skill',
+          title: '核对报价',
+          action: {
+            type: 'composer.prepareSkill',
+            target: { kind: 'skill', provider: 'org.sales', key: 'quote' },
+            text: '核对报价',
+          },
+        },
+      ],
+      contributes: {
+        composerQuickActions: [],
+        composerMenus: [],
+        commandPalette: [],
+        applicationMenus: [
+          {
+            id: 'clients',
+            title: '客户管理',
+            surfaces: ['partner'],
+            commands: ['follow-up', 'quote-skill'],
+          },
+        ],
+      },
+    },
+  ]).get(installationId)!;
+  const previewOnlyHtml = renderToStaticMarkup(
+    createElement(
+      I18nProvider,
+      null,
+      createElement(ExtensionApplicationMenuPreview, { groups: menuGroups }),
+    ),
+  );
+  assert.equal(/<button\b/i.test(previewOnlyHtml), false);
 });

@@ -1,4 +1,4 @@
-import { Check, Eye, LayoutTemplate, RotateCcw, Sparkles, X } from 'lucide-react';
+import { Check, Eye, LayoutTemplate, Menu, RotateCcw, Sparkles, X } from 'lucide-react';
 import type {
   SpaceExtensionHomePrefsSnapshotT,
   SpaceExtensionSelectedHomeLayoutT,
@@ -11,6 +11,7 @@ import {
   resolveHomeComposition,
   type ProjectedHomeLayoutOption,
 } from './extensionHome.js';
+import type { ExtensionMenuPreviewGroup } from './extensionMenus.js';
 
 function isSelectedOnSurface(
   prefs: SpaceExtensionHomePrefsSnapshotT,
@@ -455,5 +456,77 @@ export function ExtensionHomeLayoutPreview({
         </button>
       </div>
     </section>
+  );
+}
+
+/**
+ * Strictly read-only Settings preview of declared `applicationMenus` groups and commands (Story 7).
+ * Never executes commands and never reads drafts, sessions, or user business data.
+ */
+export function ExtensionApplicationMenuPreview({
+  groups,
+}: {
+  readonly groups: readonly ExtensionMenuPreviewGroup[];
+}): JSX.Element | null {
+  const { t } = useI18n();
+  if (groups.length === 0) return null;
+
+  return (
+    <div
+      data-testid="extension-application-menus-preview"
+      className="mt-3 space-y-2 border-t border-border-default/60 pt-3"
+    >
+      <div className="flex items-center gap-1.5 text-[11px] font-medium text-fg-secondary">
+        <Menu className="h-3.5 w-3.5 text-accent-ink" aria-hidden />
+        <span>{t('extensions.menu.previewHeading')}</span>
+      </div>
+      <div className="space-y-1.5">
+        {groups.map((group) => (
+          <div
+            key={group.id}
+            data-testid={`extension-menu-preview-group-${group.id}`}
+            className="rounded-lg border border-border-default/70 bg-surface-2/40 px-3 py-2"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-medium text-fg-primary">
+                {t('extensions.menu.previewPath', {
+                  extension: group.extensionName,
+                  group: group.title,
+                })}
+              </span>
+              <div className="flex items-center gap-1">
+                {group.surfaces.includes('code') && (
+                  <span className="rounded border border-border-default px-1.5 py-0.5 text-[10px] text-fg-muted">
+                    {t('extensions.home.surfaceCode')}
+                  </span>
+                )}
+                {group.surfaces.includes('partner') && (
+                  <span className="rounded border border-border-default px-1.5 py-0.5 text-[10px] text-fg-muted">
+                    {t('extensions.home.surfacePartner')}
+                  </span>
+                )}
+              </div>
+            </div>
+            <ul className="mt-1.5 space-y-1">
+              {group.commands.map((cmd) => (
+                <li
+                  key={cmd.id}
+                  className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-fg-secondary"
+                >
+                  <span className="min-w-0 truncate">{cmd.title}</span>
+                  <span className="rounded bg-surface-3 px-1.5 py-0.5 text-[10px] text-fg-muted">
+                    {t(
+                      cmd.actionType === 'composer.prepareSkill'
+                        ? 'extensions.menu.actionSkill'
+                        : 'extensions.menu.actionTemplate',
+                    )}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ))}
+      </div>
+    </div>
   );
 }

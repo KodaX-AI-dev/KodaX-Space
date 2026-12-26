@@ -36,7 +36,9 @@ function toSettingsOutput(settings: {
   };
 }
 
-export type SettingsChannelsOptions = CoderAdmissionOptions;
+export interface SettingsChannelsOptions extends CoderAdmissionOptions {
+  readonly onLanguageModeChanged?: (effectiveLocale: SpaceSettingsT['effectiveLocale']) => void;
+}
 
 function rethrowActionableConfigConflict(error: unknown): never {
   const name =
@@ -97,7 +99,9 @@ export function registerSettingsChannels(options: SettingsChannelsOptions = {}):
 
   registerChannel('settings.setLanguageMode', async ({ languageMode }) => {
     const next = await settingsStore.setLanguageMode(languageMode);
-    return toSettingsOutput(next);
+    const output = toSettingsOutput(next);
+    options.onLanguageModeChanged?.(output.effectiveLocale);
+    return output;
   });
 
   registerChannel('settings.setTerminalShell', async ({ terminalShell }) => {

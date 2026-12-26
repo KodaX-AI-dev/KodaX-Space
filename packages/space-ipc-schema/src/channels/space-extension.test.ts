@@ -19,6 +19,8 @@ import {
   extensionHomePrefsSetChannel,
   extensionHomePrefsResetDefaultChannel,
   extensionHomePrefsChangedChannel,
+  extensionMenuContextUpdateChannel,
+  extensionMenuDispatchChannel,
 } from './space-extension.js';
 
 test('Skill send accepts only the original scope, draft, exact text and operation', () => {
@@ -740,7 +742,7 @@ test('host API v7 enforces exact capabilities, unimplemented-declaration rejecti
       { requiredHostCapabilities: ['spaceUiQuickActionsV1', 'spaceHomeV1', 'spaceSkillDraftV1'] },
     ],
     [
-      'unimplemented spaceApplicationMenuV1',
+      'false claim spaceApplicationMenuV1 without applicationMenus',
       {
         requiredHostCapabilities: ['spaceUiQuickActionsV1', 'spaceHomeV1', 'spaceApplicationMenuV1'],
       },
@@ -775,7 +777,7 @@ test('host API v7 enforces exact capabilities, unimplemented-declaration rejecti
       },
     ],
     [
-      'unimplemented applicationMenus rejected',
+      'applicationMenus without spaceApplicationMenuV1 rejected',
       {
         contributes: {
           homeSections: [{ id: 'leads', title: '销售工作', commands: ['follow-up'] }],
@@ -1726,6 +1728,402 @@ test('host API v7 accepts hero.image on homeLayouts, enforces shared declaration
     spaceExtensionArchiveInspectionSchema.safeParse({
       ...inspectionBase,
       brandImageDataUrl: '/local/path/brand.png',
+    }).success,
+    false,
+  );
+});
+
+test('host API v7 accepts applicationMenus-only and mixed packs, enforces exact capabilities, and serializes strictly', () => {
+  const menuOnly = spaceExtensionManifestSchema.parse({
+    formatVersion: 1,
+    hostApiVersion: 7,
+    id: 'example.dev-menus',
+    name: '研发菜单',
+    version: '1.0.0',
+    requiredHostCapabilities: ['spaceUiQuickActionsV1', 'spaceApplicationMenuV1'],
+    commands: [
+      {
+        id: 'review-pr',
+        title: '评审变更',
+        description: '从当前差异整理评审清单',
+        icon: 'git-commit',
+        surfaces: ['code'],
+        action: { type: 'composer.insertText', text: '请评审当前改动并给出风险清单。\n' },
+      },
+      {
+        id: 'draft-note',
+        title: '研发周报',
+        action: { type: 'composer.insertText', text: '请整理本周研发进展。\n' },
+      },
+    ],
+    contributes: {
+      applicationMenus: [
+        { id: 'code-ops', title: '代码评审', surfaces: ['code'], commands: ['review-pr'] },
+        {
+          id: 'team-sync',
+          title: '团队同步 & 纪要',
+          surfaces: ['code', 'partner'],
+          commands: ['draft-note'],
+        },
+      ],
+    },
+  });
+  assert.equal(menuOnly.contributes.applicationMenus?.length, 2);
+  const serializedV7 = serializeExtensionManifest(menuOnly);
+  assert.deepEqual(
+    (serializedV7.contributes as { applicationMenus?: unknown }).applicationMenus,
+    menuOnly.contributes.applicationMenus,
+  );
+  assert.equal('homeSections' in (serializedV7.contributes as Record<string, unknown>), false);
+
+  // Mixed pack with homeSections + homeLayouts + applicationMenus + prepareSkill
+  const mixed = spaceExtensionManifestSchema.parse(
+    validV7Manifest({
+      requiredHostCapabilities: [
+        'spaceUiQuickActionsV1',
+        'spaceHomeV1',
+        'spaceApplicationMenuV1',
+        'spaceSkillDraftV1',
+      ],
+      commands: [
+        {
+          id: 'follow-up',
+          title: '客户跟进',
+          action: { type: 'composer.insertText', text: '跟进模板' },
+        },
+        {
+          id: 'quote-skill',
+          title: '核对报价',
+          action: {
+            type: 'composer.prepareSkill',
+            target: { kind: 'skill', provider: 'org.sales', key: 'quote' },
+            text: '核对当前报价',
+          },
+        },
+      ],
+      contributes: {
+        homeSections: [{ id: 'leads', title: '销售工作', commands: ['follow-up'] }],
+        homeLayouts: [
+          {
+            id: 'sales-home',
+            title: '销售工作台',
+            layout: 'compact',
+            hero: { title: '销售首页' },
+            sections: ['hero', 'composer', 'featured', 'sharedCards'],
+            featured: 'leads',
+          },
+        ],
+        applicationMenus: [
+          { id: 'clients', title: '客户管理', commands: ['follow-up', 'quote-skill'] },
+        ],
+      },
+    }),
+  );
+  assert.equal(mixed.contributes.applicationMenus?.length, 1);
+
+  // Disjoint surfaces across two applicationMenus groups MAY reference the same command
+  const disjointSurfaces = spaceExtensionManifestSchema.parse({
+    formatVersion: 1,
+    hostApiVersion: 7,
+    id: 'example.split-menu',
+    name: '双端菜单',
+    version: '1.0.0',
+    requiredHostCapabilities: ['spaceUiQuickActionsV1', 'spaceApplicationMenuV1'],
+    commands: [
+      {
+        id: 'shared-cmd',
+        title: '通用总结',
+        action: { type: 'composer.insertText', text: '总结要点' },
+      },
+    ],
+    contributes: {
+      applicationMenus: [
+        { id: 'coder-menu', title: '研发菜单', surfaces: ['code'], commands: ['shared-cmd'] },
+        { id: 'partner-menu', title: '办公菜单', surfaces: ['partner'], commands: ['shared-cmd'] },
+      ],
+    },
+  });
+  assert.equal(disjointSurfaces.contributes.applicationMenus?.length, 2);
+
+  // v5 and v6 MUST reject applicationMenus and spaceApplicationMenuV1, and never serialize applicationMenus
+  const serializedV5 = serializeExtensionManifest(
+    spaceExtensionManifestSchema.parse(validV5Manifest()),
+  );
+  assert.equal('applicationMenus' in (serializedV5.contributes as Record<string, unknown>), false);
+  assert.equal(
+    spaceExtensionManifestSchema.safeParse(
+      validV5Manifest({
+        requiredHostCapabilities: ['spaceUiQuickActionsV1', 'spaceApplicationMenuV1'],
+      }),
+    ).success,
+    false,
+  );
+  assert.equal(
+    spaceExtensionManifestSchema.safeParse(
+      validV5Manifest({
+        contributes: {
+          composerQuickActions: [{ command: 'weekly-report' }],
+          applicationMenus: [{ id: 'm1', title: 'M1', commands: ['weekly-report'] }],
+        },
+      }),
+    ).success,
+    false,
+  );
+});
+
+test('host API v7 applicationMenus rejects duplicates, capacity overflow, surface mismatch, accelerators/roles/URLs/mnemonics, and BiDi/control chars', () => {
+  const makeCommands = (count: number) =>
+    Array.from({ length: count }, (_, i) => ({
+      id: `cmd-${i}`,
+      title: `命令 ${i}`,
+      action: { type: 'composer.insertText', text: `模板 ${i}` },
+    }));
+
+  const validMenuPack = (overrides: Record<string, unknown> = {}) => ({
+    formatVersion: 1,
+    hostApiVersion: 7,
+    id: 'example.menu-check',
+    name: '菜单校验',
+    version: '1.0.0',
+    requiredHostCapabilities: ['spaceUiQuickActionsV1', 'spaceApplicationMenuV1'],
+    commands: [
+      {
+        id: 'cmd-0',
+        title: '命令 0',
+        action: { type: 'composer.insertText', text: '模板 0' },
+      },
+    ],
+    contributes: {
+      applicationMenus: [{ id: 'grp-0', title: '分组 0', commands: ['cmd-0'] }],
+    },
+    ...overrides,
+  });
+
+  const fiveCmds = makeCommands(5);
+  const seventeenCmds = makeCommands(17);
+
+  const invalidCases: Array<[string, Record<string, unknown>]> = [
+    [
+      'empty applicationMenus with spaceApplicationMenuV1',
+      { contributes: { applicationMenus: [] } },
+    ],
+    [
+      'more than 4 applicationMenus groups',
+      {
+        commands: fiveCmds,
+        contributes: {
+          applicationMenus: fiveCmds.map((c, i) => ({
+            id: `grp-${i}`,
+            title: `分组 ${i}`,
+            commands: [c.id],
+          })),
+        },
+      },
+    ],
+    [
+      'more than 16 commands in one applicationMenus group',
+      {
+        commands: seventeenCmds,
+        contributes: {
+          applicationMenus: [
+            { id: 'big', title: '超限组', commands: seventeenCmds.map((c) => c.id) },
+          ],
+        },
+      },
+    ],
+    [
+      'empty commands in applicationMenus group',
+      { contributes: { applicationMenus: [{ id: 'g', title: '空组', commands: [] }] } },
+    ],
+    [
+      'title longer than 32 chars',
+      {
+        contributes: {
+          applicationMenus: [{ id: 'g', title: 'a'.repeat(33), commands: ['cmd-0'] }],
+        },
+      },
+    ],
+    [
+      'duplicate applicationMenus group ID',
+      {
+        commands: makeCommands(2),
+        contributes: {
+          applicationMenus: [
+            { id: 'dup', title: '分组一', commands: ['cmd-0'] },
+            { id: 'dup', title: '分组二', commands: ['cmd-1'] },
+          ],
+        },
+      },
+    ],
+    [
+      'duplicate command within same applicationMenus group',
+      {
+        contributes: {
+          applicationMenus: [{ id: 'g', title: '组', commands: ['cmd-0', 'cmd-0'] }],
+        },
+      },
+    ],
+    [
+      'duplicate command across applicationMenus groups on same surface',
+      {
+        contributes: {
+          applicationMenus: [
+            { id: 'g1', title: '组一', surfaces: ['code', 'partner'], commands: ['cmd-0'] },
+            { id: 'g2', title: '组二', surfaces: ['code'], commands: ['cmd-0'] },
+          ],
+        },
+      },
+    ],
+    [
+      'empty surface intersection between command and applicationMenus group',
+      {
+        commands: [
+          {
+            id: 'cmd-0',
+            title: '仅研发',
+            surfaces: ['code'],
+            action: { type: 'composer.insertText', text: '模板' },
+          },
+        ],
+        contributes: {
+          applicationMenus: [
+            { id: 'g1', title: '仅办公', surfaces: ['partner'], commands: ['cmd-0'] },
+          ],
+        },
+      },
+    ],
+    [
+      'unknown command in applicationMenus group',
+      {
+        contributes: {
+          applicationMenus: [{ id: 'g1', title: '组一', commands: ['cmd-0', 'nonexistent'] }],
+        },
+      },
+    ],
+    [
+      'control character in applicationMenus title',
+      {
+        contributes: {
+          applicationMenus: [{ id: 'g1', title: '组\t一', commands: ['cmd-0'] }],
+        },
+      },
+    ],
+    [
+      'BiDi override in applicationMenus title',
+      {
+        contributes: {
+          applicationMenus: [{ id: 'g1', title: '组\u202E一', commands: ['cmd-0'] }],
+        },
+      },
+    ],
+    [
+      'URL in applicationMenus title',
+      {
+        contributes: {
+          applicationMenus: [{ id: 'g1', title: 'https://evil.example', commands: ['cmd-0'] }],
+        },
+      },
+    ],
+    [
+      'mnemonic accelerator prefix in applicationMenus title',
+      {
+        contributes: {
+          applicationMenus: [{ id: 'g1', title: '&File', commands: ['cmd-0'] }],
+        },
+      },
+    ],
+    [
+      'system role field on applicationMenus group rejected',
+      {
+        contributes: {
+          applicationMenus: [{ id: 'g1', title: '组', role: 'quit', commands: ['cmd-0'] }],
+        },
+      },
+    ],
+    [
+      'accelerator field on applicationMenus group rejected',
+      {
+        contributes: {
+          applicationMenus: [
+            { id: 'g1', title: '组', accelerator: 'CmdOrCtrl+C', commands: ['cmd-0'] },
+          ],
+        },
+      },
+    ],
+    [
+      'callback/click/url field on applicationMenus group rejected',
+      {
+        contributes: {
+          applicationMenus: [
+            { id: 'g1', title: '组', click: 'alert(1)', url: 'https://x.com', commands: ['cmd-0'] },
+          ],
+        },
+      },
+    ],
+    [
+      'shortcut field on command rejected',
+      {
+        commands: [
+          {
+            id: 'cmd-0',
+            title: '命令',
+            shortcut: 'CmdOrCtrl+K',
+            action: { type: 'composer.insertText', text: '模板' },
+          },
+        ],
+      },
+    ],
+  ];
+
+  for (const [label, patch] of invalidCases) {
+    assert.equal(
+      spaceExtensionManifestSchema.safeParse(validMenuPack(patch)).success,
+      false,
+      `expected rejection for: ${label}`,
+    );
+  }
+});
+
+test('extension menu context update and menu dispatch channels validate strict payloads', () => {
+  const ctxInput = extensionMenuContextUpdateChannel.input.parse({
+    contextGeneration: 3,
+    surface: 'code',
+    eligible: true,
+    sessionId: 'sess-123',
+    projectRoot: '/workspace/app',
+  });
+  assert.equal(ctxInput.contextGeneration, 3);
+  assert.equal(
+    extensionMenuContextUpdateChannel.input.safeParse({
+      contextGeneration: 1,
+      surface: 'code',
+      eligible: true,
+      sessionId: null,
+      projectRoot: null,
+      windowId: 99, // renderer MUST NOT supply windowId
+    }).success,
+    false,
+  );
+  assert.equal(
+    extensionMenuContextUpdateChannel.output.parse({ accepted: true, menuRevision: 5 }).menuRevision,
+    5,
+  );
+
+  const dispatchPayload = extensionMenuDispatchChannel.payload.parse({
+    dispatchId: '11111111-1111-4111-8111-111111111111',
+    menuRevision: 5,
+    installationId: '22222222-2222-4222-8222-222222222222',
+    installedAt: 1700000000000,
+    commandId: 'review-pr',
+    expectedContextGeneration: 3,
+    expectedSurface: 'code',
+    expectedSessionId: 'sess-123',
+  });
+  assert.equal(dispatchPayload.commandId, 'review-pr');
+  assert.equal(
+    extensionMenuDispatchChannel.payload.safeParse({
+      ...dispatchPayload,
+      text: 'injected body', // dispatch carries reference only, never arbitrary body
     }).success,
     false,
   );

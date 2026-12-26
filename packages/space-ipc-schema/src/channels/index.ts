@@ -43,6 +43,8 @@ import {
   extensionHomePrefsSetChannel,
   extensionHomePrefsResetDefaultChannel,
   extensionHomePrefsChangedChannel,
+  extensionMenuContextUpdateChannel,
+  extensionMenuDispatchChannel,
 } from './space-extension.js';
 import {
   spaceExtensionsCatalogChannel,
@@ -374,6 +376,7 @@ const extensionInvokeChannels = {
   [extensionHomePrefsGetChannel.name]: extensionHomePrefsGetChannel,
   [extensionHomePrefsSetChannel.name]: extensionHomePrefsSetChannel,
   [extensionHomePrefsResetDefaultChannel.name]: extensionHomePrefsResetDefaultChannel,
+  [extensionMenuContextUpdateChannel.name]: extensionMenuContextUpdateChannel,
   [spaceExtensionsCatalogChannel.name]: spaceExtensionsCatalogChannel,
   [spaceExtensionsResolveExpertChannel.name]: spaceExtensionsResolveExpertChannel,
   [spaceExtensionsExpertSaveChannel.name]: spaceExtensionsExpertSaveChannel,
@@ -648,6 +651,7 @@ export const pushChannels = {
   [spaceExtensionsChangedChannel.name]: spaceExtensionsChangedChannel,
   [spaceExtensionsProposalUpdatedChannel.name]: spaceExtensionsProposalUpdatedChannel,
   [extensionHomePrefsChangedChannel.name]: extensionHomePrefsChangedChannel,
+  [extensionMenuDispatchChannel.name]: extensionMenuDispatchChannel,
   [sessionPartnerExpertChangedChannel.name]: sessionPartnerExpertChangedChannel,
   [runtimeConnectionChangedChannel.name]: runtimeConnectionChangedChannel,
   [runtimeProfileChangedChannel.name]: runtimeProfileChangedChannel,

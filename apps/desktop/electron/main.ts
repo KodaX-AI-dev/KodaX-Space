@@ -89,6 +89,8 @@ import { registerNotificationChannels, setNotificationWindowGetter } from './ipc
 import { registerUpdaterChannels, initAutoUpdater } from './ipc/updater.js';
 import { registerMcpbChannels, installMcpbFromOsHandoff } from './ipc/mcpb.js';
 import { registerSpaceExtensionChannels } from './ipc/space-extensions.js';
+import { getSpaceExtensionStore } from './space-extensions/runtime.js';
+import { ExtensionApplicationMenuController } from './space-extensions/application-menu.js';
 import { provisionBundledPartnerLibrary } from './space-extensions/bundled.js';
 import { registerPartnerConnectorChannels } from './ipc/partner-connectors.js';
 import {
@@ -411,6 +413,21 @@ let backgroundTray: Tray | null = null;
 let backgroundTrayRefreshTimer: ReturnType<typeof setInterval> | null = null;
 let backgroundTrayRefreshing = false;
 let backgroundTrayLocale: BackgroundTrayLocale = 'en-US';
+let appMenuLocale: BackgroundTrayLocale = 'en-US';
+const extensionMenuController = new ExtensionApplicationMenuController({
+  platform: process.platform,
+  getAppName: () => app.name,
+  getLocale: () => appMenuLocale,
+  getFocusedWebContents: () => {
+    const focused = BrowserWindow.getFocusedWindow();
+    if (!focused || focused.isDestroyed() || focused.webContents.isDestroyed()) return null;
+    return focused.webContents;
+  },
+  listUiCatalog: () => getSpaceExtensionStore().listUiCatalog(),
+  applyMenuTemplate: (template) => {
+    Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+  },
+});
 const baseTrayImage = WINDOW_ICON_PATH
   ? nativeImage.createFromPath(WINDOW_ICON_PATH)
   : nativeImage.createEmpty();
@@ -671,8 +688,16 @@ function createMainWindow(): BrowserWindow {
   const invalidateMainWindow = (): void => {
     if (!win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.invalidate();
   };
+  const mainWebContentsId = win.webContents.id;
+  extensionMenuController.registry.registerMainWindow(mainWebContentsId);
   win.on('show', invalidateMainWindow);
-  win.on('focus', invalidateMainWindow);
+  win.on('focus', () => {
+    invalidateMainWindow();
+    extensionMenuController.handleFocusChange(mainWebContentsId);
+  });
+  win.on('blur', () => {
+    extensionMenuController.handleFocusChange(null);
+  });
   win.on('restore', invalidateMainWindow);
   // Windows fires query-session-end before logoff/shutdown, but another
   // application can veto the shutdown afterwards. Without the timeout reset a
@@ -1191,6 +1216,10 @@ function createMainWindow(): BrowserWindow {
   };
 
   win.on('closed', () => {
+    extensionMenuController.registry.unregisterMainWindow(mainWebContentsId);
+    if (process.platform === 'darwin') {
+      extensionMenuController.rebuildFromCache();
+    }
     ipcMain.removeListener('boot.rendererReady', rendererReadyListener);
     uninstallTopmostGuard();
     if (bootFallbackTimer !== null) clearTimeout(bootFallbackTimer);
@@ -2274,73 +2303,11 @@ const startupPromise = app
       app.exit(0);
       return;
     }
-    // Minimal application menu — App(mac) / Edit / View / Window。
+    // Minimal application menu — App(mac) / Edit / View / Window + Extensions (macOS when active).
     // Edit 菜单是 macOS 上 Cmd+C/V/X/A/Z 等编辑快捷键能工作的必要条件（经 role 分发），
-    // 不构造则这些快捷键在 mac 上完全失效；Win/Linux 由 Chromium 原生处理，菜单仅作展示。
-    // File / Help 等没有真实操作，不构造避免视觉噪音。
-    //
-    // Mac 上 macOS 强制顶部 menubar；Windows / Linux 上呈现为窗口顶部菜单条。
-    const isMac = process.platform === 'darwin';
-    const menu = Menu.buildFromTemplate([
-      // macOS 习惯首项为 app 菜单（含 Quit / Hide 等系统 role）。
-      ...(isMac
-        ? [
-            {
-              label: app.name,
-              submenu: [
-                { role: 'about' as const },
-                { type: 'separator' as const },
-                { role: 'hide' as const },
-                { role: 'hideOthers' as const },
-                { role: 'unhide' as const },
-                { type: 'separator' as const },
-                { role: 'quit' as const },
-              ],
-            },
-          ]
-        : []),
-      // Edit 菜单：macOS 上 Cmd+C/V/X/A/Z 等标准编辑快捷键是经由这些 role 分发的，
-      // 没有 Edit 菜单则这些快捷键在 mac 上完全失效（Win/Linux 由 Chromium 原生处理，不依赖菜单）。
-      {
-        label: 'Edit',
-        submenu: [
-          { role: 'undo' as const },
-          { role: 'redo' as const },
-          { type: 'separator' as const },
-          { role: 'cut' as const },
-          { role: 'copy' as const },
-          { role: 'paste' as const },
-          ...(isMac
-            ? [
-                { role: 'pasteAndMatchStyle' as const },
-                { role: 'delete' as const },
-                { role: 'selectAll' as const },
-              ]
-            : [
-                { role: 'delete' as const },
-                { type: 'separator' as const },
-                { role: 'selectAll' as const },
-              ]),
-        ],
-      },
-      {
-        label: 'View',
-        // Zoom 不放菜单 role —— 缩放由 renderer 的 ZoomController 统一接管（Ctrl+滚轮 / Ctrl+± /
-        // Ctrl+0 + 持久化系数 + 角标）。菜单 role 与 renderer keydown 会双触发导致一次按两档，故移除。
-        submenu: [
-          { role: 'reload' },
-          { role: 'forceReload' },
-          { role: 'toggleDevTools' },
-          { type: 'separator' },
-          { role: 'togglefullscreen' },
-        ],
-      },
-      {
-        label: 'Window',
-        submenu: [{ role: 'minimize' }, { role: 'close' }],
-      },
-    ]);
-    Menu.setApplicationMenu(menu);
+    // 不构造则这些快捷键在 mac 上完全失效；Win/Linux 由 Chromium 原生处理，标题栏承载扩展菜单。
+    appMenuLocale = await resolveCurrentTrayLocale();
+    extensionMenuController.rebuildFromCache();
     installAppProtocolHandler(RENDERER_DIST);
     diagnosticsLogger?.info('renderer', 'app_protocol_installed', undefined, {
       origin: APP_PROTOCOL_ORIGIN,
@@ -2641,6 +2608,12 @@ const startupPromise = app
     );
     registerSettingsChannels({
       beginCoderAdmission: () => coderAdmissionGate.beginCoderAdmission(),
+      onLanguageModeChanged: (effectiveLocale) => {
+        appMenuLocale = effectiveLocale;
+        if (process.platform === 'darwin') {
+          extensionMenuController.rebuildFromCache();
+        }
+      },
     });
     registerLicenseChannels();
     // F020 native OS notification — renderer 调 notification.show 弹 OS 原生通知
@@ -2679,7 +2652,9 @@ const startupPromise = app
     if (startupShutdownCoordinator.isShutdownRequested()) return;
     registerSpaceExtensionChannels(undefined, {
       beginCoderAdmission: () => coderAdmissionGate.beginCoderAdmission(),
+      menuController: extensionMenuController,
     });
+    void extensionMenuController.refreshCatalog();
     registerPartnerConnectorChannels();
     // F011 内置终端 (xterm.js + node-pty) — terminal.create/write/resize/kill + output/exit push
     registerTerminalChannels();

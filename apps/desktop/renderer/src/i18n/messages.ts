@@ -453,6 +453,17 @@ export const messages = {
     'extensions.home.modeCompact': 'Compact',
     'extensions.home.brandImageBadge': 'Brand image',
     'extensions.home.layoutCount': '{count} home layouts',
+    'extensions.menu.title': 'Extensions',
+    'extensions.menu.moreExtensions': 'More Extensions',
+    'extensions.menu.groupCount': '{count} app menus',
+    'extensions.menu.unavailableTarget':
+      'Return to an active workspace composer before running this menu command.',
+    'extensions.menu.skillPendingNotice':
+      'Skill binding from application menus is not enabled yet. Use a template command or existing composer menu.',
+    'extensions.menu.previewHeading': 'Application menus (read-only preview)',
+    'extensions.menu.previewPath': 'Extensions → {extension} → {group}',
+    'extensions.menu.actionTemplate': 'Template',
+    'extensions.menu.actionSkill': 'Skill',
     'extensions.home.settingsTitle': 'Home layout',
     'extensions.home.settingsHint':
       'Choose a home layout independently for Coder and Partner. Installing or enabling a pack never switches your home automatically.',
@@ -4551,6 +4562,16 @@ export const messages = {
     'extensions.home.modeCompact': '紧凑',
     'extensions.home.brandImageBadge': '含品牌图',
     'extensions.home.layoutCount': '{count} 个首页方案',
+    'extensions.menu.title': '扩展',
+    'extensions.menu.moreExtensions': '更多扩展',
+    'extensions.menu.groupCount': '{count} 个应用菜单',
+    'extensions.menu.unavailableTarget': '请先返回可编辑的对话输入框，再从菜单运行该命令。',
+    'extensions.menu.skillPendingNotice':
+      '应用菜单中的指定 Skill 准备尚未启用，请使用模板命令或输入框菜单。',
+    'extensions.menu.previewHeading': '应用菜单（只读预览）',
+    'extensions.menu.previewPath': '扩展 → {extension} → {group}',
+    'extensions.menu.actionTemplate': '模板',
+    'extensions.menu.actionSkill': 'Skill',
     'extensions.home.settingsTitle': '新会话首页',
     'extensions.home.settingsHint':
       '可分别为 Coder 与 Partner 选用首页方案；安装或启用扩展不会自动切换当前首页。',

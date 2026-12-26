@@ -10,6 +10,7 @@ import {
 import type { SpaceExtensionHomePrefsStore } from '../space-extensions/home-prefs.js';
 import type { SpaceExtensionProposalService } from '../space-extensions/proposals.js';
 import type { SpaceExtensionStore } from '../space-extensions/store.js';
+import type { ExtensionApplicationMenuController } from '../space-extensions/application-menu.js';
 import { isSpaceExtensionFrameUrl } from '../window/space-extension-frame.js';
 import { isRendererTarget, pushToAllWindows, pushToRenderer } from './push.js';
 import { registerChannelWithEvent } from './register.js';
@@ -31,6 +32,7 @@ export interface SpaceExtensionIpcDeps extends CoderAdmissionOptions {
   readonly store?: SpaceExtensionStore;
   readonly homePrefs?: SpaceExtensionHomePrefsStore;
   readonly proposals?: SpaceExtensionProposalService;
+  readonly menuController?: ExtensionApplicationMenuController;
   readonly skillHost?: SkillHost;
   readonly deactivateConnector?: <T>(
     extensionId: string | undefined,
@@ -83,9 +85,12 @@ export function registerSpaceExtensionChannels(
   const publishExtensions = async (): Promise<void> => {
     if (deps.publishChanged) {
       await deps.publishChanged();
-      return;
+    } else {
+      pushToRenderer('space.extensions.changed', { extensions: await store().list() });
     }
-    pushToRenderer('space.extensions.changed', { extensions: await store().list() });
+    if (deps.menuController) {
+      await deps.menuController.refreshCatalog();
+    }
   };
   const publishHomePrefs = async (
     payload: PushPayload<'extension.homePrefs.changed'>,
@@ -254,6 +259,18 @@ export function registerSpaceExtensionChannels(
       prefs: result.prefs,
     });
     return result;
+  });
+
+  register('extension.menuContext.update', async (input, event) => {
+    assertSpaceExtensionSender(event);
+    if (!deps.menuController) {
+      return { accepted: false, menuRevision: 0 };
+    }
+    const { accepted, menuRevision } = deps.menuController.handleContextUpdate(
+      event.sender.id,
+      input,
+    );
+    return { accepted, menuRevision };
   });
 }
 
