@@ -1,18 +1,124 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import JSZip from 'jszip';
+import { PNG } from 'pngjs';
 import {
+  getDeclaredBrandImage,
   serializeExtensionManifest,
   spaceExtensionManifestSchema,
+  SPACE_EXTENSION_BRAND_IMAGE_PATH,
+  SPACE_EXTENSION_MAX_BRAND_IMAGE_BYTES,
+  SPACE_EXTENSION_MAX_BRAND_IMAGE_DIMENSION,
+  SPACE_EXTENSION_MAX_BRAND_IMAGE_PIXELS,
   SPACE_EXTENSION_MAX_MANIFEST_BYTES_V5,
 } from '@kodax-space/space-ipc-schema';
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const archiveDate = new Date('2000-01-01T00:00:00.000Z');
+const MAX_ARCHIVE_BYTES = 4 * 1024 * 1024;
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const APNG_CHUNKS = new Set(['acTL', 'fcTL', 'fdAT']);
 
-/** Build a pure declarative hostApiVersion 5/6/7 .space-extension archive (manifest.json only). */
+function validateBrandPng(bytes, expectedSha256) {
+  if (bytes.length > SPACE_EXTENSION_MAX_BRAND_IMAGE_BYTES) {
+    throw new Error(
+      `Brand image exceeds size limit ${SPACE_EXTENSION_MAX_BRAND_IMAGE_BYTES} bytes`,
+    );
+  }
+  const actualSha = createHash('sha256').update(bytes).digest('hex');
+  if (actualSha !== expectedSha256) {
+    throw new Error(
+      `Brand image sha256 mismatch: manifest declares ${expectedSha256} but file is ${actualSha}`,
+    );
+  }
+  if (bytes.length < 45 || !bytes.subarray(0, 8).equals(PNG_SIGNATURE)) {
+    throw new Error('Brand image must be a valid PNG');
+  }
+  let offset = 8;
+  let sawIhdr = false;
+  let sawIend = false;
+  let sawIdat = false;
+  while (offset < bytes.length) {
+    if (sawIend || offset + 12 > bytes.length) throw new Error('Brand image must be a valid PNG');
+    const length = bytes.readUInt32BE(offset);
+    if (length > 0x7fffffff || offset + 12 + length > bytes.length) {
+      throw new Error('Brand image must be a valid PNG');
+    }
+    const type = bytes.subarray(offset + 4, offset + 8).toString('ascii');
+    if (!/^[A-Za-z]{4}$/.test(type)) throw new Error('Brand image must be a valid PNG');
+    if (APNG_CHUNKS.has(type)) throw new Error('Animated PNG (APNG) brand images are not supported');
+    if (!sawIhdr) {
+      if (type !== 'IHDR' || length !== 13) throw new Error('Brand image must be a valid PNG');
+      const w = bytes.readUInt32BE(offset + 8);
+      const h = bytes.readUInt32BE(offset + 12);
+      if (
+        w < 1 ||
+        h < 1 ||
+        w > SPACE_EXTENSION_MAX_BRAND_IMAGE_DIMENSION ||
+        h > SPACE_EXTENSION_MAX_BRAND_IMAGE_DIMENSION ||
+        w * h > SPACE_EXTENSION_MAX_BRAND_IMAGE_PIXELS
+      ) {
+        throw new Error('Brand image dimensions exceed 1024x1024 limit');
+      }
+      sawIhdr = true;
+    } else if (type === 'IHDR') {
+      throw new Error('Brand image must be a valid PNG');
+    } else if (type === 'IDAT') {
+      sawIdat = true;
+    } else if (type === 'IEND') {
+      if (length !== 0) throw new Error('Brand image must be a valid PNG');
+      sawIend = true;
+    }
+    offset += 12 + length;
+  }
+  if (!sawIhdr || !sawIend || !sawIdat) throw new Error('Brand image must be a valid PNG');
+  const decoded = PNG.sync.read(bytes, { checkCRC: true });
+  if (
+    decoded.width < 1 ||
+    decoded.height < 1 ||
+    decoded.width > SPACE_EXTENSION_MAX_BRAND_IMAGE_DIMENSION ||
+    decoded.height > SPACE_EXTENSION_MAX_BRAND_IMAGE_DIMENSION ||
+    decoded.width * decoded.height > SPACE_EXTENSION_MAX_BRAND_IMAGE_PIXELS
+  ) {
+    throw new Error('Brand image dimensions exceed 1024x1024 limit');
+  }
+}
+
+async function readDeclaredBrandImage(resolvedSource, declaredBrand) {
+  const topEntries = await fs.readdir(resolvedSource);
+  for (const name of topEntries) {
+    if (name === 'manifest.json' || name === 'README.md') continue;
+    if (name === 'assets' && declaredBrand) continue;
+    throw new Error(`Unexpected undeclared entry "${name}" in declarative extension directory`);
+  }
+  if (!declaredBrand) return undefined;
+
+  const assetsDir = path.join(resolvedSource, 'assets');
+  const assetsStat = await fs.lstat(assetsDir);
+  if (!assetsStat.isDirectory() || assetsStat.isSymbolicLink()) {
+    throw new Error('assets must be a regular directory');
+  }
+  const assetEntries = await fs.readdir(assetsDir);
+  for (const name of assetEntries) {
+    if (name !== 'brand.png') {
+      throw new Error(
+        `Unexpected undeclared file "assets/${name}" in declarative extension directory`,
+      );
+    }
+  }
+  const brandPath = path.join(resolvedSource, SPACE_EXTENSION_BRAND_IMAGE_PATH);
+  const brandStat = await fs.lstat(brandPath);
+  if (!brandStat.isFile() || brandStat.isSymbolicLink()) {
+    throw new Error('assets/brand.png must be a regular file');
+  }
+  const brandBytes = await fs.readFile(brandPath);
+  validateBrandPng(brandBytes, declaredBrand.sha256);
+  return brandBytes;
+}
+
+/** Build a declarative hostApiVersion 5/6/7 .space-extension archive (manifest.json + optional v7 assets/brand.png). */
 export async function buildDeclarativeExtension({
   sourceDir,
   outDir = path.join(repositoryRoot, 'out', 'extensions'),
@@ -39,18 +145,31 @@ export async function buildDeclarativeExtension({
       `Manifest exceeds v5 size limit ${SPACE_EXTENSION_MAX_MANIFEST_BYTES_V5} bytes (got ${byteLength} bytes)`,
     );
   }
+  const declaredBrand = getDeclaredBrandImage(manifest);
+  const brandBytes = await readDeclaredBrandImage(resolvedSource, declaredBrand);
+
   const zip = new JSZip();
   zip.file('manifest.json', serialized, {
     date: archiveDate,
     createFolders: false,
     unixPermissions: 0o100644,
   });
+  if (brandBytes) {
+    zip.file(SPACE_EXTENSION_BRAND_IMAGE_PATH, brandBytes, {
+      date: archiveDate,
+      createFolders: false,
+      unixPermissions: 0o100644,
+    });
+  }
   const bytes = await zip.generateAsync({
     type: 'nodebuffer',
     platform: 'UNIX',
     compression: 'DEFLATE',
     compressionOptions: { level: 6 },
   });
+  if (bytes.length > MAX_ARCHIVE_BYTES) {
+    throw new Error(`Archive exceeds size limit ${MAX_ARCHIVE_BYTES} bytes`);
+  }
   const outputDirectory = path.resolve(outDir);
   await fs.mkdir(outputDirectory, { recursive: true });
   const archivePath = path.join(

@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import JSZip from 'jszip';
+import { PNG } from 'pngjs';
 import { spaceExtensionManifestSchema } from '@kodax-space/space-ipc-schema';
 import { buildDeclarativeExtension } from '../build-declarative-extension.mjs';
 
@@ -147,37 +149,7 @@ test('builds a hostApiVersion 7 homeSections pack strictly and rejects unimpleme
   assert.deepEqual(rawBrand.commands, []);
   assert.equal(rawBrand.contributes.homeLayouts[0].id, 'office-home');
 
-  // Unimplemented hero.image and applicationMenus must fail packaging cleanly in T3
-  const badDir = path.join(tmpDir, 'bad-v7');
-  await fs.mkdir(badDir, { recursive: true });
-  await fs.writeFile(
-    path.join(badDir, 'manifest.json'),
-    JSON.stringify({
-      formatVersion: 1,
-      hostApiVersion: 7,
-      id: 'example.bad-layout',
-      name: '未实现品牌图',
-      version: '1.0.0',
-      requiredHostCapabilities: ['spaceHomeV1'],
-      commands: [],
-      contributes: {
-        homeLayouts: [
-          {
-            id: 'l1',
-            title: 'L1',
-            layout: 'centered',
-            hero: {
-              title: 'Hi',
-              image: { path: 'assets/brand.png', sha256: 'a'.repeat(64) },
-            },
-            sections: ['hero', 'composer', 'sharedCards'],
-          },
-        ],
-      },
-    }),
-  );
-  await assert.rejects(buildDeclarativeExtension({ sourceDir: badDir, outDir }));
-
+  // Unimplemented applicationMenus must still fail packaging cleanly in T4
   const badMenuDir = path.join(tmpDir, 'bad-v7-menu');
   await fs.mkdir(badMenuDir, { recursive: true });
   await fs.writeFile(
@@ -203,4 +175,134 @@ test('builds a hostApiVersion 7 homeSections pack strictly and rejects unimpleme
     }),
   );
   await assert.rejects(buildDeclarativeExtension({ sourceDir: badMenuDir, outDir }));
+});
+
+function makePackagerPng(width = 32, height = 16) {
+  const png = new PNG({ width, height });
+  for (let i = 0; i < width * height; i += 1) {
+    png.data[i * 4] = 0x33;
+    png.data[i * 4 + 1] = 0x66;
+    png.data[i * 4 + 2] = 0x99;
+    png.data[i * 4 + 3] = 0xff;
+  }
+  return PNG.sync.write(png, { colorType: 6 });
+}
+
+test('bundles validated assets/brand.png for v7 hero.image and rejects missing, mismatched, invalid, or undeclared extra files', async (t) => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'space-decl-ext-brand-test-'));
+  t.after(() => fs.rm(tmpDir, { recursive: true, force: true }));
+  const outDir = path.join(tmpDir, 'out');
+
+  const pngBytes = makePackagerPng(48, 24);
+  const pngSha = createHash('sha256').update(pngBytes).digest('hex');
+
+  const makeManifest = (sha) =>
+    JSON.stringify({
+      formatVersion: 1,
+      hostApiVersion: 7,
+      id: 'example.brand-pack',
+      name: '企业品牌首页',
+      version: '1.0.0',
+      requiredHostCapabilities: ['spaceHomeV1'],
+      commands: [],
+      contributes: {
+        homeLayouts: [
+          {
+            id: 'brand-centered',
+            title: '品牌居中首页',
+            layout: 'centered',
+            hero: {
+              title: '欢迎使用品牌首页',
+              image: { path: 'assets/brand.png', sha256: sha },
+            },
+            sections: ['hero', 'composer', 'sharedCards'],
+          },
+        ],
+      },
+    });
+
+  // 1. Valid v7 brand pack bundles manifest.json + assets/brand.png
+  const okDir = path.join(tmpDir, 'brand-ok');
+  await fs.mkdir(path.join(okDir, 'assets'), { recursive: true });
+  await fs.writeFile(path.join(okDir, 'manifest.json'), makeManifest(pngSha));
+  await fs.writeFile(path.join(okDir, 'assets', 'brand.png'), pngBytes);
+  const built = await buildDeclarativeExtension({ sourceDir: okDir, outDir });
+  const zip = await JSZip.loadAsync(await fs.readFile(built.archivePath));
+  assert.deepEqual(Object.keys(zip.files).sort(), ['assets/brand.png', 'manifest.json']);
+  const packedPng = await zip.file('assets/brand.png').async('nodebuffer');
+  assert.equal(packedPng.equals(pngBytes), true);
+
+  // 2. Missing assets/brand.png when hero.image declared -> rejected
+  const missingDir = path.join(tmpDir, 'brand-missing');
+  await fs.mkdir(missingDir, { recursive: true });
+  await fs.writeFile(path.join(missingDir, 'manifest.json'), makeManifest(pngSha));
+  await assert.rejects(buildDeclarativeExtension({ sourceDir: missingDir, outDir }));
+
+  // 3. SHA-256 mismatch -> rejected
+  const mismatchDir = path.join(tmpDir, 'brand-mismatch');
+  await fs.mkdir(path.join(mismatchDir, 'assets'), { recursive: true });
+  await fs.writeFile(path.join(mismatchDir, 'manifest.json'), makeManifest('0'.repeat(64)));
+  await fs.writeFile(path.join(mismatchDir, 'assets', 'brand.png'), pngBytes);
+  await assert.rejects(buildDeclarativeExtension({ sourceDir: mismatchDir, outDir }), /sha256|hash/i);
+
+  // 4. Spoofed non-PNG (SVG) with matching sha256 -> rejected
+  const spoofDir = path.join(tmpDir, 'brand-spoof');
+  const fakeSvg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+  await fs.mkdir(path.join(spoofDir, 'assets'), { recursive: true });
+  await fs.writeFile(
+    path.join(spoofDir, 'manifest.json'),
+    makeManifest(createHash('sha256').update(fakeSvg).digest('hex')),
+  );
+  await fs.writeFile(path.join(spoofDir, 'assets', 'brand.png'), fakeSvg);
+  await assert.rejects(buildDeclarativeExtension({ sourceDir: spoofDir, outDir }), /valid PNG/i);
+
+  // 5. Dimensions > 1024 px -> rejected
+  const bigDir = path.join(tmpDir, 'brand-big');
+  const bigPng = makePackagerPng(1025, 4);
+  await fs.mkdir(path.join(bigDir, 'assets'), { recursive: true });
+  await fs.writeFile(
+    path.join(bigDir, 'manifest.json'),
+    makeManifest(createHash('sha256').update(bigPng).digest('hex')),
+  );
+  await fs.writeFile(path.join(bigDir, 'assets', 'brand.png'), bigPng);
+  await assert.rejects(buildDeclarativeExtension({ sourceDir: bigDir, outDir }), /dimensions/i);
+
+  // 6. Undeclared extra file (assets/extra.png or assets/brand.png without hero.image) -> rejected
+  const extraAssetDir = path.join(tmpDir, 'brand-extra-asset');
+  await fs.mkdir(path.join(extraAssetDir, 'assets'), { recursive: true });
+  await fs.writeFile(path.join(extraAssetDir, 'manifest.json'), makeManifest(pngSha));
+  await fs.writeFile(path.join(extraAssetDir, 'assets', 'brand.png'), pngBytes);
+  await fs.writeFile(path.join(extraAssetDir, 'assets', 'extra.png'), pngBytes);
+  await assert.rejects(buildDeclarativeExtension({ sourceDir: extraAssetDir, outDir }), /unexpected|undeclared/i);
+
+  const undeclaredBrandDir = path.join(tmpDir, 'undeclared-brand');
+  await fs.mkdir(path.join(undeclaredBrandDir, 'assets'), { recursive: true });
+  await fs.writeFile(
+    path.join(undeclaredBrandDir, 'manifest.json'),
+    JSON.stringify({
+      formatVersion: 1,
+      hostApiVersion: 7,
+      id: 'example.no-brand',
+      name: '无品牌图',
+      version: '1.0.0',
+      requiredHostCapabilities: ['spaceHomeV1'],
+      commands: [],
+      contributes: {
+        homeLayouts: [
+          {
+            id: 'l1',
+            title: 'L1',
+            layout: 'centered',
+            hero: { title: 'Hi' },
+            sections: ['hero', 'composer', 'sharedCards'],
+          },
+        ],
+      },
+    }),
+  );
+  await fs.writeFile(path.join(undeclaredBrandDir, 'assets', 'brand.png'), pngBytes);
+  await assert.rejects(
+    buildDeclarativeExtension({ sourceDir: undeclaredBrandDir, outDir }),
+    /unexpected|undeclared/i,
+  );
 });

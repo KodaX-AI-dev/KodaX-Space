@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import JSZip from 'jszip';
+import { PNG } from 'pngjs';
 import { readSpaceExtensionArchive } from './archive.js';
 
 async function tempDir(t: TestContext): Promise<string> {
@@ -16,7 +17,7 @@ async function tempDir(t: TestContext): Promise<string> {
 async function writeZip(
   dir: string,
   name: string,
-  files: Record<string, string>,
+  files: Record<string, string | Buffer>,
 ): Promise<{ filePath: string; archiveSha256: string }> {
   const zip = new JSZip();
   for (const [entry, content] of Object.entries(files)) {
@@ -211,7 +212,7 @@ test('reads valid v7 homeSections archive up to 128 KiB and rejects assets/brand
   assert.equal(parsed.html, undefined);
   assert.equal(parsed.manifest.contributes.homeSections?.length, 3);
 
-  // Reject unimplemented assets/brand.png and extra executable files in T2
+  // Reject undeclared assets/brand.png and extra executable files
   const smallV7 = JSON.stringify({
     ...v7Manifest,
     commands: [
@@ -234,4 +235,152 @@ test('reads valid v7 homeSections archive up to 128 KiB and rejects assets/brand
       `expected rejection for extra entry ${extraEntry}`,
     );
   }
+});
+
+function makeValidBrandPng(width = 32, height = 32): Buffer {
+  const png = new PNG({ width, height });
+  for (let i = 0; i < width * height; i += 1) {
+    png.data[i * 4] = 0x20;
+    png.data[i * 4 + 1] = 0x60;
+    png.data[i * 4 + 2] = 0xc0;
+    png.data[i * 4 + 3] = 0xff;
+  }
+  return PNG.sync.write(png, { colorType: 6 });
+}
+
+function makeV7BrandManifest(sha256: string): string {
+  return JSON.stringify({
+    formatVersion: 1,
+    hostApiVersion: 7,
+    id: 'example.brand-home',
+    name: '企业品牌首页',
+    version: '1.0.0',
+    requiredHostCapabilities: ['spaceHomeV1'],
+    commands: [],
+    contributes: {
+      homeLayouts: [
+        {
+          id: 'office-centered',
+          title: '办公居中首页',
+          layout: 'centered',
+          hero: {
+            title: '欢迎使用企业工作台',
+            description: '离线品牌主视觉',
+            image: { path: 'assets/brand.png', sha256 },
+          },
+          sections: ['hero', 'composer', 'sharedCards'],
+        },
+      ],
+    },
+  });
+}
+
+test('reads valid v7 archive with declared assets/brand.png, re-encodes to PNG data URL, and enforces all brand archive guardrails', async (t) => {
+  const dir = await tempDir(t);
+  const pngBytes = makeValidBrandPng(32, 16);
+  const pngSha = createHash('sha256').update(pngBytes).digest('hex');
+  const manifestJson = makeV7BrandManifest(pngSha);
+
+  // 1. Valid archive with assets/brand.png succeeds and returns re-encoded data URL
+  const { filePath: okPath } = await writeZip(dir, 'brand-ok.space-extension', {
+    'manifest.json': manifestJson,
+    'assets/brand.png': pngBytes,
+  });
+  const parsed = await readSpaceExtensionArchive(okPath);
+  assert.equal(parsed.manifest.hostApiVersion, 7);
+  assert.equal(parsed.html, undefined);
+  assert.ok(parsed.brandImageBytes?.equals(pngBytes));
+  assert.ok(parsed.brandImageDataUrl?.startsWith('data:image/png;base64,'));
+
+  // 2. Missing assets/brand.png when hero.image IS declared -> rejected
+  const { filePath: missingPath } = await writeZip(dir, 'brand-missing.space-extension', {
+    'manifest.json': manifestJson,
+  });
+  await assert.rejects(readSpaceExtensionArchive(missingPath), /brand image.*missing|assets\/brand\.png/i);
+
+  // 3. Unlisted extra file alongside assets/brand.png -> rejected
+  const { filePath: extraPath } = await writeZip(dir, 'brand-extra.space-extension', {
+    'manifest.json': manifestJson,
+    'assets/brand.png': pngBytes,
+    'assets/other.png': pngBytes,
+  });
+  await assert.rejects(readSpaceExtensionArchive(extraPath), /unexpected/i);
+
+  // 4. v4 archive containing assets/brand.png -> rejected
+  const v4Html = '<!doctype html><html><body>ok</body></html>';
+  const v4Manifest = JSON.stringify({
+    formatVersion: 1,
+    hostApiVersion: 4,
+    id: 'legacy.with-brand',
+    name: 'Legacy',
+    description: '',
+    version: '1.0.0',
+    ui: { entry: 'ui/index.html', sha256: createHash('sha256').update(v4Html).digest('hex') },
+    experts: [],
+    connectors: [],
+  });
+  const { filePath: v4WithBrand } = await writeZip(dir, 'v4-brand.space-extension', {
+    'manifest.json': v4Manifest,
+    'ui/index.html': v4Html,
+    'assets/brand.png': pngBytes,
+  });
+  await assert.rejects(readSpaceExtensionArchive(v4WithBrand), /unexpected/i);
+
+  // 5. Symlink assets/brand.png in zip -> rejected
+  const symlinkZip = new JSZip();
+  symlinkZip.file('manifest.json', manifestJson, { unixPermissions: 0o100644 });
+  symlinkZip.file('assets/brand.png', '/etc/passwd', { unixPermissions: 0o120777 });
+  const symlinkPath = path.join(dir, 'brand-symlink.space-extension');
+  await fs.writeFile(
+    symlinkPath,
+    await symlinkZip.generateAsync({ type: 'nodebuffer', platform: 'UNIX', compression: 'STORE' }),
+  );
+  await assert.rejects(readSpaceExtensionArchive(symlinkPath), /symlink|non-regular/i);
+
+  // 6. Path traversal entry in zip -> rejected
+  const { filePath: traversalPath } = await writeZip(dir, 'brand-traversal.space-extension', {
+    'manifest.json': manifestJson,
+    'assets/../brand.png': pngBytes,
+  });
+  await assert.rejects(readSpaceExtensionArchive(traversalPath), /invalid|unexpected|\.\./i);
+
+  // 7. SHA-256 mismatch -> rejected in preflight
+  const { filePath: badShaPath } = await writeZip(dir, 'brand-bad-sha.space-extension', {
+    'manifest.json': makeV7BrandManifest('0'.repeat(64)),
+    'assets/brand.png': pngBytes,
+  });
+  await assert.rejects(readSpaceExtensionArchive(badShaPath), /integrity hash mismatch/i);
+
+  // 8. Spoofed JPEG renamed to assets/brand.png -> rejected even if sha256 matches
+  const fakeJpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
+  const { filePath: jpegPath } = await writeZip(dir, 'brand-jpeg.space-extension', {
+    'manifest.json': makeV7BrandManifest(createHash('sha256').update(fakeJpeg).digest('hex')),
+    'assets/brand.png': fakeJpeg,
+  });
+  await assert.rejects(readSpaceExtensionArchive(jpegPath), /valid PNG/i);
+
+  // 9. Duplicate zip entry for assets/brand.png -> rejected
+  const dupZip = new JSZip();
+  dupZip.file('manifest.json', manifestJson, { unixPermissions: 0o100644 });
+  dupZip.file('assets/brand.png', pngBytes, { unixPermissions: 0o100644 });
+  dupZip.file('assets/brand.pn_', pngBytes, { unixPermissions: 0o100644 });
+  const dupBuf = Buffer.from(
+    await dupZip.generateAsync({ type: 'nodebuffer', platform: 'UNIX', compression: 'STORE' }),
+  );
+  // Rewrite both local header & central directory occurrences of 'assets/brand.pn_' -> 'assets/brand.png'
+  const needle = Buffer.from('assets/brand.pn_', 'ascii');
+  const replacement = Buffer.from('assets/brand.png', 'ascii');
+  let searchFrom = 0;
+  let replaced = 0;
+  while (true) {
+    const idx = dupBuf.indexOf(needle, searchFrom);
+    if (idx < 0) break;
+    replacement.copy(dupBuf, idx);
+    searchFrom = idx + replacement.length;
+    replaced += 1;
+  }
+  assert.equal(replaced, 2);
+  const dupPath = path.join(dir, 'brand-dup.space-extension');
+  await fs.writeFile(dupPath, dupBuf);
+  await assert.rejects(readSpaceExtensionArchive(dupPath), /duplicate/i);
 });

@@ -169,6 +169,14 @@ export function ExtensionHomeLayoutControls({
                 <span className="rounded bg-surface-3 px-1.5 py-0.5 text-[10px] text-fg-muted">
                   {modeLabel}
                 </span>
+                {option.brandImageDataUrl && (
+                  <span
+                    data-testid="home-layout-brand-badge"
+                    className="rounded border border-accent-border/30 bg-accent-ink/5 px-1.5 py-0.5 text-[10px] text-accent-ink"
+                  >
+                    {t('extensions.home.brandImageBadge')}
+                  </span>
+                )}
                 {supportsCode && (
                   <span className="rounded border border-border-default px-1.5 py-0.5 text-[10px] text-fg-muted">
                     {t('extensions.home.surfaceCode')}
@@ -315,15 +323,29 @@ export function ExtensionHomeLayoutPreview({
                 data-testid="preview-section-hero"
                 className={isCompact ? 'flex items-center gap-2.5 text-left' : 'text-center'}
               >
-                <span
-                  className={
-                    isCompact
-                      ? 'inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-accent-border/20 bg-accent-ink/5 text-accent-ink'
-                      : 'mx-auto mb-2 inline-flex h-9 w-9 items-center justify-center rounded-xl border border-accent-border/20 bg-accent-ink/5 text-accent-ink'
-                  }
-                >
-                  <Sparkles className="h-4 w-4" aria-hidden />
-                </span>
+                {option.brandImageDataUrl ? (
+                  <img
+                    src={option.brandImageDataUrl}
+                    alt=""
+                    aria-hidden="true"
+                    data-testid="preview-hero-brand-image"
+                    className={
+                      isCompact
+                        ? 'h-7 max-h-7 w-auto max-w-[112px] shrink-0 rounded-md object-contain'
+                        : 'mx-auto mb-2 max-h-11 w-auto max-w-[160px] shrink-0 rounded-lg object-contain'
+                    }
+                  />
+                ) : (
+                  <span
+                    className={
+                      isCompact
+                        ? 'inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-accent-border/20 bg-accent-ink/5 text-accent-ink'
+                        : 'mx-auto mb-2 inline-flex h-9 w-9 items-center justify-center rounded-xl border border-accent-border/20 bg-accent-ink/5 text-accent-ink'
+                    }
+                  >
+                    <Sparkles className="h-4 w-4" aria-hidden />
+                  </span>
+                )}
                 <div className="min-w-0">
                   <div className={isCompact ? 'text-sm font-semibold' : 'text-base font-semibold'}>
                     {option.layout.hero.title}

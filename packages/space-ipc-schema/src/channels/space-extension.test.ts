@@ -1,9 +1,16 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  SPACE_EXTENSION_BRAND_IMAGE_PATH,
+  SPACE_EXTENSION_MAX_BRAND_IMAGE_BYTES,
+  SPACE_EXTENSION_MAX_BRAND_IMAGE_DIMENSION,
+  SPACE_EXTENSION_MAX_BRAND_IMAGE_PIXELS,
+  getDeclaredBrandImage,
   serializeExtensionManifest,
+  spaceExtensionArchiveInspectionSchema,
   spaceExtensionManifestSchema,
   spaceExtensionSchema,
+  spaceExtensionUiCatalogEntrySchema,
   spaceExtensionsUiCatalogChannel,
   spaceExtensionsSkillStatusChannel,
   spaceExtensionsSendSkillChannel,
@@ -768,26 +775,6 @@ test('host API v7 enforces exact capabilities, unimplemented-declaration rejecti
       },
     ],
     [
-      'unimplemented hero.image rejected in T3',
-      {
-        contributes: {
-          homeSections: [{ id: 'leads', title: '销售工作', commands: ['follow-up'] }],
-          homeLayouts: [
-            {
-              id: 'l1',
-              title: 'L1',
-              layout: 'centered',
-              hero: {
-                title: 'Brand',
-                image: { path: 'assets/brand.png', sha256: 'a'.repeat(64) },
-              },
-              sections: ['hero', 'composer', 'sharedCards'],
-            },
-          ],
-        },
-      },
-    ],
-    [
       'unimplemented applicationMenus rejected',
       {
         contributes: {
@@ -1405,5 +1392,341 @@ test('extension.homePrefs IPC channel schemas validate per-surface selections, o
       expectedRevision: 2,
     }).success,
     true,
+  );
+});
+
+test('host API v7 accepts hero.image on homeLayouts, enforces shared declaration across layouts, and validates sanitized brandImageDataUrl', () => {
+  assert.equal(SPACE_EXTENSION_BRAND_IMAGE_PATH, 'assets/brand.png');
+  assert.equal(SPACE_EXTENSION_MAX_BRAND_IMAGE_BYTES, 512 * 1024);
+  assert.equal(SPACE_EXTENSION_MAX_BRAND_IMAGE_DIMENSION, 1024);
+  assert.equal(SPACE_EXTENSION_MAX_BRAND_IMAGE_PIXELS, 1024 * 1024);
+
+  const shaA = 'a'.repeat(64);
+  const shaB = 'b'.repeat(64);
+
+  // Single layout with hero.image + second layout sharing exact same hero.image -> valid
+  const sharedBrand = spaceExtensionManifestSchema.parse({
+    formatVersion: 1,
+    hostApiVersion: 7,
+    id: 'example.brand-home',
+    name: '企业品牌首页',
+    version: '1.0.0',
+    requiredHostCapabilities: ['spaceHomeV1'],
+    commands: [],
+    contributes: {
+      homeLayouts: [
+        {
+          id: 'office-centered',
+          title: '办公居中首页',
+          layout: 'centered',
+          hero: {
+            title: '欢迎使用企业工作台',
+            description: '离线可用品牌主视觉',
+            image: { path: 'assets/brand.png', sha256: shaA },
+          },
+          sections: ['hero', 'composer', 'sharedCards'],
+        },
+        {
+          id: 'office-compact',
+          title: '办公紧凑首页',
+          layout: 'compact',
+          hero: {
+            title: '企业工作台',
+            image: { path: 'assets/brand.png', sha256: shaA },
+          },
+          sections: ['hero', 'composer', 'sharedCards'],
+        },
+      ],
+    },
+  });
+  assert.deepEqual(getDeclaredBrandImage(sharedBrand), {
+    path: 'assets/brand.png',
+    sha256: shaA,
+  });
+  const serialized = serializeExtensionManifest(sharedBrand);
+  const serializedLayouts = (
+    serialized.contributes as { homeLayouts?: Array<{ hero?: { image?: unknown } }> }
+  ).homeLayouts;
+  assert.deepEqual(serializedLayouts?.[0]?.hero?.image, {
+    path: 'assets/brand.png',
+    sha256: shaA,
+  });
+
+  // One layout declares hero.image and another layout omits hero.image -> valid
+  const mixedBrand = spaceExtensionManifestSchema.parse({
+    formatVersion: 1,
+    hostApiVersion: 7,
+    id: 'example.brand-mixed',
+    name: '混合布局',
+    version: '1.0.0',
+    requiredHostCapabilities: ['spaceHomeV1'],
+    commands: [],
+    contributes: {
+      homeLayouts: [
+        {
+          id: 'with-brand',
+          title: '含品牌图',
+          layout: 'centered',
+          hero: {
+            title: '品牌主视觉',
+            image: { path: 'assets/brand.png', sha256: shaA },
+          },
+          sections: ['hero', 'composer', 'sharedCards'],
+        },
+        {
+          id: 'plain-text',
+          title: '纯文字',
+          layout: 'compact',
+          hero: { title: '纯文字标题' },
+          sections: ['hero', 'composer', 'sharedCards'],
+        },
+      ],
+    },
+  });
+  assert.deepEqual(getDeclaredBrandImage(mixedBrand), {
+    path: 'assets/brand.png',
+    sha256: shaA,
+  });
+
+  // Manifest without hero.image returns undefined
+  assert.equal(getDeclaredBrandImage(spaceExtensionManifestSchema.parse(validV7Manifest())), undefined);
+
+  // Invalid hero.image cases
+  const invalidBrandCases: Array<[string, Record<string, unknown>]> = [
+    [
+      'two layouts with different hero.image sha256',
+      {
+        requiredHostCapabilities: ['spaceHomeV1'],
+        commands: [],
+        contributes: {
+          homeLayouts: [
+            {
+              id: 'l1',
+              title: 'L1',
+              layout: 'centered',
+              hero: { title: 'A', image: { path: 'assets/brand.png', sha256: shaA } },
+              sections: ['hero', 'composer', 'sharedCards'],
+            },
+            {
+              id: 'l2',
+              title: 'L2',
+              layout: 'compact',
+              hero: { title: 'B', image: { path: 'assets/brand.png', sha256: shaB } },
+              sections: ['hero', 'composer', 'sharedCards'],
+            },
+          ],
+        },
+      },
+    ],
+    [
+      'wrong path assets/logo.png',
+      {
+        requiredHostCapabilities: ['spaceHomeV1'],
+        commands: [],
+        contributes: {
+          homeLayouts: [
+            {
+              id: 'l1',
+              title: 'L1',
+              layout: 'centered',
+              hero: { title: 'A', image: { path: 'assets/logo.png', sha256: shaA } },
+              sections: ['hero', 'composer', 'sharedCards'],
+            },
+          ],
+        },
+      },
+    ],
+    [
+      'path traversal ../assets/brand.png',
+      {
+        requiredHostCapabilities: ['spaceHomeV1'],
+        commands: [],
+        contributes: {
+          homeLayouts: [
+            {
+              id: 'l1',
+              title: 'L1',
+              layout: 'centered',
+              hero: { title: 'A', image: { path: '../assets/brand.png', sha256: shaA } },
+              sections: ['hero', 'composer', 'sharedCards'],
+            },
+          ],
+        },
+      },
+    ],
+    [
+      'remote URL in hero.image.path',
+      {
+        requiredHostCapabilities: ['spaceHomeV1'],
+        commands: [],
+        contributes: {
+          homeLayouts: [
+            {
+              id: 'l1',
+              title: 'L1',
+              layout: 'centered',
+              hero: {
+                title: 'A',
+                image: { path: 'https://example.com/brand.png', sha256: shaA },
+              },
+              sections: ['hero', 'composer', 'sharedCards'],
+            },
+          ],
+        },
+      },
+    ],
+    [
+      'uppercase hex sha256 rejected',
+      {
+        requiredHostCapabilities: ['spaceHomeV1'],
+        commands: [],
+        contributes: {
+          homeLayouts: [
+            {
+              id: 'l1',
+              title: 'L1',
+              layout: 'centered',
+              hero: { title: 'A', image: { path: 'assets/brand.png', sha256: 'A'.repeat(64) } },
+              sections: ['hero', 'composer', 'sharedCards'],
+            },
+          ],
+        },
+      },
+    ],
+    [
+      'extra unknown key on hero.image rejected',
+      {
+        requiredHostCapabilities: ['spaceHomeV1'],
+        commands: [],
+        contributes: {
+          homeLayouts: [
+            {
+              id: 'l1',
+              title: 'L1',
+              layout: 'centered',
+              hero: {
+                title: 'A',
+                image: { path: 'assets/brand.png', sha256: shaA, alt: 'extra' },
+              },
+              sections: ['hero', 'composer', 'sharedCards'],
+            },
+          ],
+        },
+      },
+    ],
+  ];
+
+  for (const [label, patch] of invalidBrandCases) {
+    assert.equal(
+      spaceExtensionManifestSchema.safeParse(validV7Manifest(patch)).success,
+      false,
+      `expected rejection for: ${label}`,
+    );
+  }
+
+  // v6 MUST reject homeLayouts / hero.image
+  assert.equal(
+    spaceExtensionManifestSchema.safeParse({
+      formatVersion: 1,
+      hostApiVersion: 6,
+      id: 'example.v6',
+      name: 'V6',
+      version: '1.0.0',
+      requiredHostCapabilities: ['spaceUiQuickActionsV1', 'spaceSkillDraftV1'],
+      commands: [
+        {
+          id: 'skill-cmd',
+          title: 'Skill',
+          action: {
+            type: 'composer.prepareSkill',
+            target: { kind: 'skill', provider: 'org.test', key: 'k' },
+            text: 'hi',
+          },
+        },
+      ],
+      contributes: {
+        composerQuickActions: [{ command: 'skill-cmd' }],
+        homeLayouts: [
+          {
+            id: 'l1',
+            title: 'L1',
+            layout: 'centered',
+            hero: { title: 'A', image: { path: 'assets/brand.png', sha256: shaA } },
+            sections: ['hero', 'composer', 'sharedCards'],
+          },
+        ],
+      },
+    }).success,
+    false,
+  );
+
+  // uiCatalog & archiveInspection accept sanitized PNG data URLs and reject paths / SVG / HTTP URLs
+  const validDataUrl = 'data:image/png;base64,iVBORw0KGgo=';
+  const catalogBase = {
+    installationId: '11111111-1111-4111-8111-111111111111',
+    extensionId: 'example.brand-home',
+    extensionName: '企业品牌首页',
+    extensionVersion: '1.0.0',
+    firstInstalledAt: 100,
+    installedAt: 100,
+    manifestSha256: shaA,
+    commands: [],
+    contributes: {
+      composerQuickActions: [],
+      composerMenus: [],
+      commandPalette: [],
+    },
+  };
+  assert.equal(
+    spaceExtensionUiCatalogEntrySchema.safeParse({
+      ...catalogBase,
+      brandImageDataUrl: validDataUrl,
+    }).success,
+    true,
+  );
+  for (const badUrl of [
+    'file:///C:/brand.png',
+    'assets/brand.png',
+    'https://example.com/brand.png',
+    'data:image/svg+xml;base64,PHN2Zz4=',
+    'data:image/jpeg;base64,/9j/4AAQ',
+  ]) {
+    assert.equal(
+      spaceExtensionUiCatalogEntrySchema.safeParse({
+        ...catalogBase,
+        brandImageDataUrl: badUrl,
+      }).success,
+      false,
+      `expected uiCatalog rejection for brandImageDataUrl=${badUrl}`,
+    );
+  }
+
+  const inspectionBase = {
+    filePath: '/tmp/brand.space-extension',
+    archiveSha256: shaA,
+    id: 'example.brand-home',
+    name: '企业品牌首页',
+    description: '',
+    version: '1.0.0',
+    hostApiVersion: 7 as const,
+    hasView: false,
+    commandCount: 0,
+    expertCount: 0,
+    connectorCount: 0,
+    requiredHostCapabilities: ['spaceHomeV1' as const],
+  };
+  assert.equal(
+    spaceExtensionArchiveInspectionSchema.safeParse({
+      ...inspectionBase,
+      brandImageDataUrl: validDataUrl,
+    }).success,
+    true,
+  );
+  assert.equal(
+    spaceExtensionArchiveInspectionSchema.safeParse({
+      ...inspectionBase,
+      brandImageDataUrl: '/local/path/brand.png',
+    }).success,
+    false,
   );
 });

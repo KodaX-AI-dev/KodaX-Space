@@ -10,6 +10,7 @@ import {
   computeHomeCardColumns,
   DEFAULT_MAX_VISIBLE_FEATURED_ROWS,
   isNewConversationHomeState,
+  projectHomeLayoutOptions,
   projectHomeSections,
   reconcileComposingHomeComposition,
   resolveHomeComposition,
@@ -519,4 +520,102 @@ test('isDeclarativeEditableExtension includes zero-command v7 homeLayouts packs 
   );
   assert.equal(isDeclarativeEditableExtension({ hasView: false, commandCount: 0 }), false);
   assert.equal(isDeclarativeEditableExtension({ hasView: true, commandCount: 0 }), false);
+});
+
+test('brand image data URL is projected only to layouts declaring hero.image and stripped immediately when pack is invalidated', () => {
+  const brandDigest = 'e'.repeat(64);
+  const brandDataUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  const brandPack: SpaceExtensionUiCatalogEntryT = {
+    installationId: 'eeee5555-5555-4555-8555-555555555555',
+    extensionId: 'example.brand-pack',
+    extensionName: '企业品牌',
+    extensionVersion: '1.0.0',
+    firstInstalledAt: 400,
+    installedAt: 400,
+    manifestSha256: brandDigest,
+    brandImageDataUrl: brandDataUrl,
+    commands: [],
+    contributes: {
+      composerQuickActions: [],
+      composerMenus: [],
+      commandPalette: [],
+      homeLayouts: [
+        {
+          id: 'with-brand',
+          title: '品牌居中首页',
+          layout: 'centered',
+          hero: {
+            title: '欢迎来到企业空间',
+            description: '离线品牌图',
+            image: { path: 'assets/brand.png', sha256: brandDigest },
+          },
+          sections: ['hero', 'composer', 'sharedCards'],
+        },
+        {
+          id: 'without-brand',
+          title: '纯文字紧凑首页',
+          layout: 'compact',
+          hero: { title: '纯文字工作台' },
+          sections: ['hero', 'composer', 'sharedCards'],
+        },
+      ],
+    },
+  };
+
+  // projectHomeLayoutOptions attaches brandImageDataUrl ONLY to layouts declaring hero.image
+  const options = projectHomeLayoutOptions([brandPack]);
+  assert.equal(options.length, 2);
+  assert.equal(options[0]?.brandImageDataUrl, brandDataUrl);
+  assert.equal(options[1]?.brandImageDataUrl, undefined);
+
+  // resolveHomeComposition attaches hero.imageDataUrl for with-brand and omits it for without-brand
+  const withBrand = resolveHomeComposition({
+    surface: 'partner',
+    uiCatalog: [earlierV7, brandPack],
+    preference: {
+      installationId: brandPack.installationId,
+      extensionId: brandPack.extensionId,
+      layoutId: 'with-brand',
+      manifestSha256: brandDigest,
+    },
+  });
+  assert.equal(withBrand.hero?.imageDataUrl, brandDataUrl);
+  assert.equal(withBrand.hero?.title, '欢迎来到企业空间');
+
+  const withoutBrand = resolveHomeComposition({
+    surface: 'partner',
+    uiCatalog: [earlierV7, brandPack],
+    preference: {
+      installationId: brandPack.installationId,
+      extensionId: brandPack.extensionId,
+      layoutId: 'without-brand',
+      manifestSha256: brandDigest,
+    },
+  });
+  assert.equal(withoutBrand.hero?.imageDataUrl, undefined);
+  assert.equal(withoutBrand.hero?.title, '纯文字工作台');
+
+  // When corrupted brand pack drops from uiCatalog, fallback immediately removes brand image while preserving sibling cards
+  const afterCorruption = resolveHomeComposition({
+    surface: 'partner',
+    uiCatalog: [earlierV7],
+    preference: {
+      installationId: brandPack.installationId,
+      extensionId: brandPack.extensionId,
+      layoutId: 'with-brand',
+      manifestSha256: brandDigest,
+    },
+  });
+  assert.equal(afterCorruption.mode, 'default');
+  assert.equal(afterCorruption.fellBackToDefault, true);
+  assert.equal(afterCorruption.hero, null);
+  assert.deepEqual(
+    afterCorruption.sharedSections.map((s) => s.extensionId),
+    ['example.alpha'],
+  );
+
+  // Even mid-IME composition, invalidated brand hero & image are immediately stripped
+  const duringIme = reconcileComposingHomeComposition(withBrand, afterCorruption, true);
+  assert.equal(duringIme.hero, null);
+  assert.equal(duringIme.activeLayout, null);
 });

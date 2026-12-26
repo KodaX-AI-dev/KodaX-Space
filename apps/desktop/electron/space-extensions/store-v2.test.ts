@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import JSZip from 'jszip';
+import { PNG } from 'pngjs';
 import { z } from 'zod';
 import {
   spaceConnectorDefinitionSchema,
@@ -757,4 +758,99 @@ test('v7 zero-command homeLayouts pack installs, exposes manifestSha256 and home
     await zipWithBrand.generateAsync({ type: 'nodebuffer', platform: 'UNIX', compression: 'STORE' }),
   );
   await assert.rejects(store.inspectArchive(assetArchive), /Unexpected archive entry/);
+});
+
+test('v7 brand image lifecycle: stages assets/brand.png, projects sanitized data URL in uiCatalog, and falls back immediately on post-install disk corruption without affecting other packs', async (t) => {
+  const { directory, rootDir } = await fixture(t);
+  const store = new SpaceExtensionStore(rootDir);
+
+  const png = new PNG({ width: 24, height: 24 });
+  for (let i = 0; i < 24 * 24; i += 1) {
+    png.data[i * 4] = 0x10;
+    png.data[i * 4 + 1] = 0x80;
+    png.data[i * 4 + 2] = 0xf0;
+    png.data[i * 4 + 3] = 0xff;
+  }
+  const brandBytes = PNG.sync.write(png, { colorType: 6 });
+  const brandSha = createHash('sha256').update(brandBytes).digest('hex');
+
+  const brandZip = new JSZip();
+  brandZip.file(
+    'manifest.json',
+    JSON.stringify({
+      formatVersion: 1,
+      hostApiVersion: 7,
+      id: 'example.enterprise-brand',
+      name: '企业品牌首页',
+      version: '1.0.0',
+      requiredHostCapabilities: ['spaceHomeV1'],
+      commands: [],
+      contributes: {
+        homeLayouts: [
+          {
+            id: 'enterprise-centered',
+            title: '企业居中首页',
+            layout: 'centered',
+            hero: {
+              title: '欢迎使用企业空间',
+              description: '离线品牌图与团队首页',
+              image: { path: 'assets/brand.png', sha256: brandSha },
+            },
+            sections: ['hero', 'composer', 'sharedCards'],
+          },
+        ],
+      },
+    }),
+  );
+  brandZip.file('assets/brand.png', brandBytes);
+  const brandArchivePath = path.join(directory, 'enterprise-brand.space-extension');
+  await fs.writeFile(
+    brandArchivePath,
+    await brandZip.generateAsync({ type: 'nodebuffer', platform: 'UNIX', compression: 'STORE' }),
+  );
+
+  // 1. Preflight inspection returns sanitized data URL without leaking local disk paths
+  const inspection = await store.inspectArchive(brandArchivePath);
+  assert.ok(inspection.brandImageDataUrl?.startsWith('data:image/png;base64,'));
+  assert.equal(inspection.brandImageDataUrl?.includes(directory), false);
+
+  // 2. Install brand pack + independent third-party card pack and enable both
+  const brandExt = await installConfirmed(store, brandArchivePath);
+  const salesArchive = await makeV7Archive(directory, 'sales-sibling.space-extension');
+  const salesExt = await installConfirmed(store, salesArchive);
+  await store.setEnabled(brandExt.id, true, brandExt.installationId);
+  await store.setEnabled(salesExt.id, true, salesExt.installationId);
+
+  const catalogBefore = await store.listUiCatalog();
+  assert.equal(catalogBefore.length, 2);
+  const brandCatalogEntry = catalogBefore.find((e) => e.extensionId === 'example.enterprise-brand');
+  assert.ok(brandCatalogEntry?.brandImageDataUrl?.startsWith('data:image/png;base64,'));
+  assert.equal(JSON.stringify(catalogBefore).includes(rootDir), false);
+
+  // 3. Post-install corruption (tampered bytes) -> brand pack immediately becomes invalid & excluded from uiCatalog, sibling stays active!
+  const installedBrandFile = path.join(rootDir, 'packages', brandExt.installationId, 'assets', 'brand.png');
+  await fs.writeFile(installedBrandFile, Buffer.from('corrupted-not-a-png'));
+
+  const listedAfterTamper = await store.list();
+  const tamperedBrand = listedAfterTamper.find((e) => e.id === 'example.enterprise-brand');
+  const siblingSales = listedAfterTamper.find((e) => e.id === 'example.sales');
+  assert.equal(tamperedBrand?.status, 'invalid');
+  assert.match(tamperedBrand?.statusReason ?? '', /integrity hash mismatch/i);
+  assert.equal(tamperedBrand?.statusReason?.includes(rootDir), false);
+  assert.equal(siblingSales?.status, 'active');
+
+  const catalogAfterTamper = await store.listUiCatalog();
+  assert.deepEqual(
+    catalogAfterTamper.map((e) => e.extensionId),
+    ['example.sales'],
+  );
+
+  // 4. Post-install missing brand image file -> invalid with redacted statusReason & cannot re-enable
+  await fs.rm(installedBrandFile);
+  const listedAfterDelete = await store.list();
+  const missingBrand = listedAfterDelete.find((e) => e.id === 'example.enterprise-brand');
+  assert.equal(missingBrand?.status, 'invalid');
+  assert.equal(missingBrand?.statusReason?.includes(rootDir), false);
+  assert.equal(missingBrand?.statusReason?.includes('brand.png'), false);
+  await assert.rejects(store.setEnabled(brandExt.id, true, brandExt.installationId));
 });

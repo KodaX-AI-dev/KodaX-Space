@@ -22,6 +22,7 @@ export type HomeCompositionMode = 'default' | 'centered' | 'compact';
 export interface ResolvedHomeHero {
   readonly title: string;
   readonly description?: string;
+  readonly imageDataUrl?: string;
   readonly extensionId: string;
   readonly extensionName: string;
   readonly layoutId: string;
@@ -60,6 +61,7 @@ export interface ProjectedHomeLayoutOption {
   readonly extensionName: string;
   readonly manifestSha256: string;
   readonly layout: SpaceExtensionHomeLayoutContributionT;
+  readonly brandImageDataUrl?: string;
   readonly featuredSectionTitle?: string;
   readonly featuredCardCount: number;
   readonly surfaces: readonly Surface[];
@@ -224,12 +226,15 @@ export function projectHomeLayoutOptions(
     );
     for (const layout of layouts) {
       const featuredSec = layout.featured ? sectionMap.get(layout.featured) : undefined;
+      const brandImageDataUrl =
+        layout.hero?.image && entry.brandImageDataUrl ? entry.brandImageDataUrl : undefined;
       options.push({
         installationId: entry.installationId,
         extensionId: entry.extensionId,
         extensionName: entry.extensionName,
         manifestSha256: entry.manifestSha256,
         layout,
+        ...(brandImageDataUrl ? { brandImageDataUrl } : {}),
         ...(featuredSec ? { featuredSectionTitle: featuredSec.title } : {}),
         featuredCardCount: featuredSec?.commands.length ?? 0,
         surfaces: layout.surfaces ?? ['code', 'partner'],
@@ -300,11 +305,14 @@ export function resolveHomeComposition(input: ResolveHomeCompositionInput): Reso
       )
     : allSections;
 
+  const heroImageDataUrl =
+    layout.hero?.image && entry.brandImageDataUrl ? entry.brandImageDataUrl : undefined;
   const hero: ResolvedHomeHero | null =
     layout.sections.includes('hero') && layout.hero
       ? {
           title: layout.hero.title,
           ...(layout.hero.description ? { description: layout.hero.description } : {}),
+          ...(heroImageDataUrl ? { imageDataUrl: heroImageDataUrl } : {}),
           extensionId: entry.extensionId,
           extensionName: entry.extensionName,
           layoutId: layout.id,

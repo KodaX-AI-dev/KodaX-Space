@@ -8,6 +8,16 @@ import { build } from 'esbuild';
 import { chromium } from 'playwright';
 import type { SpaceExtensionUiCatalogEntryT } from '@kodax-space/space-ipc-schema';
 import { I18nProvider } from '../../i18n/I18nProvider.js';
+import { EMPTY_HOME_PREFS } from './extensionHomePrefs.js';
+import {
+  projectHomeLayoutOptions,
+  resolveHomeComposition,
+} from './extensionHome.js';
+import { ExtensionHomeBeforeComposer } from './ExtensionHomeLayout.js';
+import {
+  ExtensionHomeLayoutControls,
+  ExtensionHomeLayoutPreview,
+} from './ExtensionHomeLayoutSettings.js';
 import { ExtensionHomeSections } from './ExtensionHomeSections.js';
 
 const browserPath = [
@@ -1409,6 +1419,507 @@ test(
         id: 'partner-persistent-composer',
         text: 'Partner live draft',
       });
+    } finally {
+      await page.close();
+    }
+  },
+);
+
+test('ExtensionHomeBeforeComposer and ExtensionHomeLayoutPreview render sanitized brand image decoratively in centered and compact modes while preserving text-only layouts', () => {
+  const digest = 'f'.repeat(64);
+  const brandDataUrl =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  const entry: SpaceExtensionUiCatalogEntryT = {
+    installationId: '12345678-1234-4123-8123-123456789abc',
+    extensionId: 'example.brand-ui',
+    extensionName: 'Acme Corp',
+    extensionVersion: '1.0.0',
+    firstInstalledAt: 100,
+    installedAt: 100,
+    manifestSha256: digest,
+    brandImageDataUrl: brandDataUrl,
+    commands: [],
+    contributes: {
+      composerQuickActions: [],
+      composerMenus: [],
+      commandPalette: [],
+      homeLayouts: [
+        {
+          id: 'acme-centered',
+          title: 'Acme Centered',
+          layout: 'centered',
+          hero: {
+            title: 'Acme Team Space',
+            description: 'Offline verified brand',
+            image: { path: 'assets/brand.png', sha256: digest },
+          },
+          sections: ['hero', 'composer', 'sharedCards'],
+        },
+        {
+          id: 'acme-compact',
+          title: 'Acme Compact',
+          layout: 'compact',
+          hero: {
+            title: 'Acme Compact Desk',
+            image: { path: 'assets/brand.png', sha256: digest },
+          },
+          sections: ['hero', 'composer', 'sharedCards'],
+        },
+      ],
+    },
+  };
+  const plainEntry: SpaceExtensionUiCatalogEntryT = {
+    ...entry,
+    installationId: '22345678-1234-4123-8123-123456789abc',
+    extensionId: 'example.plain-ui',
+    brandImageDataUrl: undefined,
+    contributes: {
+      composerQuickActions: [],
+      composerMenus: [],
+      commandPalette: [],
+      homeLayouts: [
+        {
+          id: 'plain-centered',
+          title: 'Plain Centered',
+          layout: 'centered',
+          hero: { title: 'Plain Heading' },
+          sections: ['hero', 'composer', 'sharedCards'],
+        },
+      ],
+    },
+  };
+
+  for (const layoutId of ['acme-centered', 'acme-compact'] as const) {
+    const composition = resolveHomeComposition({
+      surface: 'partner',
+      uiCatalog: [entry],
+      preference: {
+        installationId: entry.installationId,
+        extensionId: entry.extensionId,
+        layoutId,
+        manifestSha256: digest,
+      },
+    });
+    const heroHtml = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        null,
+        createElement(ExtensionHomeBeforeComposer, { surface: 'partner', composition }),
+      ),
+    );
+    assert.match(heroHtml, /data-testid="extension-home-hero-brand-image"/);
+    assert.ok(heroHtml.includes(`src="${brandDataUrl}"`), `missing brand data URL in ${layoutId}`);
+    assert.match(heroHtml, /alt=""/);
+    assert.match(heroHtml, /aria-hidden="true"/);
+    assert.match(heroHtml, /<h1[^>]*>Acme /);
+  }
+
+  // Layout without hero.image renders NO <img> and keeps semantic heading
+  const plainComposition = resolveHomeComposition({
+    surface: 'partner',
+    uiCatalog: [plainEntry],
+    preference: {
+      installationId: plainEntry.installationId,
+      extensionId: plainEntry.extensionId,
+      layoutId: 'plain-centered',
+      manifestSha256: digest,
+    },
+  });
+  const plainHtml = renderToStaticMarkup(
+    createElement(
+      I18nProvider,
+      null,
+      createElement(ExtensionHomeBeforeComposer, {
+        surface: 'partner',
+        composition: plainComposition,
+      }),
+    ),
+  );
+  assert.doesNotMatch(plainHtml, /<img\b/);
+  assert.match(plainHtml, /<h1[^>]*>Plain Heading<\/h1>/);
+
+  // Offline Settings preview & controls render brand image decoratively for brand layouts and omit <img> for plain layouts
+  const brandOptions = projectHomeLayoutOptions([entry]);
+  assert.equal(brandOptions.length, 2);
+  for (const opt of brandOptions) {
+    const previewHtml = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        null,
+        createElement(ExtensionHomeLayoutPreview, {
+          option: opt,
+          prefs: EMPTY_HOME_PREFS,
+          busy: null,
+          onClose: () => {},
+          onApply: () => {},
+        }),
+      ),
+    );
+    assert.match(previewHtml, /data-testid="preview-hero-brand-image"/);
+    assert.ok(previewHtml.includes(`src="${brandDataUrl}"`));
+    assert.match(previewHtml, /alt=""/);
+    assert.match(previewHtml, /aria-hidden="true"/);
+  }
+
+  const controlsHtml = renderToStaticMarkup(
+    createElement(
+      I18nProvider,
+      null,
+      createElement(ExtensionHomeLayoutControls, {
+        options: brandOptions,
+        prefs: EMPTY_HOME_PREFS,
+        busy: null,
+        onPreview: () => {},
+        onApply: () => {},
+      }),
+    ),
+  );
+  assert.match(controlsHtml, /data-testid="home-layout-brand-badge"/);
+
+  const [plainOption] = projectHomeLayoutOptions([plainEntry]);
+  assert.ok(plainOption);
+  const plainPreviewHtml = renderToStaticMarkup(
+    createElement(
+      I18nProvider,
+      null,
+      createElement(ExtensionHomeLayoutPreview, {
+        option: plainOption,
+        prefs: EMPTY_HOME_PREFS,
+        busy: null,
+        onClose: () => {},
+        onApply: () => {},
+      }),
+    ),
+  );
+  assert.doesNotMatch(plainPreviewHtml, /<img\b/);
+});
+
+const brandBrowserFixtureSource = `
+import React from 'react';
+import { createRoot } from 'react-dom/client';
+import { I18nProvider } from '../../i18n/I18nProvider.tsx';
+import { useAppStore } from '../../store/appStore.ts';
+import { useSurfaceStore } from '../../store/surface.ts';
+import { BottomBar } from '../../shell/BottomBar.tsx';
+import { SpaceExtensionsProvider, useSpaceExtensions } from './SpaceExtensionsProvider.tsx';
+import { ExtensionSettingsPanel } from './ExtensionSettingsPanel.tsx';
+import {
+  ExtensionHomeAfterComposer,
+  ExtensionHomeBeforeComposer,
+  useLiveHomeComposition,
+} from './ExtensionHomeLayout.tsx';
+
+const digest = '${'d'.repeat(64)}';
+// Valid 2x2 solid PNG encoded as data URL (offline, zero network)
+const brandDataUrl =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEklEQVR42mNk+M9QzwAEjDAGACcRAwV7c78AAAAASUVORK5CYII=';
+
+const brandExt = {
+  installationId: 'eeee9999-9999-4999-8999-999999999999',
+  id: 'example.enterprise-brand',
+  name: 'Enterprise Brand',
+  description: 'Offline brand image layout',
+  version: '1.0.0',
+  enabled: true,
+  status: 'active',
+  source: 'user',
+  firstInstalledAt: 100,
+  installedAt: 100,
+  hasView: false,
+  commandCount: 0,
+  homeLayoutCount: 1,
+  manifestSha256: digest,
+  expertCount: 0,
+  connectorCount: 0,
+};
+const siblingExt = {
+  installationId: 'aaaa8888-8888-4888-8888-888888888888',
+  id: 'example.sales',
+  name: 'Sales Helper',
+  description: 'Sibling cards',
+  version: '1.0.0',
+  enabled: true,
+  status: 'active',
+  source: 'user',
+  firstInstalledAt: 200,
+  installedAt: 200,
+  hasView: false,
+  commandCount: 1,
+  expertCount: 0,
+  connectorCount: 0,
+};
+const brandCatalog = {
+  installationId: brandExt.installationId,
+  extensionId: brandExt.id,
+  extensionName: brandExt.name,
+  extensionVersion: brandExt.version,
+  firstInstalledAt: 100,
+  installedAt: 100,
+  manifestSha256: digest,
+  brandImageDataUrl: brandDataUrl,
+  commands: [],
+  contributes: {
+    composerQuickActions: [],
+    composerMenus: [],
+    commandPalette: [],
+    homeLayouts: [
+      {
+        id: 'enterprise-centered',
+        title: 'Enterprise Centered',
+        layout: 'centered',
+        hero: {
+          title: 'Enterprise Workspace',
+          description: 'Offline verified brand',
+          image: { path: 'assets/brand.png', sha256: digest },
+        },
+        sections: ['hero', 'composer', 'sharedCards'],
+      },
+    ],
+  },
+};
+const siblingCatalog = {
+  installationId: siblingExt.installationId,
+  extensionId: siblingExt.id,
+  extensionName: siblingExt.name,
+  extensionVersion: siblingExt.version,
+  firstInstalledAt: 200,
+  installedAt: 200,
+  commands: [
+    {
+      id: 'follow-up',
+      title: 'Client Follow-up',
+      action: { type: 'composer.insertText', text: 'Follow-up notes:\\n' },
+    },
+  ],
+  contributes: {
+    composerQuickActions: [],
+    composerMenus: [],
+    commandPalette: [],
+    homeSections: [{ id: 'leads', title: 'Sales Tasks', commands: ['follow-up'] }],
+  },
+};
+
+let extensions = [brandExt, siblingExt];
+let uiCatalog = [brandCatalog, siblingCatalog];
+let prefs = {
+  code: { surface: 'code', revision: 0, selectedHomeLayout: null },
+  partner: { surface: 'partner', revision: 0, selectedHomeLayout: null },
+};
+const extListeners = new Set();
+const prefsListeners = new Set();
+
+window.__corruptBrandOnDisk = () => {
+  extensions = [
+    {
+      ...brandExt,
+      status: 'invalid',
+      statusReason: 'Space Extension brand image integrity hash mismatch',
+    },
+    siblingExt,
+  ];
+  uiCatalog = [siblingCatalog];
+  for (const cb of extListeners) cb({ extensions });
+};
+
+window.kodaxSpace = {
+  platform: 'win32',
+  getPathForFile: (file) => '/repo/' + file.name,
+  on: (channel, cb) => {
+    if (channel === 'space.extensions.changed') {
+      extListeners.add(cb);
+      return () => extListeners.delete(cb);
+    }
+    if (channel === 'extension.homePrefs.changed') {
+      prefsListeners.add(cb);
+      return () => prefsListeners.delete(cb);
+    }
+    return () => {};
+  },
+  invoke: async (channel, input) => {
+    if (channel === 'space.extensions.list') return { ok: true, data: { extensions } };
+    if (channel === 'space.extensions.uiCatalog') return { ok: true, data: { entries: uiCatalog } };
+    if (channel === 'extension.homePrefs.get') return { ok: true, data: { prefs } };
+    if (channel === 'extension.homePrefs.set') {
+      const cur = prefs[input.surface];
+      const nextSurface = {
+        surface: input.surface,
+        revision: cur.revision + 1,
+        selectedHomeLayout: input.selectedHomeLayout,
+      };
+      prefs = { ...prefs, [input.surface]: nextSurface };
+      for (const cb of prefsListeners) {
+        cb({ surface: input.surface, revision: nextSurface.revision, prefs });
+      }
+      return { ok: true, data: { surfacePrefs: nextSurface, prefs } };
+    }
+    if (channel === 'extension.homePrefs.resetDefault') {
+      const cur = prefs[input.surface];
+      const nextSurface = { surface: input.surface, revision: cur.revision + 1, selectedHomeLayout: null };
+      prefs = { ...prefs, [input.surface]: nextSurface };
+      for (const cb of prefsListeners) {
+        cb({ surface: input.surface, revision: nextSurface.revision, prefs });
+      }
+      return { ok: true, data: { surfacePrefs: nextSurface, prefs } };
+    }
+    if (channel === 'partner.components.list') return { ok: true, data: { components: [] } };
+    if (channel === 'session.list') return { ok: true, data: { sessions: [] } };
+    if (channel === 'session.listRunning') return { ok: true, data: { peers: [] } };
+    if (channel === 'slash.discover') return { ok: true, data: { commands: [] } };
+    if (channel === 'project.fileSearch') return { ok: true, data: { paths: [] } };
+    return { ok: false, error: { code: 'ERR_TEST_UNAVAILABLE', message: 'unused' } };
+  },
+};
+
+useSurfaceStore.getState().setSurface('code');
+useAppStore.getState().setProjects([{ path: '/repo', name: 'Repo', lastUsedAt: 1 }]);
+useAppStore.getState().setCurrentProject('/repo');
+
+function BrandHarness() {
+  const { composition, resetDefault } = useLiveHomeComposition('code', false);
+  const { snapshot } = useSpaceExtensions();
+  return (
+    <div data-testid="brand-harness" data-home-mode={composition.mode} data-ext-count={snapshot.extensions.length}>
+      <ExtensionSettingsPanel active />
+      <ExtensionHomeBeforeComposer surface="code" composition={composition} />
+      <BottomBar />
+      <ExtensionHomeAfterComposer
+        surface="code"
+        composition={composition}
+        builtInContent={<div data-testid="built-in-default">Default Space</div>}
+        showBuiltInOverride={false}
+        onToggleBuiltInOverride={() => {}}
+        onResetDefault={resetDefault}
+      />
+    </div>
+  );
+}
+
+createRoot(document.getElementById('root')).render(
+  <I18nProvider>
+    <SpaceExtensionsProvider>
+      <BrandHarness />
+    </SpaceExtensionsProvider>
+  </I18nProvider>,
+);
+`;
+
+test(
+  'offline brand image previews and applies with zero network requests, and post-install corruption falls back to default while preserving draft and sibling cards',
+  { skip: !browserPath || darwinCi },
+  async (t) => {
+    const bundled = await build({
+      stdin: {
+        contents: brandBrowserFixtureSource,
+        resolveDir: fileURLToPath(new URL('.', import.meta.url)),
+        loader: 'tsx',
+      },
+      bundle: true,
+      write: false,
+      format: 'iife',
+      platform: 'browser',
+      jsx: 'automatic',
+      logLevel: 'silent',
+      define: {
+        'import.meta.glob': '__testAssetGlob',
+        'import.meta.env': '{}',
+        'import.meta.url': '"about:blank"',
+      },
+      banner: { js: 'const __testAssetGlob = () => ({});' },
+      loader: { '.png': 'dataurl', '.svg': 'dataurl', '.css': 'empty' },
+      plugins: [
+        {
+          name: 'vite-asset-environment',
+          setup(builder) {
+            builder.onResolve({ filter: /\?(?:url|inline|worker)$/ }, (args) => ({
+              path: args.path,
+              namespace: 'test-asset',
+            }));
+            builder.onLoad({ filter: /.*/, namespace: 'test-asset' }, (args) => ({
+              contents: args.path.endsWith('?worker')
+                ? 'export default class TestWorker {}'
+                : 'export default "";',
+              loader: 'js',
+            }));
+          },
+        },
+      ],
+    });
+    const browser = await chromium.launch({ executablePath: browserPath, headless: true });
+    t.after(() => browser.close());
+
+    const page = await browser.newPage({
+      viewport: { width: 1100, height: 900 },
+      locale: 'en-US',
+    });
+    page.setDefaultTimeout(5000);
+    const unexpectedExternalRequests: string[] = [];
+    try {
+      await page.route('**/*', (route) => {
+        const url = route.request().url();
+        if (url === 'https://brand-offline.test/') {
+          return route.fulfill({ body: '<div id="root"></div>', contentType: 'text/html' });
+        }
+        unexpectedExternalRequests.push(url);
+        return route.abort();
+      });
+      await page.goto('https://brand-offline.test/');
+      await page.evaluate(() => localStorage.setItem('kodax-space.languageMode', 'en-US'));
+      await page.addScriptTag({ content: bundled.outputFiles[0]!.text });
+
+      // 1. Preview in Settings renders real PNG offline with zero external requests and zero live switch
+      const previewBtn = page.getByTestId(
+        'home-layout-preview-example.enterprise-brand-enterprise-centered',
+      );
+      await previewBtn.click();
+      const previewImg = page.getByTestId('preview-hero-brand-image');
+      await previewImg.waitFor();
+      const previewInfo = await previewImg.evaluate((el) => {
+        const img = el as HTMLImageElement;
+        return {
+          complete: img.complete,
+          naturalWidth: img.naturalWidth,
+          naturalHeight: img.naturalHeight,
+          alt: img.alt,
+          ariaHidden: img.getAttribute('aria-hidden'),
+        };
+      });
+      assert.deepEqual(previewInfo, {
+        complete: true,
+        naturalWidth: 2,
+        naturalHeight: 2,
+        alt: '',
+        ariaHidden: 'true',
+      });
+      assert.equal(await page.getByTestId('brand-harness').getAttribute('data-home-mode'), 'default');
+
+      // 2. Type draft in composer, then apply layout -> brand image renders in hero & draft survives
+      const composer = page.getByTestId('composer-input');
+      await composer.click();
+      await page.keyboard.type('Keep this brand draft');
+      await page.getByTestId('home-layout-preview-apply-code').click();
+      const heroImg = page.getByTestId('extension-home-hero-brand-image');
+      await heroImg.waitFor();
+      assert.equal(await page.getByTestId('brand-harness').getAttribute('data-home-mode'), 'centered');
+      assert.equal(
+        await heroImg.evaluate((el) => (el as HTMLImageElement).naturalWidth),
+        2,
+      );
+      assert.equal((await composer.innerText()).trim(), 'Keep this brand draft');
+
+      // 3. Simulate post-install disk corruption -> immediate fallback to default home, draft & sibling cards preserved!
+      await page.evaluate(() =>
+        (window as unknown as { __corruptBrandOnDisk: () => void }).__corruptBrandOnDisk(),
+      );
+      await page
+        .locator('[data-testid="brand-harness"][data-home-mode="default"]')
+        .waitFor();
+      assert.equal(await page.getByTestId('extension-home-hero-brand-image').count(), 0);
+      assert.equal((await composer.innerText()).trim(), 'Keep this brand draft');
+      assert.equal(
+        await page.getByTestId('extension-home-card-example.sales:leads-follow-up').count(),
+        1,
+      );
+      assert.deepEqual(unexpectedExternalRequests, []);
     } finally {
       await page.close();
     }

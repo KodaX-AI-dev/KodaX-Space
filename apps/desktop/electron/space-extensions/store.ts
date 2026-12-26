@@ -3,10 +3,13 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import {
+  getDeclaredBrandImage,
   serializeExtensionManifest,
   spaceExtensionIdSchema,
   spaceExtensionManifestSchema,
   spaceExtensionSourceSchema,
+  SPACE_EXTENSION_BRAND_IMAGE_PATH,
+  SPACE_EXTENSION_MAX_BRAND_IMAGE_BYTES,
   SPACE_EXTENSION_MAX_HTML_BYTES,
   SPACE_EXTENSION_MAX_MANIFEST_BYTES_V4,
   SPACE_EXTENSION_MAX_MANIFEST_BYTES_V5,
@@ -26,6 +29,10 @@ import {
   verifyExtensionHtml,
   type SpaceExtensionArchive,
 } from './archive.js';
+import {
+  BRAND_IMAGE_SAFE_ERROR_MESSAGES,
+  verifyAndReencodeBrandImage,
+} from './brand-image.js';
 import { assertOwnedDirectory, readRegularFile } from './files.js';
 
 const MAX_EXTENSIONS_TOTAL = 64;
@@ -90,6 +97,7 @@ interface EvaluatedEntry {
   readonly statusCode: EntryStatusCode;
   readonly summary: SpaceExtensionT;
   readonly manifest?: SpaceExtensionManifestT;
+  readonly brandImageDataUrl?: string;
   readonly legacyEntry?: LegacyEntry;
   readonly v2Entry?: V2Entry;
 }
@@ -124,6 +132,7 @@ const SAFE_STATUS_MESSAGES = new Set<string>([
   'Space Extension manifest metadata mismatch',
   'Space Extension HTML integrity mismatch',
   'Space Extension does not declare a UI view',
+  ...BRAND_IMAGE_SAFE_ERROR_MESSAGES,
 ]);
 
 const CONFLICT_REASON =
@@ -327,6 +336,7 @@ export class SpaceExtensionStore {
           firstInstalledAt: item.summary.firstInstalledAt,
           installedAt: item.summary.installedAt,
           ...(item.v2Entry ? { manifestSha256: item.v2Entry.manifestSha256 } : {}),
+          ...(item.brandImageDataUrl ? { brandImageDataUrl: item.brandImageDataUrl } : {}),
           commands: item.manifest.commands,
           contributes: item.manifest.contributes,
         }));
@@ -596,6 +606,7 @@ export class SpaceExtensionStore {
       expertCount: bundle.manifest.experts.length,
       connectorCount: bundle.manifest.connectors.length,
       requiredHostCapabilities: bundle.manifest.requiredHostCapabilities,
+      ...(bundle.brandImageDataUrl ? { brandImageDataUrl: bundle.brandImageDataUrl } : {}),
       ...declaredSkills(bundle.manifest),
       ...(replace ? { replace } : {}),
     };
@@ -664,6 +675,14 @@ export class SpaceExtensionStore {
       if (bundle.manifest.hostApiVersion <= 4 && bundle.html !== undefined) {
         await fs.mkdir(path.join(stage, 'ui'), { mode: 0o700 });
         await fs.writeFile(path.join(stage, 'ui/index.html'), bundle.html, { mode: 0o600 });
+      }
+      if (bundle.manifest.hostApiVersion === 7 && bundle.brandImageBytes !== undefined) {
+        await fs.mkdir(path.join(stage, 'assets'), { mode: 0o700 });
+        await fs.writeFile(
+          path.join(stage, SPACE_EXTENSION_BRAND_IMAGE_PATH),
+          bundle.brandImageBytes,
+          { mode: 0o600 },
+        );
       }
       await fs.rename(stage, this.packagePath(installationId));
       return { manifestSha256 };
@@ -873,13 +892,16 @@ export class SpaceExtensionStore {
     let statusCode: EntryStatusCode = entry.enabled ? 'active' : 'disabled';
     let statusReason: string | undefined;
     let manifest: SpaceExtensionManifestT | undefined;
+    let brandImageDataUrl: string | undefined;
 
     if (entry.formatVersion !== 1 || entry.hostApiVersion > MAX_SUPPORTED_HOST_API_VERSION) {
       statusCode = 'incompatible';
       statusReason = `Requires KodaX Space host API v${entry.hostApiVersion}`;
     } else if (entry.enabled || entry.hostApiVersion === 6 || entry.hostApiVersion === 7) {
       try {
-        manifest = await this.readV2Manifest(entry);
+        const verified = await this.readVerifiedV2Package(entry);
+        manifest = verified.manifest;
+        brandImageDataUrl = verified.brandImageDataUrl;
       } catch (error) {
         statusCode = 'corrupt';
         statusReason = toSafeExtensionStatusReason(error);
@@ -892,6 +914,7 @@ export class SpaceExtensionStore {
       statusCode,
       v2Entry: entry,
       manifest,
+      brandImageDataUrl,
       summary: {
         installationId: entry.installationId,
         id: entry.id,
@@ -964,7 +987,10 @@ export class SpaceExtensionStore {
     return manifest;
   }
 
-  private async readV2Manifest(entry: V2Entry): Promise<SpaceExtensionManifestT> {
+  private async readVerifiedV2Package(entry: V2Entry): Promise<{
+    readonly manifest: SpaceExtensionManifestT;
+    readonly brandImageDataUrl?: string;
+  }> {
     await this.assertPackageDirectory(entry.installationId);
     const bytes = await readRegularFile(
       path.join(this.packagePath(entry.installationId), 'manifest.json'),
@@ -983,7 +1009,19 @@ export class SpaceExtensionStore {
     ) {
       throw new Error('Space Extension manifest metadata mismatch');
     }
-    return manifest;
+    const declaredBrand = getDeclaredBrandImage(manifest);
+    if (!declaredBrand) return { manifest };
+    await assertOwnedDirectory(path.join(this.packagePath(entry.installationId), 'assets'));
+    const brandBytes = await readRegularFile(
+      path.join(this.packagePath(entry.installationId), declaredBrand.path),
+      SPACE_EXTENSION_MAX_BRAND_IMAGE_BYTES,
+    );
+    const verifiedBrand = verifyAndReencodeBrandImage(brandBytes, declaredBrand.sha256);
+    return { manifest, brandImageDataUrl: verifiedBrand.dataUrl };
+  }
+
+  private async readV2Manifest(entry: V2Entry): Promise<SpaceExtensionManifestT> {
+    return (await this.readVerifiedV2Package(entry)).manifest;
   }
 
   private async readLegacyRegistryDocument(): Promise<LegacyRegistry> {

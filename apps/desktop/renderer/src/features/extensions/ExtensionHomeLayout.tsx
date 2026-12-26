@@ -95,15 +95,29 @@ function ExtensionHomeHero({
             : 'flex flex-col items-center justify-center'
         }
       >
-        <div
-          className={
-            isCompact
-              ? 'inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-accent-border/20 bg-accent-ink/5 text-accent-ink'
-              : 'mb-3 inline-flex h-12 w-12 items-center justify-center rounded-2xl border border-accent-border/20 bg-accent-ink/5 text-accent-ink'
-          }
-        >
-          <Sparkles className={isCompact ? 'h-4 w-4' : 'h-6 w-6'} strokeWidth={1.5} aria-hidden />
-        </div>
+        {hero.imageDataUrl ? (
+          <img
+            src={hero.imageDataUrl}
+            alt=""
+            aria-hidden="true"
+            data-testid="extension-home-hero-brand-image"
+            className={
+              isCompact
+                ? 'h-9 max-h-9 w-auto max-w-[128px] shrink-0 rounded-lg object-contain'
+                : 'mb-3 max-h-14 w-auto max-w-[200px] shrink-0 rounded-xl object-contain'
+            }
+          />
+        ) : (
+          <div
+            className={
+              isCompact
+                ? 'inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-accent-border/20 bg-accent-ink/5 text-accent-ink'
+                : 'mb-3 inline-flex h-12 w-12 items-center justify-center rounded-2xl border border-accent-border/20 bg-accent-ink/5 text-accent-ink'
+            }
+          >
+            <Sparkles className={isCompact ? 'h-4 w-4' : 'h-6 w-6'} strokeWidth={1.5} aria-hidden />
+          </div>
+        )}
         <div className="min-w-0">
           <h1
             className={

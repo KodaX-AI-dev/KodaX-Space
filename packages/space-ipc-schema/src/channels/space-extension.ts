@@ -14,6 +14,11 @@ export const SPACE_EXTENSION_MAX_MANIFEST_BYTES_V4 = 64 * 1024;
 export const SPACE_EXTENSION_MAX_MANIFEST_BYTES_V5 = 128 * 1024;
 export const SPACE_EXTENSION_MAX_TEMPLATE_CHARS = 2000;
 export const SPACE_EXTENSION_MAX_TEMPLATE_UTF8_BYTES = 6144;
+export const SPACE_EXTENSION_BRAND_IMAGE_PATH = 'assets/brand.png';
+export const SPACE_EXTENSION_MAX_BRAND_IMAGE_BYTES = 512 * 1024;
+export const SPACE_EXTENSION_MAX_BRAND_IMAGE_DIMENSION = 1024;
+export const SPACE_EXTENSION_MAX_BRAND_IMAGE_PIXELS = 1024 * 1024;
+export const SPACE_EXTENSION_MAX_BRAND_IMAGE_DATA_URL_CHARS = 6 * 1024 * 1024;
 
 const utf8Encoder = new TextEncoder();
 
@@ -180,6 +185,22 @@ export type SpaceExtensionHomeLayoutSectionKindT = z.infer<
   typeof spaceExtensionHomeLayoutSectionKindSchema
 >;
 
+export const spaceExtensionHomeLayoutHeroImageSchema = z
+  .object({
+    path: z.literal(SPACE_EXTENSION_BRAND_IMAGE_PATH),
+    sha256: z.string().regex(/^[a-f0-9]{64}$/),
+  })
+  .strict();
+export type SpaceExtensionHomeLayoutHeroImageT = z.infer<
+  typeof spaceExtensionHomeLayoutHeroImageSchema
+>;
+
+export const spaceExtensionBrandImageDataUrlSchema = z
+  .string()
+  .min(22)
+  .max(SPACE_EXTENSION_MAX_BRAND_IMAGE_DATA_URL_CHARS)
+  .regex(/^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/);
+
 export const spaceExtensionHomeLayoutHeroSchema = z
   .object({
     title: z
@@ -200,6 +221,7 @@ export const spaceExtensionHomeLayoutHeroSchema = z
         'Hero description cannot contain control or bidirectional override characters',
       )
       .optional(),
+    image: spaceExtensionHomeLayoutHeroImageSchema.optional(),
   })
   .strict();
 export type SpaceExtensionHomeLayoutHeroT = z.infer<typeof spaceExtensionHomeLayoutHeroSchema>;
@@ -308,6 +330,7 @@ function validateV7HomeLayouts(
   ctx: z.RefinementCtx,
 ): void {
   const layoutIds = new Set<string>();
+  let declaredBrandSha256: string | undefined;
   homeLayouts.forEach((layout, index) => {
     const basePath: (string | number)[] = ['contributes', 'homeLayouts', index];
     if (layoutIds.has(layout.id)) {
@@ -318,6 +341,19 @@ function validateV7HomeLayouts(
       });
     }
     layoutIds.add(layout.id);
+
+    if (layout.hero?.image) {
+      if (declaredBrandSha256 === undefined) {
+        declaredBrandSha256 = layout.hero.image.sha256;
+      } else if (declaredBrandSha256 !== layout.hero.image.sha256) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message:
+            'Multiple homeLayouts declaring hero.image in the same extension must share the exact same declaration',
+          path: [...basePath, 'hero', 'image', 'sha256'],
+        });
+      }
+    }
 
     const seenSections = new Set<SpaceExtensionHomeLayoutSectionKindT>();
     for (const sec of layout.sections) {
@@ -845,6 +881,17 @@ export const spaceExtensionManifestSchema = z
 
 export type SpaceExtensionManifestT = z.infer<typeof spaceExtensionManifestSchema>;
 
+/** Returns the shared v7 brand image declaration if any homeLayout declares hero.image. */
+export function getDeclaredBrandImage(
+  manifest: SpaceExtensionManifestT,
+): SpaceExtensionHomeLayoutHeroImageT | undefined {
+  if (manifest.hostApiVersion !== 7) return undefined;
+  for (const layout of manifest.contributes.homeLayouts ?? []) {
+    if (layout.hero?.image) return layout.hero.image;
+  }
+  return undefined;
+}
+
 /**
  * Serializes a validated manifest using ONLY the fields permitted by its exact hostApiVersion:
  * - v1–v4 omits `commands` and `contributes` so shipped v0.1.47 strict schemas accept registry.json.
@@ -967,6 +1014,7 @@ export const spaceExtensionUiCatalogEntrySchema = z
     firstInstalledAt: z.number().int().nonnegative(),
     installedAt: z.number().int().nonnegative(),
     manifestSha256: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+    brandImageDataUrl: spaceExtensionBrandImageDataUrlSchema.optional(),
     commands: z.array(spaceExtensionCommandSchema).max(32),
     contributes: spaceExtensionContributesSchema,
   })
@@ -1006,6 +1054,7 @@ export const spaceExtensionArchiveInspectionSchema = z
     expertCount: z.number().int().min(0).max(128),
     connectorCount: z.number().int().min(0).max(64),
     requiredHostCapabilities: z.array(spaceExtensionHostCapabilitySchema).max(16),
+    brandImageDataUrl: spaceExtensionBrandImageDataUrlSchema.optional(),
     replace: spaceExtensionInstallReplaceInfoSchema.optional(),
   })
   .strict();

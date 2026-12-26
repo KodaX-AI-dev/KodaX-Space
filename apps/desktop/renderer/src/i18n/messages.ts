@@ -451,6 +451,7 @@ export const messages = {
     'extensions.home.defaultHomeName': 'Built-in default',
     'extensions.home.modeCentered': 'Centered',
     'extensions.home.modeCompact': 'Compact',
+    'extensions.home.brandImageBadge': 'Brand image',
     'extensions.home.layoutCount': '{count} home layouts',
     'extensions.home.settingsTitle': 'Home layout',
     'extensions.home.settingsHint':
@@ -4548,6 +4549,7 @@ export const messages = {
     'extensions.home.defaultHomeName': '内置默认首页',
     'extensions.home.modeCentered': '居中',
     'extensions.home.modeCompact': '紧凑',
+    'extensions.home.brandImageBadge': '含品牌图',
     'extensions.home.layoutCount': '{count} 个首页方案',
     'extensions.home.settingsTitle': '新会话首页',
     'extensions.home.settingsHint':
