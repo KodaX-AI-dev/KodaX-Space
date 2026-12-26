@@ -44,6 +44,10 @@ import { CommandToolbar, type PopoutKind } from './CommandToolbar.js';
 import { BottomBar } from './BottomBar.js';
 import { WindowControls } from './WindowControls.js';
 import { ConversationStreamV2 } from './ConversationStreamV2.js';
+import { ExtensionHomeSections } from '../features/extensions/ExtensionHomeSections.js';
+import { isNewConversationHomeState } from '../features/extensions/extensionHome.js';
+import { useProductSessionTranscript } from '../store/productSessionView.js';
+import { sessionLiveProjectionHasActivity } from '../store/runtimeProjectionState.js';
 import { AskUserDockBar, FOCUS_ASK_USER_EVENT } from '../features/ask-user/AskUserInline.js';
 import { PopoutOverlay } from './popouts/PopoutOverlay.js';
 import { FilesPanel } from './popouts/FilesPanel.js';
@@ -374,6 +378,38 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
   const rightSidebarOpen = useAppStore((s) => s.rightSidebarOpen);
   const currentSessionIdForPlan = useAppStore((s) => s.currentSessionId);
   const welcomeDraftSessionId = useAppStore((s) => s.welcomeDraftSessionId);
+  const isCoderDraftMatch =
+    currentSurface === 'code' &&
+    currentSessionIdForPlan !== null &&
+    currentSessionIdForPlan === welcomeDraftSessionId;
+  const coderDraftTranscript = useProductSessionTranscript(
+    isCoderDraftMatch ? currentSessionIdForPlan : null,
+  );
+  const coderDraftHasLocalItems = useAppStore((s) => {
+    if (!isCoderDraftMatch || !s.currentSessionId) return false;
+    const sid = s.currentSessionId;
+    return (
+      (s.userMessagesBySession[sid]?.length ?? 0) > 0 ||
+      (s.queuedUserMessagesBySession[sid]?.length ?? 0) > 0 ||
+      (s.localNoticesBySession[sid]?.length ?? 0) > 0 ||
+      (s.workflowNoticesBySession[sid]?.length ?? 0) > 0 ||
+      (s.sessions.find((item) => item.sessionId === sid)?.msgCount ?? 0) > 0
+    );
+  });
+  const coderDraftStreaming = useAppStore((s) =>
+    isCoderDraftMatch && s.currentSessionId
+      ? sessionLiveProjectionHasActivity(s.liveProjectionBySession[s.currentSessionId])
+      : false,
+  );
+  const coderHomeVisible =
+    currentSurface === 'code' &&
+    isNewConversationHomeState({
+      surface: 'code',
+      currentSessionId: currentSessionIdForPlan,
+      welcomeDraftSessionId,
+      hasMessages: coderDraftHasLocalItems || (coderDraftTranscript?.items.length ?? 0) > 0,
+      isStreaming: coderDraftStreaming,
+    });
   const currentProjectPathForPartnerDetail = useAppStore((s) => s.currentProjectPath);
   const { snapshot: extensionCatalog } = useSpaceExtensions();
   const [extensionSelection, setExtensionSelection] = useState<ExtensionViewSelection | null>(null);
@@ -1778,6 +1814,12 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
                 <div className={activePopout === 'wiki' ? 'hidden' : 'contents'}>
                   <BottomBar />
                 </div>
+                {coderHomeVisible && activePopout !== 'wiki' && (
+                  <ExtensionHomeSections
+                    surface="code"
+                    className="shrink-0 max-h-[38vh] overflow-y-auto border-t border-border-default/60 px-5 pb-4 pt-3"
+                  />
+                )}
               </div>
             )}
 

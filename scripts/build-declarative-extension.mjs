@@ -12,7 +12,7 @@ import {
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const archiveDate = new Date('2000-01-01T00:00:00.000Z');
 
-/** Build a pure declarative hostApiVersion 5 .space-extension archive (manifest.json only). */
+/** Build a pure declarative hostApiVersion 5/6/7 .space-extension archive (manifest.json only). */
 export async function buildDeclarativeExtension({
   sourceDir,
   outDir = path.join(repositoryRoot, 'out', 'extensions'),
@@ -23,9 +23,13 @@ export async function buildDeclarativeExtension({
   const resolvedSource = path.resolve(sourceDir);
   const manifestRaw = await fs.readFile(path.join(resolvedSource, 'manifest.json'), 'utf8');
   const manifest = spaceExtensionManifestSchema.parse(JSON.parse(manifestRaw));
-  if (manifest.hostApiVersion !== 5) {
+  if (
+    manifest.hostApiVersion !== 5 &&
+    manifest.hostApiVersion !== 6 &&
+    manifest.hostApiVersion !== 7
+  ) {
     throw new Error(
-      `build-declarative-extension supports only hostApiVersion 5 packages (got v${manifest.hostApiVersion})`,
+      `build-declarative-extension supports only hostApiVersion 5, 6, or 7 packages (got v${manifest.hostApiVersion})`,
     );
   }
   const serialized = JSON.stringify(serializeExtensionManifest(manifest), null, 2);

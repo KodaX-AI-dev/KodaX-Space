@@ -176,3 +176,62 @@ test('keeps v1-v4 manifest limit at 64 KiB and returns html + hashes', async (t)
   assert.equal(ok.html, html);
   assert.equal(ok.archiveSha256, archiveSha256);
 });
+
+test('reads valid v7 homeSections archive up to 128 KiB and rejects assets/brand.png or extra files in T2', async (t) => {
+  const dir = await tempDir(t);
+  const v7Manifest = {
+    formatVersion: 1,
+    hostApiVersion: 7,
+    id: 'example.sales',
+    name: '销售助手',
+    version: '1.0.0',
+    requiredHostCapabilities: ['spaceUiQuickActionsV1', 'spaceHomeV1'],
+    commands: Array.from({ length: 24 }, (_, i) => ({
+      id: `lead-${i}`,
+      title: `客户跟进 ${i}`,
+      action: { type: 'composer.insertText', text: '甲'.repeat(900) },
+    })),
+    contributes: {
+      homeSections: [
+        { id: 'leads-1', title: '销售工作一', commands: Array.from({ length: 8 }, (_, i) => `lead-${i}`) },
+        { id: 'leads-2', title: '销售工作二', commands: Array.from({ length: 8 }, (_, i) => `lead-${i + 8}`) },
+        { id: 'leads-3', title: '销售工作三', commands: Array.from({ length: 8 }, (_, i) => `lead-${i + 16}`) },
+      ],
+    },
+  };
+  const v7Json = JSON.stringify(v7Manifest);
+  assert.ok(Buffer.byteLength(v7Json, 'utf8') > 64 * 1024);
+  assert.ok(Buffer.byteLength(v7Json, 'utf8') <= 128 * 1024);
+
+  const { filePath } = await writeZip(dir, 'sales-v7.space-extension', {
+    'manifest.json': v7Json,
+  });
+  const parsed = await readSpaceExtensionArchive(filePath);
+  assert.equal(parsed.manifest.hostApiVersion, 7);
+  assert.equal(parsed.html, undefined);
+  assert.equal(parsed.manifest.contributes.homeSections?.length, 3);
+
+  // Reject unimplemented assets/brand.png and extra executable files in T2
+  const smallV7 = JSON.stringify({
+    ...v7Manifest,
+    commands: [
+      {
+        id: 'lead-0',
+        title: '客户跟进',
+        action: { type: 'composer.insertText', text: '整理记录\n' },
+      },
+    ],
+    contributes: { homeSections: [{ id: 'leads', title: '销售工作', commands: ['lead-0'] }] },
+  });
+  for (const extraEntry of ['assets/brand.png', 'ui/index.html', 'run.sh']) {
+    const { filePath: badPath } = await writeZip(dir, `bad-${extraEntry.replace(/\//g, '-')}.space-extension`, {
+      'manifest.json': smallV7,
+      [extraEntry]: 'unexpected',
+    });
+    await assert.rejects(
+      readSpaceExtensionArchive(badPath),
+      /unexpected|only manifest\.json/i,
+      `expected rejection for extra entry ${extraEntry}`,
+    );
+  }
+});

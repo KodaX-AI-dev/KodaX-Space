@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  serializeExtensionManifest,
   spaceExtensionManifestSchema,
   spaceExtensionSchema,
   spaceExtensionsUiCatalogChannel,
@@ -622,4 +623,387 @@ test('spaceExtensionSchema carries installationId, status, source, hasView, comm
   assert.equal(parsed.installationId, '11111111-1111-4111-8111-111111111111');
   assert.equal(spaceExtensionsUiCatalogChannel.name, 'space.extensions.uiCatalog');
   assert.equal(spaceExtensionsInspectChannel.name, 'space.extensions.inspect');
+});
+
+function validV7Manifest(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    formatVersion: 1,
+    hostApiVersion: 7,
+    id: 'example.sales',
+    name: '销售助手',
+    version: '1.0.0',
+    requiredHostCapabilities: ['spaceUiQuickActionsV1', 'spaceHomeV1'],
+    commands: [
+      {
+        id: 'follow-up',
+        title: '客户跟进',
+        description: '从沟通记录提取需求与下一步',
+        icon: 'clipboard-list',
+        action: {
+          type: 'composer.insertText',
+          text: '请把以下沟通记录整理成需求、风险和下一步行动。\n',
+        },
+      },
+    ],
+    contributes: {
+      homeSections: [{ id: 'leads', title: '销售工作', commands: ['follow-up'] }],
+    },
+    ...overrides,
+  };
+}
+
+test('host API v7 accepts homeSections packs, optional description, mixed v5/v6 contributions, and serializes strictly', () => {
+  const parsed = spaceExtensionManifestSchema.parse(validV7Manifest());
+  assert.equal(parsed.hostApiVersion, 7);
+  assert.equal(parsed.description, '');
+  assert.equal(parsed.contributes.homeSections?.length, 1);
+  assert.equal(parsed.contributes.homeSections?.[0]?.id, 'leads');
+
+  const serializedV7 = serializeExtensionManifest(parsed);
+  assert.equal('ui' in serializedV7, false);
+  assert.equal('experts' in serializedV7, false);
+  assert.equal('connectors' in serializedV7, false);
+  assert.deepEqual(
+    (serializedV7.contributes as { homeSections?: unknown }).homeSections,
+    parsed.contributes.homeSections,
+  );
+
+  // v5 serialization MUST NOT emit homeSections key
+  const parsedV5 = spaceExtensionManifestSchema.parse(validV5Manifest());
+  const serializedV5 = serializeExtensionManifest(parsedV5);
+  assert.equal('homeSections' in (serializedV5.contributes as Record<string, unknown>), false);
+
+  // v7 may coexist with composerQuickActions, composerMenus, commandPalette, and composer.prepareSkill
+  const mixed = spaceExtensionManifestSchema.parse(
+    validV7Manifest({
+      description: '销售与财务快捷卡片',
+      requiredHostCapabilities: ['spaceUiQuickActionsV1', 'spaceHomeV1', 'spaceSkillDraftV1'],
+      commands: [
+        {
+          id: 'follow-up',
+          title: '客户跟进',
+          surfaces: ['partner'],
+          action: { type: 'composer.insertText', text: '跟进模板\n第二行' },
+        },
+        {
+          id: 'check-quote',
+          title: '核对报价',
+          surfaces: ['code', 'partner'],
+          action: {
+            type: 'composer.prepareSkill',
+            target: { kind: 'skill', provider: 'org.example.sales', key: 'quote-check' },
+            text: '核对当前报价单',
+          },
+        },
+      ],
+      contributes: {
+        composerQuickActions: [{ command: 'follow-up', surfaces: ['partner'] }],
+        composerMenus: [{ id: 'sales-menu', title: '销售菜单', commands: ['check-quote'] }],
+        commandPalette: [{ command: 'check-quote' }],
+        homeSections: [
+          {
+            id: 'partner-leads',
+            title: '客户跟进',
+            surfaces: ['partner'],
+            commands: ['follow-up', 'check-quote'],
+          },
+          {
+            id: 'code-tools',
+            title: '研发支持',
+            surfaces: ['code'],
+            commands: ['check-quote'],
+          },
+        ],
+      },
+    }),
+  );
+  assert.equal(mixed.contributes.homeSections?.length, 2);
+});
+
+test('host API v7 enforces exact capabilities, unimplemented-declaration rejection, and forbids v5/v6 homeSections', () => {
+  const invalidCases: Array<[string, Record<string, unknown>]> = [
+    ['missing spaceHomeV1', { requiredHostCapabilities: ['spaceUiQuickActionsV1'] }],
+    ['missing spaceUiQuickActionsV1', { requiredHostCapabilities: ['spaceHomeV1'] }],
+    [
+      'false claim spaceSkillDraftV1 without prepareSkill',
+      { requiredHostCapabilities: ['spaceUiQuickActionsV1', 'spaceHomeV1', 'spaceSkillDraftV1'] },
+    ],
+    [
+      'unimplemented spaceApplicationMenuV1',
+      {
+        requiredHostCapabilities: ['spaceUiQuickActionsV1', 'spaceHomeV1', 'spaceApplicationMenuV1'],
+      },
+    ],
+    [
+      'partner capability forbidden on v7',
+      {
+        requiredHostCapabilities: [
+          'spaceUiQuickActionsV1',
+          'spaceHomeV1',
+          'partnerNativeDocumentDeliveryV1',
+        ],
+      },
+    ],
+    [
+      'duplicate capability',
+      { requiredHostCapabilities: ['spaceUiQuickActionsV1', 'spaceHomeV1', 'spaceHomeV1'] },
+    ],
+    [
+      'missing v7 contribution (only v5 contributes)',
+      {
+        requiredHostCapabilities: ['spaceUiQuickActionsV1'],
+        contributes: { composerQuickActions: [{ command: 'follow-up' }] },
+      },
+    ],
+    [
+      'zero-command pack rejected in T2',
+      {
+        requiredHostCapabilities: ['spaceHomeV1'],
+        commands: [],
+        contributes: { homeSections: [] },
+      },
+    ],
+    [
+      'unimplemented homeLayouts rejected',
+      {
+        contributes: {
+          homeSections: [{ id: 'leads', title: '销售工作', commands: ['follow-up'] }],
+          homeLayouts: [{ id: 'l1', title: 'L1', layout: 'centered', sections: ['composer', 'sharedCards'] }],
+        },
+      },
+    ],
+    [
+      'unimplemented applicationMenus rejected',
+      {
+        contributes: {
+          homeSections: [{ id: 'leads', title: '销售工作', commands: ['follow-up'] }],
+          applicationMenus: [{ id: 'm1', title: 'M1', commands: ['follow-up'] }],
+        },
+      },
+    ],
+    ['ui forbidden on v7', { ui: { entry: 'ui/index.html', sha256: 'a'.repeat(64) } }],
+    [
+      'experts forbidden on v7',
+      { experts: [{ id: 'e1', revision: 1, name: 'E', description: '', prompt: 'hi' }] },
+    ],
+    [
+      'connectors forbidden on v7',
+      { connectors: [{ id: 'c1', adapter: 'feishu-cli', name: 'C', description: '' }] },
+    ],
+    ['unknown top-level field rejected', { extraField: true }],
+  ];
+
+  for (const [label, patch] of invalidCases) {
+    assert.equal(
+      spaceExtensionManifestSchema.safeParse(validV7Manifest(patch)).success,
+      false,
+      `expected rejection for: ${label}`,
+    );
+  }
+
+  // v5 and v6 MUST reject homeSections (even empty array) and spaceHomeV1
+  assert.equal(
+    spaceExtensionManifestSchema.safeParse(
+      validV5Manifest({
+        contributes: {
+          composerQuickActions: [{ command: 'weekly-report' }],
+          homeSections: [],
+        },
+      }),
+    ).success,
+    false,
+  );
+  assert.equal(
+    spaceExtensionManifestSchema.safeParse(
+      validV5Manifest({
+        requiredHostCapabilities: ['spaceUiQuickActionsV1', 'spaceHomeV1'],
+      }),
+    ).success,
+    false,
+  );
+});
+
+test('host API v7 validates homeSections capacity, uniqueness, surface intersection, reachability, and control/bidi chars', () => {
+  const makeCommands = (count: number) =>
+    Array.from({ length: count }, (_, i) => ({
+      id: `cmd-${i}`,
+      title: `命令 ${i}`,
+      action: { type: 'composer.insertText', text: `模板 ${i}` },
+    }));
+
+  // 5 homeSections rejected (max 4)
+  const fiveCmds = makeCommands(5);
+  assert.equal(
+    spaceExtensionManifestSchema.safeParse(
+      validV7Manifest({
+        commands: fiveCmds,
+        contributes: {
+          homeSections: fiveCmds.map((c, i) => ({
+            id: `sec-${i}`,
+            title: `分组 ${i}`,
+            commands: [c.id],
+          })),
+        },
+      }),
+    ).success,
+    false,
+  );
+
+  // 9 commands in one homeSection rejected (max 8)
+  const nineCmds = makeCommands(9);
+  assert.equal(
+    spaceExtensionManifestSchema.safeParse(
+      validV7Manifest({
+        commands: nineCmds,
+        contributes: {
+          homeSections: [
+            { id: 'too-many', title: '超限分组', commands: nineCmds.map((c) => c.id) },
+          ],
+        },
+      }),
+    ).success,
+    false,
+  );
+
+  // Duplicate homeSection IDs rejected
+  const twoCmds = makeCommands(2);
+  assert.equal(
+    spaceExtensionManifestSchema.safeParse(
+      validV7Manifest({
+        commands: twoCmds,
+        contributes: {
+          homeSections: [
+            { id: 'dup', title: '分组一', commands: ['cmd-0'] },
+            { id: 'dup', title: '分组二', commands: ['cmd-1'] },
+          ],
+        },
+      }),
+    ).success,
+    false,
+  );
+
+  // Duplicate command within same homeSection rejected
+  assert.equal(
+    spaceExtensionManifestSchema.safeParse(
+      validV7Manifest({
+        contributes: {
+          homeSections: [{ id: 'leads', title: '销售', commands: ['follow-up', 'follow-up'] }],
+        },
+      }),
+    ).success,
+    false,
+  );
+
+  // Same command referenced twice across homeSections on overlapping surface rejected
+  assert.equal(
+    spaceExtensionManifestSchema.safeParse(
+      validV7Manifest({
+        contributes: {
+          homeSections: [
+            { id: 'sec-a', title: '分组 A', surfaces: ['code', 'partner'], commands: ['follow-up'] },
+            { id: 'sec-b', title: '分组 B', surfaces: ['partner'], commands: ['follow-up'] },
+          ],
+        },
+      }),
+    ).success,
+    false,
+  );
+
+  // Same command in two homeSections with DISJOINT surfaces is ALLOWED
+  assert.equal(
+    spaceExtensionManifestSchema.safeParse(
+      validV7Manifest({
+        contributes: {
+          homeSections: [
+            { id: 'sec-code', title: '研发卡片', surfaces: ['code'], commands: ['follow-up'] },
+            { id: 'sec-partner', title: '办公卡片', surfaces: ['partner'], commands: ['follow-up'] },
+          ],
+        },
+      }),
+    ).success,
+    true,
+  );
+
+  // Empty surface intersection between command and homeSection rejected
+  assert.equal(
+    spaceExtensionManifestSchema.safeParse(
+      validV7Manifest({
+        commands: [
+          {
+            id: 'partner-only',
+            title: '仅 Partner',
+            surfaces: ['partner'],
+            action: { type: 'composer.insertText', text: 'hello' },
+          },
+        ],
+        contributes: {
+          homeSections: [
+            { id: 'code-sec', title: '仅 Coder', surfaces: ['code'], commands: ['partner-only'] },
+          ],
+        },
+      }),
+    ).success,
+    false,
+  );
+
+  // Unreachable command rejected
+  assert.equal(
+    spaceExtensionManifestSchema.safeParse(
+      validV7Manifest({
+        commands: twoCmds,
+        contributes: {
+          homeSections: [{ id: 'only-zero', title: '仅引用一个', commands: ['cmd-0'] }],
+        },
+      }),
+    ).success,
+    false,
+  );
+
+  // Title length > 32 rejected
+  assert.equal(
+    spaceExtensionManifestSchema.safeParse(
+      validV7Manifest({
+        contributes: {
+          homeSections: [{ id: 'long', title: '字'.repeat(33), commands: ['follow-up'] }],
+        },
+      }),
+    ).success,
+    false,
+  );
+
+  // Control characters and BiDi override characters rejected in display fields
+  for (const badText of ['销售\u0007助手', '销售\n换行', '销售\u202E伪装', '销售\u2066隔离']) {
+    assert.equal(
+      spaceExtensionManifestSchema.safeParse(
+        validV7Manifest({
+          contributes: {
+            homeSections: [{ id: 'leads', title: badText, commands: ['follow-up'] }],
+          },
+        }),
+      ).success,
+      false,
+      `expected rejection for homeSection title ${JSON.stringify(badText)}`,
+    );
+    assert.equal(
+      spaceExtensionManifestSchema.safeParse(validV7Manifest({ name: badText })).success,
+      false,
+      `expected rejection for manifest name ${JSON.stringify(badText)}`,
+    );
+  }
+
+  // Template text allows newlines, rejects BiDi override and NUL
+  assert.equal(
+    spaceExtensionManifestSchema.safeParse(
+      validV7Manifest({
+        commands: [
+          {
+            id: 'follow-up',
+            title: '客户跟进',
+            action: { type: 'composer.insertText', text: '第一行\n第二行\u202E' },
+          },
+        ],
+      }),
+    ).success,
+    false,
+  );
 });

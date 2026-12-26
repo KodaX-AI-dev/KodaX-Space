@@ -31,7 +31,7 @@ import { assertOwnedDirectory, readRegularFile } from './files.js';
 const MAX_EXTENSIONS_TOTAL = 64;
 const MAX_LEGACY_REGISTRY_BYTES = 1024 * 1024;
 const MAX_V2_REGISTRY_BYTES = 256 * 1024;
-const MAX_SUPPORTED_HOST_API_VERSION = 6;
+const MAX_SUPPORTED_HOST_API_VERSION = 7;
 
 const legacyEntrySchema = z
   .object({
@@ -251,7 +251,7 @@ function buildV2IndexEntry(
 }
 
 function declaredSkills(manifest?: SpaceExtensionManifestT): Pick<SpaceExtensionT, 'skillBindings'> {
-  if (manifest?.hostApiVersion !== 6) return {};
+  if (manifest?.hostApiVersion !== 6 && manifest?.hostApiVersion !== 7) return {};
   const skillBindings: NonNullable<SpaceExtensionT['skillBindings']> = [];
   for (const { id, action } of manifest.commands) {
     if (action.type !== 'composer.prepareSkill') continue;
@@ -262,7 +262,7 @@ function declaredSkills(manifest?: SpaceExtensionManifestT): Pick<SpaceExtension
     if (group) group.commandIds.push(id);
     else skillBindings.push({ target, commandIds: [id] });
   }
-  return { skillBindings };
+  return skillBindings.length > 0 ? { skillBindings } : {};
 }
 
 /** Owns only immutable extension bundles and their activation registries, never user documents. */
@@ -310,7 +310,9 @@ export class SpaceExtensionStore {
           (item): item is EvaluatedEntry & { readonly manifest: SpaceExtensionManifestT } =>
             item.statusCode === 'active' &&
             item.manifest !== undefined &&
-            (item.manifest.hostApiVersion === 5 || item.manifest.hostApiVersion === 6),
+            (item.manifest.hostApiVersion === 5 ||
+              item.manifest.hostApiVersion === 6 ||
+              item.manifest.hostApiVersion === 7),
         )
         .sort(
           (a, b) =>
@@ -337,7 +339,11 @@ export class SpaceExtensionStore {
   ): Promise<T> {
     return this.serialize(async () => {
       const entry = (await this.evaluateAll()).find((item) => item.installationId === installationId);
-      if (entry?.statusCode !== 'active' || !entry.v2Entry || entry.manifest?.hostApiVersion !== 6)
+      const supportsSkill =
+        entry?.manifest?.hostApiVersion === 6 ||
+        (entry?.manifest?.hostApiVersion === 7 &&
+          entry.manifest.commands.some((cmd) => cmd.action.type === 'composer.prepareSkill'));
+      if (entry?.statusCode !== 'active' || !entry.v2Entry || !supportsSkill || !entry.manifest)
         return check();
       return check({ manifest: entry.manifest, digest: entry.v2Entry.manifestSha256 });
     });
@@ -870,7 +876,7 @@ export class SpaceExtensionStore {
     if (entry.formatVersion !== 1 || entry.hostApiVersion > MAX_SUPPORTED_HOST_API_VERSION) {
       statusCode = 'incompatible';
       statusReason = `Requires KodaX Space host API v${entry.hostApiVersion}`;
-    } else if (entry.enabled || entry.hostApiVersion === 6) {
+    } else if (entry.enabled || entry.hostApiVersion === 6 || entry.hostApiVersion === 7) {
       try {
         manifest = await this.readV2Manifest(entry);
       } catch (error) {

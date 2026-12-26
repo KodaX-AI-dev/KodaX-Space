@@ -187,6 +187,11 @@ function OverflowMenuGroup({
   );
 }
 
+type QuickBarPlacement = Extract<
+  ExtensionCommandPlacement,
+  'composerQuickActions' | 'composerMenus'
+>;
+
 function QuickActionsOverflowMenu({
   overflowActions,
   menus,
@@ -195,10 +200,7 @@ function QuickActionsOverflowMenu({
 }: {
   readonly overflowActions: readonly ProjectedQuickAction[];
   readonly menus: readonly ProjectedQuickActionMenu[];
-  readonly onTrigger: (
-    action: ProjectedQuickAction,
-    placement: Exclude<ExtensionCommandPlacement, 'commandPalette'>,
-  ) => void;
+  readonly onTrigger: (action: ProjectedQuickAction, placement: QuickBarPlacement) => void;
   readonly onCustomizeWithAi: () => void;
 }): JSX.Element {
   const { t } = useI18n();
@@ -367,10 +369,7 @@ export function ExtensionQuickActionsBar({
   if (!projection.hasAny) return null;
 
   const hasOverflowOrMenus = projection.overflowActions.length > 0 || projection.menus.length > 0;
-  const triggerAction = (
-    command: ProjectedQuickAction,
-    placement: Exclude<ExtensionCommandPlacement, 'commandPalette'>,
-  ): void => {
+  const triggerAction = (command: ProjectedQuickAction, placement: QuickBarPlacement): void => {
     setMenuOpen(false);
     if (disabled) return;
     dispatchExtensionCommand({

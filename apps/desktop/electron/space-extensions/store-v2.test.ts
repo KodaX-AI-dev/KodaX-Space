@@ -232,7 +232,7 @@ test('v2 isolates future and tampered entries while other packages can be added 
     JSON.stringify({ hacked: true }),
   );
 
-  // Inject a future hostApiVersion: 7 record directly into registry-v2.json
+  // Inject a future hostApiVersion: 8 record directly into registry-v2.json
   const reg2Path = path.join(rootDir, 'registry-v2.json');
   const reg2 = JSON.parse(await fs.readFile(reg2Path, 'utf8')) as {
     version: 2;
@@ -242,9 +242,9 @@ test('v2 isolates future and tampered entries while other packages can be added 
     installationId: '66666666-6666-4666-8666-666666666666',
     id: 'kodax.future-pack',
     formatVersion: 1,
-    hostApiVersion: 7,
+    hostApiVersion: 8,
     name: 'Future Pack',
-    description: 'Requires v7',
+    description: 'Requires v8',
     version: '2.0.0',
     enabled: true,
     source: 'user',
@@ -566,4 +566,118 @@ test('corrupted v2 registry entry with identifiable id/installationId surfaces a
     afterReg2.entries.some((e) => e.installationId === ext.installationId),
     false,
   );
+});
+
+async function makeV7Archive(
+  dir: string,
+  name: string,
+  overrides: Record<string, unknown> = {},
+): Promise<string> {
+  const zip = new JSZip();
+  zip.file(
+    'manifest.json',
+    JSON.stringify({
+      formatVersion: 1,
+      hostApiVersion: 7,
+      id: 'example.sales',
+      name: '销售助手',
+      version: '1.0.0',
+      requiredHostCapabilities: ['spaceUiQuickActionsV1', 'spaceHomeV1'],
+      commands: [
+        {
+          id: 'follow-up',
+          title: '客户跟进',
+          description: '从沟通记录提取需求与下一步',
+          icon: 'clipboard-list',
+          action: {
+            type: 'composer.insertText',
+            text: '请把以下沟通记录整理成需求、风险和下一步行动。\n',
+          },
+        },
+      ],
+      contributes: {
+        homeSections: [{ id: 'leads', title: '销售工作', commands: ['follow-up'] }],
+      },
+      ...overrides,
+    }),
+  );
+  const filePath = path.join(dir, name);
+  await fs.writeFile(
+    filePath,
+    await zip.generateAsync({ type: 'nodebuffer', platform: 'UNIX', compression: 'STORE' }),
+  );
+  return filePath;
+}
+
+test('v7 homeSections lifecycle: inspect, install disabled, enable projects uiCatalog without disk paths, disable/tamper hides, and skillBindings match declared skills', async (t) => {
+  const { directory, rootDir } = await fixture(t);
+  const store = new SpaceExtensionStore(rootDir);
+
+  // 1. Template-only v7 pack
+  const salesArchive = await makeV7Archive(directory, 'sales-v7.space-extension');
+  const inspection = await store.inspectArchive(salesArchive);
+  assert.equal(inspection.hostApiVersion, 7);
+  assert.equal(inspection.hasView, false);
+  assert.equal(inspection.commandCount, 1);
+  assert.equal(inspection.skillBindings, undefined);
+  assert.deepEqual(inspection.requiredHostCapabilities, ['spaceUiQuickActionsV1', 'spaceHomeV1']);
+
+  const installed = await installConfirmed(store, salesArchive);
+  assert.equal(installed.status, 'disabled');
+  assert.equal(installed.skillBindings, undefined);
+  assert.deepEqual(await store.listUiCatalog(), []);
+
+  // Enable -> active & projected into uiCatalog with homeSections and no disk paths
+  const active = await store.setEnabled(installed.id, true);
+  assert.equal(active.status, 'active');
+  const catalog = await store.listUiCatalog();
+  assert.equal(catalog.length, 1);
+  assert.equal(catalog[0]?.extensionId, 'example.sales');
+  assert.equal(catalog[0]?.contributes.homeSections?.length, 1);
+  assert.equal(catalog[0]?.contributes.homeSections?.[0]?.id, 'leads');
+  assert.equal(JSON.stringify(catalog).includes(rootDir), false);
+
+  // Template-only v7 is NOT admitted by withSkillInstallation
+  const noSkill = await store.withSkillInstallation(installed.installationId, (res) => res);
+  assert.equal(noSkill, undefined);
+
+  // Disable -> removed from uiCatalog
+  const disabled = await store.setEnabled(installed.id, false);
+  assert.equal(disabled.status, 'disabled');
+  assert.deepEqual(await store.listUiCatalog(), []);
+
+  // 2. v7 pack with composer.prepareSkill reports skillBindings even while disabled and resolves in withSkillInstallation when active
+  const target = { kind: 'skill', provider: 'org.example.finance', key: 'expense-query' };
+  const skillV7Archive = await makeV7Archive(directory, 'finance-v7.space-extension', {
+    id: 'org.example.finance-home',
+    name: '财务首页卡片',
+    requiredHostCapabilities: ['spaceUiQuickActionsV1', 'spaceHomeV1', 'spaceSkillDraftV1'],
+    commands: [
+      {
+        id: 'expense',
+        title: '报销查询',
+        action: { type: 'composer.prepareSkill', target, text: '查询本月报销进度' },
+      },
+    ],
+    contributes: {
+      homeSections: [{ id: 'finance-cards', title: '财务任务', commands: ['expense'] }],
+    },
+  });
+  const skillInstalled = await installConfirmed(store, skillV7Archive);
+  assert.equal(skillInstalled.status, 'disabled');
+  assert.deepEqual(skillInstalled.skillBindings, [{ target, commandIds: ['expense'] }]);
+
+  await store.setEnabled(skillInstalled.id, true);
+  const skillEntry = await store.withSkillInstallation(skillInstalled.installationId, (res) => res);
+  assert.ok(skillEntry);
+  assert.equal(skillEntry.manifest.hostApiVersion, 7);
+
+  // Tamper manifest on disk -> becomes invalid and excluded from uiCatalog
+  await fs.writeFile(
+    path.join(rootDir, 'packages', skillInstalled.installationId, 'manifest.json'),
+    JSON.stringify({ tampered: true }),
+  );
+  const afterTamper = (await store.list()).find((e) => e.id === skillInstalled.id);
+  assert.equal(afterTamper?.status, 'invalid');
+  assert.deepEqual(await store.listUiCatalog(), []);
 });

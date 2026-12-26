@@ -9,20 +9,32 @@
 import { useAppStore } from '../../store/appStore.js';
 import { ConversationStreamV2 } from '../../shell/ConversationStreamV2.js';
 import { BottomBar } from '../../shell/BottomBar.js';
+import { ExtensionHomeSections } from '../extensions/ExtensionHomeSections.js';
+import { isNewConversationHomeState } from '../extensions/extensionHome.js';
 import { PartnerWelcome, PartnerWelcomeStarters } from './PartnerWelcome.js';
 
 export function PartnerConversation(): JSX.Element {
   const currentSessionId = useAppStore((s) => s.currentSessionId);
+  const isHome = isNewConversationHomeState({
+    surface: 'partner',
+    currentSessionId,
+  });
   return (
     <div
-      className={`flex-1 flex flex-col min-h-0 min-w-0 relative ${currentSessionId ? 'overflow-hidden' : 'overflow-y-auto justify-start py-4'}`}
+      className={`flex-1 flex flex-col min-h-0 min-w-0 relative ${isHome ? 'overflow-y-auto justify-start py-4' : 'overflow-hidden'}`}
       data-testid="partner-conversation"
     >
-      {currentSessionId ? <ConversationStreamV2 key={currentSessionId} /> : <PartnerWelcome />}
-      <div className={currentSessionId ? 'shrink-0' : 'mx-auto w-full max-w-[784px] shrink-0'}>
+      {isHome ? <PartnerWelcome /> : <ConversationStreamV2 key={currentSessionId ?? 'session'} />}
+      <div className={isHome ? 'mx-auto w-full max-w-[784px] shrink-0' : 'shrink-0'}>
         <BottomBar />
       </div>
-      {!currentSessionId && <PartnerWelcomeStarters />}
+      {isHome && (
+        <ExtensionHomeSections
+          surface="partner"
+          className="mx-auto w-full max-w-[760px] shrink-0 px-4 pb-6 pt-1"
+        />
+      )}
+      {isHome && <PartnerWelcomeStarters />}
     </div>
   );
 }

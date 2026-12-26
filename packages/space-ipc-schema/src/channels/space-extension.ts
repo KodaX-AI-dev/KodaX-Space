@@ -34,6 +34,7 @@ export const spaceExtensionHostCapabilitySchema = z.enum([
   'partnerExpertWorkflowsV1',
   'spaceUiQuickActionsV1',
   'spaceSkillDraftV1',
+  'spaceHomeV1',
 ]);
 export type SpaceExtensionHostCapabilityT = z.infer<typeof spaceExtensionHostCapabilitySchema>;
 
@@ -65,7 +66,15 @@ export const spaceExtensionCommandIconSchema = z.enum([
 ]);
 export type SpaceExtensionCommandIconT = z.infer<typeof spaceExtensionCommandIconSchema>;
 
-export const spaceExtensionSurfaceScopeSchema = z.array(z.enum(['code', 'partner'])).min(1).max(2);
+const CONTROL_OR_BIDI_RE = /[\p{Cc}\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/u;
+const TEMPLATE_FORBIDDEN_CHAR_RE =
+  /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/;
+
+export const spaceExtensionSurfaceScopeSchema = z
+  .array(z.enum(['code', 'partner']))
+  .min(1)
+  .max(2)
+  .refine((surfaces) => new Set(surfaces).size === surfaces.length, 'Surfaces must be unique');
 export type SpaceExtensionSurfaceScopeT = z.infer<typeof spaceExtensionSurfaceScopeSchema>;
 
 const boundedTextSchema = z
@@ -137,6 +146,26 @@ export const spaceExtensionMenuContributionSchema = z
   .strict();
 export type SpaceExtensionMenuContributionT = z.infer<typeof spaceExtensionMenuContributionSchema>;
 
+export const spaceExtensionHomeSectionContributionSchema = z
+  .object({
+    id: spaceExtensionLocalIdSchema,
+    title: z
+      .string()
+      .trim()
+      .min(1)
+      .max(32)
+      .refine(
+        (value) => !CONTROL_OR_BIDI_RE.test(value),
+        'Home section title cannot contain control or bidirectional override characters',
+      ),
+    surfaces: spaceExtensionSurfaceScopeSchema.optional(),
+    commands: z.array(spaceExtensionLocalIdSchema).min(1).max(8),
+  })
+  .strict();
+export type SpaceExtensionHomeSectionContributionT = z.infer<
+  typeof spaceExtensionHomeSectionContributionSchema
+>;
+
 const emptyContributes = {
   composerQuickActions: [] as SpaceExtensionQuickActionContributionT[],
   composerMenus: [] as SpaceExtensionMenuContributionT[],
@@ -148,6 +177,7 @@ export const spaceExtensionContributesSchema = z
     composerQuickActions: z.array(spaceExtensionQuickActionContributionSchema).max(16).default([]),
     composerMenus: z.array(spaceExtensionMenuContributionSchema).max(4).default([]),
     commandPalette: z.array(spaceExtensionQuickActionContributionSchema).max(32).default([]),
+    homeSections: z.array(spaceExtensionHomeSectionContributionSchema).max(4).optional(),
   })
   .strict();
 export type SpaceExtensionContributesT = z.infer<typeof spaceExtensionContributesSchema>;
@@ -159,7 +189,186 @@ const hostApiVersionSchema = z.union([
   z.literal(4),
   z.literal(5),
   z.literal(6),
+  z.literal(7),
 ]);
+
+const ALL_SURFACES: readonly ('code' | 'partner')[] = ['code', 'partner'];
+
+function intersectSurfaces(
+  a: SpaceExtensionSurfaceScopeT | undefined,
+  b: SpaceExtensionSurfaceScopeT | undefined,
+): readonly ('code' | 'partner')[] {
+  const left = a ?? ALL_SURFACES;
+  const right = b ?? ALL_SURFACES;
+  return left.filter((surface) => right.includes(surface));
+}
+
+function validateV7DisplayText(
+  manifest: {
+    readonly name: string;
+    readonly description?: string;
+    readonly commands: readonly SpaceExtensionCommandT[];
+    readonly contributes: SpaceExtensionContributesT;
+  },
+  ctx: z.RefinementCtx,
+): void {
+  const checkDisplay = (value: string | undefined, path: (string | number)[]): void => {
+    if (value !== undefined && CONTROL_OR_BIDI_RE.test(value)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Display text cannot contain control or bidirectional override characters',
+        path,
+      });
+    }
+  };
+  checkDisplay(manifest.name, ['name']);
+  checkDisplay(manifest.description, ['description']);
+  manifest.commands.forEach((cmd, i) => {
+    checkDisplay(cmd.title, ['commands', i, 'title']);
+    checkDisplay(cmd.description, ['commands', i, 'description']);
+    if (TEMPLATE_FORBIDDEN_CHAR_RE.test(cmd.action.text)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Command text cannot contain forbidden control or bidirectional characters',
+        path: ['commands', i, 'action', 'text'],
+      });
+    }
+  });
+  manifest.contributes.composerMenus.forEach((menu, i) =>
+    checkDisplay(menu.title, ['contributes', 'composerMenus', i, 'title']),
+  );
+}
+
+function validateV7HomeAndReachability(
+  manifest: {
+    readonly commands: readonly SpaceExtensionCommandT[];
+    readonly contributes: SpaceExtensionContributesT;
+    readonly requiredHostCapabilities: readonly SpaceExtensionHostCapabilityT[];
+  },
+  commandById: ReadonlyMap<string, SpaceExtensionCommandT>,
+  ctx: z.RefinementCtx,
+): void {
+  const homeSections = manifest.contributes.homeSections ?? [];
+  if (homeSections.length === 0) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'Host API v7 extensions must declare at least one v7 contribution (homeSections)',
+      path: ['contributes', 'homeSections'],
+    });
+  }
+
+  const hasSkill = manifest.commands.some((cmd) => cmd.action.type === 'composer.prepareSkill');
+  const expectedCaps = new Set<SpaceExtensionHostCapabilityT>();
+  if (manifest.commands.length > 0) expectedCaps.add('spaceUiQuickActionsV1');
+  if (homeSections.length > 0) expectedCaps.add('spaceHomeV1');
+  if (hasSkill) expectedCaps.add('spaceSkillDraftV1');
+  const declaredCaps = new Set(manifest.requiredHostCapabilities);
+  const capsMatch =
+    declaredCaps.size === expectedCaps.size &&
+    [...expectedCaps].every((cap) => declaredCaps.has(cap));
+  if (!capsMatch) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'Host API v7 requiredHostCapabilities must match declared contributions exactly',
+      path: ['requiredHostCapabilities'],
+    });
+  }
+
+  const reachable = new Set<string>();
+  const recordRef = (
+    cmdId: string,
+    entrySurfaces: SpaceExtensionSurfaceScopeT | undefined,
+    path: (string | number)[],
+  ): readonly ('code' | 'partner')[] => {
+    const cmd = commandById.get(cmdId);
+    if (!cmd) return [];
+    const overlap = intersectSurfaces(cmd.surfaces, entrySurfaces);
+    if (overlap.length === 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `Command "${cmdId}" has empty surface intersection with contribution`,
+        path,
+      });
+    } else {
+      reachable.add(cmdId);
+    }
+    return overlap;
+  };
+
+  manifest.contributes.composerQuickActions.forEach((item, i) => {
+    recordRef(item.command, item.surfaces, ['contributes', 'composerQuickActions', i]);
+  });
+  manifest.contributes.commandPalette.forEach((item, i) => {
+    recordRef(item.command, item.surfaces, ['contributes', 'commandPalette', i]);
+  });
+  manifest.contributes.composerMenus.forEach((menu, i) => {
+    menu.commands.forEach((cmdId) => {
+      recordRef(cmdId, menu.surfaces, ['contributes', 'composerMenus', i, 'commands']);
+    });
+  });
+
+  const sectionIds = new Set<string>();
+  const seenBySurface: Record<'code' | 'partner', Set<string>> = {
+    code: new Set(),
+    partner: new Set(),
+  };
+  homeSections.forEach((section, index) => {
+    if (sectionIds.has(section.id)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `Duplicate homeSection ID "${section.id}" within extension`,
+        path: ['contributes', 'homeSections', index, 'id'],
+      });
+    }
+    sectionIds.add(section.id);
+    const seenInGroup = new Set<string>();
+    for (const cmdId of section.commands) {
+      if (!commandById.has(cmdId)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `homeSections[${index}] references unknown command "${cmdId}"`,
+          path: ['contributes', 'homeSections', index, 'commands'],
+        });
+        continue;
+      }
+      if (seenInGroup.has(cmdId)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `homeSections[${index}] contains duplicate command reference "${cmdId}"`,
+          path: ['contributes', 'homeSections', index, 'commands'],
+        });
+        continue;
+      }
+      seenInGroup.add(cmdId);
+      const overlap = recordRef(cmdId, section.surfaces, [
+        'contributes',
+        'homeSections',
+        index,
+        'commands',
+      ]);
+      for (const surface of overlap) {
+        if (seenBySurface[surface].has(cmdId)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: `homeSections references command "${cmdId}" more than once on surface "${surface}"`,
+            path: ['contributes', 'homeSections', index, 'commands'],
+          });
+        }
+        seenBySurface[surface].add(cmdId);
+      }
+    }
+  });
+
+  for (const cmd of manifest.commands) {
+    if (!reachable.has(cmd.id)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `Command "${cmd.id}" must have at least one reachable contribution`,
+        path: ['commands'],
+      });
+    }
+  }
+}
 
 export const spaceExtensionManifestSchema = z
   .object({
@@ -190,25 +399,45 @@ export const spaceExtensionManifestSchema = z
   .strict()
   .superRefine((manifest, ctx) => {
     const isV6 = manifest.hostApiVersion === 6;
-    if (!isV6 && manifest.description === undefined) {
+    const isV7 = manifest.hostApiVersion === 7;
+    const isDeclarative = manifest.hostApiVersion === 5 || isV6 || isV7;
+    if (!isV6 && !isV7 && manifest.description === undefined) {
       ctx.addIssue({ code: 'custom', message: 'Missing description', path: ['description'] });
     }
     const hasBinding = manifest.commands.some((cmd) => cmd.action.type === 'composer.prepareSkill');
     const hasBindingCap = manifest.requiredHostCapabilities.includes('spaceSkillDraftV1');
-    if (hasBinding !== isV6 || hasBindingCap !== isV6) {
-      ctx.addIssue({
-        code: 'custom',
-        message: 'Only host API v6 accepts and requires spaceSkillDraftV1 and a Skill binding',
-        path: ['commands'],
-      });
+    const hasHomeCap = manifest.requiredHostCapabilities.includes('spaceHomeV1');
+    if (!isV7) {
+      if (hasBinding !== isV6 || hasBindingCap !== isV6) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'Only host API v6 accepts and requires spaceSkillDraftV1 and a Skill binding',
+          path: ['commands'],
+        });
+      }
+      if (hasHomeCap) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'spaceHomeV1 requires host API version 7',
+          path: ['requiredHostCapabilities'],
+        });
+      }
+      if (manifest.contributes.homeSections !== undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'homeSections requires host API version 7',
+          path: ['contributes', 'homeSections'],
+        });
+      }
     }
     const hasQuickActionsCap = manifest.requiredHostCapabilities.includes('spaceUiQuickActionsV1');
     const hasAnyContributes =
       manifest.contributes.composerQuickActions.length > 0 ||
       manifest.contributes.composerMenus.length > 0 ||
-      manifest.contributes.commandPalette.length > 0;
+      manifest.contributes.commandPalette.length > 0 ||
+      (manifest.contributes.homeSections?.length ?? 0) > 0;
 
-    if (manifest.hostApiVersion === 5 || isV6) {
+    if (isDeclarative) {
       if (manifest.ui !== undefined) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
@@ -255,36 +484,36 @@ export const spaceExtensionManifestSchema = z
       if (manifest.commands.length > 0) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          message: 'Declarative commands require host API version 5 or 6',
+          message: 'Declarative commands require host API version 5, 6, or 7',
           path: ['commands'],
         });
       }
       if (hasAnyContributes) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          message: 'Declarative contributes require host API version 5 or 6',
+          message: 'Declarative contributes require host API version 5, 6, or 7',
           path: ['contributes'],
         });
       }
       if (hasQuickActionsCap) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          message: 'spaceUiQuickActionsV1 requires host API version 5 or 6',
+          message: 'spaceUiQuickActionsV1 requires host API version 5, 6, or 7',
           path: ['requiredHostCapabilities'],
         });
       }
     }
 
-    const commandIds = new Set<string>();
+    const commandById = new Map<string, SpaceExtensionCommandT>();
     for (const cmd of manifest.commands) {
-      if (commandIds.has(cmd.id)) {
+      if (commandById.has(cmd.id)) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           message: `Duplicate command ID "${cmd.id}" within extension`,
           path: ['commands'],
         });
       }
-      commandIds.add(cmd.id);
+      commandById.set(cmd.id, cmd);
     }
 
     const checkUniqueRefs = (
@@ -294,7 +523,7 @@ export const spaceExtensionManifestSchema = z
     ): void => {
       const seen = new Set<string>();
       for (const ref of refs) {
-        if (!commandIds.has(ref)) {
+        if (!commandById.has(ref)) {
           ctx.addIssue({
             code: z.ZodIssueCode.custom,
             message: `${label} references unknown command "${ref}"`,
@@ -339,6 +568,11 @@ export const spaceExtensionManifestSchema = z
         `composerMenus[${index}]`,
       );
     });
+
+    if (isV7) {
+      validateV7DisplayText(manifest, ctx);
+      validateV7HomeAndReachability(manifest, commandById, ctx);
+    }
   })
   .refine(
     (manifest) =>
@@ -448,7 +682,31 @@ export function serializeExtensionManifest(
       version: manifest.version,
       requiredHostCapabilities: manifest.requiredHostCapabilities,
       commands: manifest.commands,
-      contributes: manifest.contributes,
+      contributes: {
+        composerQuickActions: manifest.contributes.composerQuickActions,
+        composerMenus: manifest.contributes.composerMenus,
+        commandPalette: manifest.contributes.commandPalette,
+      },
+    };
+  }
+  if (manifest.hostApiVersion === 7) {
+    return {
+      formatVersion: manifest.formatVersion,
+      hostApiVersion: manifest.hostApiVersion,
+      id: manifest.id,
+      name: manifest.name,
+      description: manifest.description,
+      version: manifest.version,
+      requiredHostCapabilities: manifest.requiredHostCapabilities,
+      commands: manifest.commands,
+      contributes: {
+        composerQuickActions: manifest.contributes.composerQuickActions,
+        composerMenus: manifest.contributes.composerMenus,
+        commandPalette: manifest.contributes.commandPalette,
+        ...(manifest.contributes.homeSections !== undefined
+          ? { homeSections: manifest.contributes.homeSections }
+          : {}),
+      },
     };
   }
   return {

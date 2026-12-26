@@ -947,6 +947,8 @@ export {
   type SpaceExtensionCommandT,
   type SpaceExtensionQuickActionContributionT,
   type SpaceExtensionMenuContributionT,
+  spaceExtensionHomeSectionContributionSchema,
+  type SpaceExtensionHomeSectionContributionT,
   type SpaceExtensionContributesT,
   type SpaceExtensionManifestT,
   type SpaceExtensionHealthStatusT,

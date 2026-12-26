@@ -11,7 +11,8 @@ import type {
 export type ExtensionCommandPlacement =
   | 'composerQuickActions'
   | 'composerMenus'
-  | 'commandPalette';
+  | 'commandPalette'
+  | 'homeSections';
 
 /** Controlled, revocable reference passed by any UI entrypoint and re-verified against live catalog. */
 export interface ExtensionCommandRef {
@@ -194,7 +195,8 @@ export function isCommandContributedOnSurface(
   surface: Surface,
   placement?: ExtensionCommandPlacement,
 ): boolean {
-  const { composerQuickActions, composerMenus, commandPalette } = entry.contributes;
+  const { composerQuickActions, composerMenus, commandPalette, homeSections = [] } =
+    entry.contributes;
   const inQuickActions = () =>
     composerQuickActions.some(
       (item) => item.command === commandId && matchesExtensionSurface(item.surfaces, surface),
@@ -207,11 +209,17 @@ export function isCommandContributedOnSurface(
     commandPalette.some(
       (item) => item.command === commandId && matchesExtensionSurface(item.surfaces, surface),
     );
+  const inHomeSections = () =>
+    homeSections.some(
+      (section) =>
+        matchesExtensionSurface(section.surfaces, surface) && section.commands.includes(commandId),
+    );
 
   if (placement === 'composerQuickActions') return inQuickActions();
   if (placement === 'composerMenus') return inMenus();
   if (placement === 'commandPalette') return inPalette();
-  return inQuickActions() || inMenus() || inPalette();
+  if (placement === 'homeSections') return inHomeSections();
+  return inQuickActions() || inMenus() || inPalette() || inHomeSections();
 }
 
 /** Re-verifies a controlled command reference against the live active catalog snapshot (fail closed). */

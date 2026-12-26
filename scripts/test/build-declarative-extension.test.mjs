@@ -63,3 +63,79 @@ test('builds Office Essentials and Developer Essentials sample packs as pure dec
   );
   assert.equal(dev.manifest.contributes.composerMenus[0]?.title, '研发助手');
 });
+
+test('builds a hostApiVersion 7 homeSections pack strictly and rejects unimplemented v7 declarations', async (t) => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'space-decl-ext-v7-test-'));
+  t.after(() => fs.rm(tmpDir, { recursive: true, force: true }));
+
+  const validDir = path.join(tmpDir, 'sales-v7');
+  await fs.mkdir(validDir, { recursive: true });
+  await fs.writeFile(
+    path.join(validDir, 'manifest.json'),
+    JSON.stringify({
+      formatVersion: 1,
+      hostApiVersion: 7,
+      id: 'example.sales',
+      name: '销售助手',
+      version: '1.0.0',
+      requiredHostCapabilities: ['spaceUiQuickActionsV1', 'spaceHomeV1'],
+      commands: [
+        {
+          id: 'follow-up',
+          title: '客户跟进',
+          description: '从沟通记录提取需求与下一步',
+          icon: 'clipboard-list',
+          action: {
+            type: 'composer.insertText',
+            text: '请整理以下客户沟通记录：\n',
+          },
+        },
+      ],
+      contributes: {
+        homeSections: [{ id: 'leads', title: '销售工作', commands: ['follow-up'] }],
+      },
+    }),
+  );
+
+  const outDir = path.join(tmpDir, 'out');
+  const built = await buildDeclarativeExtension({ sourceDir: validDir, outDir });
+  assert.equal(built.manifest.hostApiVersion, 7);
+  assert.equal(built.manifest.contributes.homeSections?.length, 1);
+
+  const bytes = await fs.readFile(built.archivePath);
+  const zip = await JSZip.loadAsync(bytes);
+  assert.deepEqual(Object.keys(zip.files).sort(), ['manifest.json']);
+  const rawManifest = JSON.parse(await zip.file('manifest.json').async('string'));
+  assert.equal(rawManifest.hostApiVersion, 7);
+  assert.equal('ui' in rawManifest, false);
+  assert.equal('experts' in rawManifest, false);
+  assert.equal('connectors' in rawManifest, false);
+  assert.equal(rawManifest.contributes.homeSections[0].id, 'leads');
+
+  // Unimplemented homeLayouts must fail packaging cleanly
+  const badDir = path.join(tmpDir, 'bad-v7');
+  await fs.mkdir(badDir, { recursive: true });
+  await fs.writeFile(
+    path.join(badDir, 'manifest.json'),
+    JSON.stringify({
+      formatVersion: 1,
+      hostApiVersion: 7,
+      id: 'example.bad-layout',
+      name: '未实现布局',
+      version: '1.0.0',
+      requiredHostCapabilities: ['spaceUiQuickActionsV1', 'spaceHomeV1'],
+      commands: [
+        {
+          id: 'follow-up',
+          title: '客户跟进',
+          action: { type: 'composer.insertText', text: '整理记录' },
+        },
+      ],
+      contributes: {
+        homeSections: [{ id: 'leads', title: '销售工作', commands: ['follow-up'] }],
+        homeLayouts: [{ id: 'l1', title: 'L1', layout: 'centered', sections: ['composer', 'sharedCards'] }],
+      },
+    }),
+  );
+  await assert.rejects(buildDeclarativeExtension({ sourceDir: badDir, outDir }));
+});
