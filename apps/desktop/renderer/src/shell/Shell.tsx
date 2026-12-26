@@ -439,7 +439,11 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [helpOverlayOpen, setHelpOverlayOpen] = useState(false);
   const [proposalDialogOpen, setProposalDialogOpen] = useState(false);
-  const { catalog: extensionCatalogStore, snapshot: extensionCatalog } = useSpaceExtensions();
+  const {
+    catalog: extensionCatalogStore,
+    snapshot: extensionCatalog,
+    homePrefs: homePrefsStore,
+  } = useSpaceExtensions();
   const [extensionSelection, setExtensionSelection] = useState<ExtensionViewSelection | null>(null);
   const [extensionTab, setExtensionTab] = useState<'experts' | 'connectors'>('experts');
   const [extensionNavigationRevision, setExtensionNavigationRevision] = useState(0);
@@ -1563,6 +1567,7 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
     dispatchTitlebarCommand: handleSelectExtensionMenuCommand,
   } = useExtensionMenuBridge({
     catalog: extensionCatalogStore,
+    getSurfacePrefs: (targetSurface) => homePrefsStore.getSnapshot().prefs[targetSurface],
     surface: currentSurface,
     sessionId: currentSessionIdForPlan,
     projectRoot: currentProjectPathForPartnerDetail,
@@ -2471,6 +2476,7 @@ export function AppTopMenu({
           uiCatalog={optionalExtensions.snapshot.uiCatalog}
           surface={currentSurface}
           eligible={extensionMenuEligible}
+          surfacePrefs={optionalExtensions.homePrefsSnapshot.prefs[currentSurface]}
           open={openMenu === 'extensions'}
           onOpenChange={(nextOpen) => setOpenMenu(nextOpen ? 'extensions' : null)}
           onMouseEnterTrigger={() => {

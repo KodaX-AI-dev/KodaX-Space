@@ -1,7 +1,9 @@
 import {
   buildExtensionMenuModel,
+  isApplicationMenuCommandVisible,
   type ExtensionMenuDispatchPayloadT,
   type SpaceExtensionCommandActionT,
+  type SpaceExtensionSurfaceHomePrefsT,
   type SpaceExtensionSurfaceScopeT,
   type SpaceExtensionUiCatalogEntryT,
   type Surface,
@@ -93,6 +95,8 @@ export type ExtensionMenuGuardRejectionReason =
   | 'replayed-dispatch'
   | 'ineligible-target'
   | 'context-mismatch'
+  | 'minimal-mode'
+  | 'hidden-command'
   | 'insert-failed'
   | 'skill-not-enabled'
   | ExtensionCommandRejectionReason;
@@ -111,6 +115,7 @@ export type ExtensionMenuGuardResult =
 export interface ConsumeExtensionMenuDispatchOptions {
   readonly getLiveState: () => ExtensionMenuLiveTargetState;
   readonly getCatalog: () => ExtensionCommandCatalogSource | null | undefined;
+  readonly getSurfacePrefs?: () => SpaceExtensionSurfaceHomePrefsT | null | undefined;
   readonly onInsertTemplate: (text: string, command: ResolvedExtensionCommand) => boolean | void;
   /** Optional hook for T8 Skill preparation; when omitted (T5), Skill commands fail closed. */
   readonly onPrepareSkill?: (command: ResolvedExtensionCommand) => void;
@@ -158,6 +163,28 @@ export class ExtensionMenuDispatchGuard {
     ) {
       options.onRejected?.('context-mismatch');
       return { ok: false, reason: 'context-mismatch' };
+    }
+
+    const surfacePrefs = options.getSurfacePrefs?.();
+    if (surfacePrefs?.minimalMode) {
+      options.onRejected?.('minimal-mode');
+      return { ok: false, reason: 'minimal-mode' };
+    }
+    const catalogSnapshot = options.getCatalog();
+    if (
+      surfacePrefs &&
+      catalogSnapshot &&
+      !isApplicationMenuCommandVisible(
+        catalogSnapshot.uiCatalog,
+        payload.installationId,
+        payload.installedAt,
+        payload.commandId,
+        live.surface,
+        surfacePrefs,
+      )
+    ) {
+      options.onRejected?.('hidden-command');
+      return { ok: false, reason: 'hidden-command' };
     }
 
     let insertSucceeded = true;

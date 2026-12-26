@@ -66,11 +66,27 @@ test('home prefs persist per surface atomically across restarts and enforce opti
   const prefsFile = path.join(dir, 'space', 'extension-home-prefs.json');
   const prefsStore = new SpaceExtensionHomePrefsStore(prefsFile, extStore);
 
-  // Initial state: revision 0, null for both surfaces
+  // Initial state: revision 0, null for both surfaces, minimalMode false, empty hide/order
   const initial = await prefsStore.get();
   assert.deepEqual(initial, {
-    code: { surface: 'code', revision: 0, selectedHomeLayout: null },
-    partner: { surface: 'partner', revision: 0, selectedHomeLayout: null },
+    code: {
+      surface: 'code',
+      revision: 0,
+      selectedHomeLayout: null,
+      minimalMode: false,
+      hiddenEntries: [],
+      sectionOrder: { homeSections: [], applicationMenus: [] },
+      itemOrder: { homeSections: [], applicationMenus: [] },
+    },
+    partner: {
+      surface: 'partner',
+      revision: 0,
+      selectedHomeLayout: null,
+      minimalMode: false,
+      hiddenEntries: [],
+      sectionOrder: { homeSections: [], applicationMenus: [] },
+      itemOrder: { homeSections: [], applicationMenus: [] },
+    },
   });
 
   // Install & enable pack — MUST NOT auto-switch prefs!
@@ -207,4 +223,134 @@ test('home prefs write verifies live active extension, manifestSha256, layoutId,
   // Direct catalog helper check
   const catalog = await extStore.listUiCatalog();
   assert.doesNotThrow(() => verifySelectedHomeLayoutInCatalog(catalog, 'partner', partnerRef));
+});
+
+test('home prefs loads legacy T3 v1 JSON, persists hide/order, enforces minimalMode semantics without disabling packs, and rejects two-window stale revision conflicts', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'space-home-prefs-t6-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+
+  const extStore = new SpaceExtensionStore(path.join(dir, 'extensions'));
+  const prefsFile = path.join(dir, 'space', 'extension-home-prefs.json');
+
+  const archivePath = await buildLayoutPack(dir, 'brand.space-extension');
+  const installed = await extStore.install(archivePath);
+  assert.ok('extension' in installed);
+  const enabled = await extStore.setEnabled(
+    installed.extension.id,
+    true,
+    installed.extension.installationId,
+  );
+  assert.ok(enabled.manifestSha256);
+
+  const partnerRef = {
+    installationId: enabled.installationId,
+    extensionId: enabled.id,
+    layoutId: 'office-centered',
+    manifestSha256: enabled.manifestSha256,
+  };
+
+  // 1. Backwards-compatible load of T3 version: 1 JSON without T6 fields
+  await fs.mkdir(path.dirname(prefsFile), { recursive: true });
+  await fs.writeFile(
+    prefsFile,
+    JSON.stringify({
+      version: 1,
+      surfaces: {
+        code: { revision: 0, selectedHomeLayout: null },
+        partner: { revision: 1, selectedHomeLayout: partnerRef },
+      },
+    }),
+  );
+
+  const prefsStore = new SpaceExtensionHomePrefsStore(prefsFile, extStore);
+  const loaded = await prefsStore.get();
+  assert.equal(loaded.partner.revision, 1);
+  assert.deepEqual(loaded.partner.selectedHomeLayout, partnerRef);
+  assert.equal(loaded.partner.minimalMode, false);
+  assert.deepEqual(loaded.partner.hiddenEntries, []);
+  assert.deepEqual(loaded.partner.sectionOrder, { homeSections: [], applicationMenus: [] });
+  assert.deepEqual(loaded.partner.itemOrder, { homeSections: [], applicationMenus: [] });
+
+  // 2. Window A updates hiddenEntries, sectionOrder, itemOrder (rev 1 -> 2)
+  const hiddenCard = {
+    placement: 'homeSections' as const,
+    installationId: enabled.installationId,
+    contributionKind: 'card' as const,
+    localId: 'leads',
+    commandId: 'follow-up',
+  };
+  const sectionOrder = {
+    homeSections: [{ installationId: enabled.installationId, localId: 'leads' }],
+    applicationMenus: [{ installationId: enabled.installationId, localId: 'clients' }],
+  };
+  const itemOrder = {
+    homeSections: [
+      { installationId: enabled.installationId, localId: 'leads', commandId: 'follow-up' },
+    ],
+    applicationMenus: [],
+  };
+
+  const afterWindowA = await prefsStore.update('partner', 1, {
+    hiddenEntries: [hiddenCard, hiddenCard], // duplicate deduplicated
+    sectionOrder,
+    itemOrder,
+  });
+  assert.equal(afterWindowA.surfacePrefs.revision, 2);
+  assert.deepEqual(afterWindowA.surfacePrefs.hiddenEntries, [hiddenCard]);
+  assert.deepEqual(afterWindowA.surfacePrefs.sectionOrder, sectionOrder);
+  assert.deepEqual(afterWindowA.surfacePrefs.itemOrder, itemOrder);
+  assert.deepEqual(afterWindowA.surfacePrefs.selectedHomeLayout, partnerRef);
+
+  // 3. Window B sends stale expectedRevision: 1 -> HomePrefsConflictError with ZERO partial write
+  await assert.rejects(
+    prefsStore.update('partner', 1, {
+      hiddenEntries: [],
+      sectionOrder: { homeSections: [], applicationMenus: [] },
+    }),
+    (err: unknown) => {
+      assert.ok(err instanceof HomePrefsConflictError);
+      assert.equal(err.expectedRevision, 1);
+      assert.equal(err.currentRevision, 2);
+      return true;
+    },
+  );
+  // Window A's choice is preserved untouched
+  const afterConflict = await prefsStore.get();
+  assert.equal(afterConflict.partner.revision, 2);
+  assert.deepEqual(afterConflict.partner.hiddenEntries, [hiddenCard]);
+
+  // 4. Enable minimalMode on partner (rev 2 -> 3):
+  //    clears selectedHomeLayout = null, PRESERVES hiddenEntries/sectionOrder/itemOrder,
+  //    leaves code untouched, and NEVER disables/uninstalls the extension!
+  const afterMinimal = await prefsStore.setMinimalMode('partner', 2, true);
+  assert.equal(afterMinimal.surfacePrefs.revision, 3);
+  assert.equal(afterMinimal.surfacePrefs.minimalMode, true);
+  assert.equal(afterMinimal.surfacePrefs.selectedHomeLayout, null);
+  assert.deepEqual(afterMinimal.surfacePrefs.hiddenEntries, [hiddenCard]);
+  assert.deepEqual(afterMinimal.surfacePrefs.sectionOrder, sectionOrder);
+  assert.deepEqual(afterMinimal.surfacePrefs.itemOrder, itemOrder);
+  assert.equal(afterMinimal.prefs.code.minimalMode, false);
+  const listedExts = await extStore.list();
+  assert.equal(listedExts[0]?.enabled, true);
+  assert.equal(listedExts[0]?.status, 'active');
+
+  // 5. Exit minimalMode (rev 3 -> 4):
+  //    restores visibility with preserved hiddenEntries/sectionOrder/itemOrder,
+  //    while selectedHomeLayout STAYS null until user explicitly re-selects a layout!
+  const afterExitMinimal = await prefsStore.setMinimalMode('partner', 3, false);
+  assert.equal(afterExitMinimal.surfacePrefs.revision, 4);
+  assert.equal(afterExitMinimal.surfacePrefs.minimalMode, false);
+  assert.equal(afterExitMinimal.surfacePrefs.selectedHomeLayout, null);
+  assert.deepEqual(afterExitMinimal.surfacePrefs.hiddenEntries, [hiddenCard]);
+  assert.deepEqual(afterExitMinimal.surfacePrefs.sectionOrder, sectionOrder);
+  assert.deepEqual(afterExitMinimal.surfacePrefs.itemOrder, itemOrder);
+
+  // Survives restart
+  const restarted = new SpaceExtensionHomePrefsStore(prefsFile, extStore);
+  const reloaded = await restarted.get();
+  assert.equal(reloaded.partner.revision, 4);
+  assert.equal(reloaded.partner.minimalMode, false);
+  assert.equal(reloaded.partner.selectedHomeLayout, null);
+  assert.deepEqual(reloaded.partner.hiddenEntries, [hiddenCard]);
+  assert.deepEqual(reloaded.partner.sectionOrder, sectionOrder);
 });

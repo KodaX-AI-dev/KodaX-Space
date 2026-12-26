@@ -1,16 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type {
-  PushPayload,
-  SpaceExtensionHomePrefsSnapshotT,
+import {
+  createEmptyHomePrefsSnapshot,
+  type PushPayload,
+  type SpaceExtensionHomePrefsSnapshotT,
 } from '@kodax-space/space-ipc-schema';
-import { createHomePrefsStore, EMPTY_HOME_PREFS } from './extensionHomePrefs.js';
+import {
+  createHomePrefsStore,
+  EMPTY_HOME_PREFS,
+  isHomePrefsConflictError,
+} from './extensionHomePrefs.js';
 
-test('createHomePrefsStore loads, ignores stale out-of-order push events, applies per surface, and resyncs on conflict', async () => {
-  let state: SpaceExtensionHomePrefsSnapshotT = {
-    code: { surface: 'code', revision: 0, selectedHomeLayout: null },
-    partner: { surface: 'partner', revision: 0, selectedHomeLayout: null },
-  };
+test('createHomePrefsStore loads, ignores stale out-of-order push events, applies per surface, updates hide/order/minimalMode, and resyncs on conflict', async () => {
+  let state: SpaceExtensionHomePrefsSnapshotT = createEmptyHomePrefsSnapshot();
   let listener: ((payload: PushPayload<'extension.homePrefs.changed'>) => void) | null = null;
 
   const store = createHomePrefsStore({
@@ -20,9 +22,45 @@ test('createHomePrefsStore loads, ignores stale out-of-order push events, applie
         throw new Error('Home preferences revision conflict');
       }
       const nextSurface = {
-        surface,
+        ...state[surface],
         revision: expectedRevision + 1,
         selectedHomeLayout,
+      };
+      state = { ...state, [surface]: nextSurface };
+      return { surfacePrefs: nextSurface, prefs: state };
+    },
+    update: async (surface, expectedRevision, patch) => {
+      if (state[surface].revision !== expectedRevision) {
+        throw new Error('Home preferences revision conflict');
+      }
+      const current = state[surface];
+      const nextMinimal = patch.minimalMode ?? current.minimalMode;
+      const nextSurface = {
+        ...current,
+        revision: expectedRevision + 1,
+        selectedHomeLayout: nextMinimal
+          ? null
+          : patch.selectedHomeLayout !== undefined
+            ? patch.selectedHomeLayout
+            : current.selectedHomeLayout,
+        minimalMode: nextMinimal,
+        hiddenEntries: patch.hiddenEntries ?? current.hiddenEntries,
+        sectionOrder: patch.sectionOrder ?? current.sectionOrder,
+        itemOrder: patch.itemOrder ?? current.itemOrder,
+      };
+      state = { ...state, [surface]: nextSurface };
+      return { surfacePrefs: nextSurface, prefs: state };
+    },
+    setMinimalMode: async (surface, expectedRevision, minimalMode) => {
+      if (state[surface].revision !== expectedRevision) {
+        throw new Error('Home preferences revision conflict');
+      }
+      const current = state[surface];
+      const nextSurface = {
+        ...current,
+        revision: expectedRevision + 1,
+        minimalMode,
+        selectedHomeLayout: minimalMode ? null : current.selectedHomeLayout,
       };
       state = { ...state, [surface]: nextSurface };
       return { surfacePrefs: nextSurface, prefs: state };
@@ -32,7 +70,7 @@ test('createHomePrefsStore loads, ignores stale out-of-order push events, applie
         throw new Error('Home preferences revision conflict');
       }
       const nextSurface = {
-        surface,
+        ...state[surface],
         revision: expectedRevision + 1,
         selectedHomeLayout: null,
       };
@@ -71,15 +109,40 @@ test('createHomePrefsStore loads, ignores stale out-of-order push events, applie
   assert.equal(store.getSnapshot().prefs.partner.revision, 1);
   assert.deepEqual(store.getSnapshot().prefs.partner.selectedHomeLayout, ref);
 
-  // Simulate another window advancing partner to revision 2 without this window knowing yet
+  // Update hiddenEntries -> rev 2
+  const hiddenEntry = {
+    placement: 'homeSections' as const,
+    installationId: ref.installationId,
+    contributionKind: 'card' as const,
+    localId: 'leads',
+    commandId: 'follow-up',
+  };
+  await store.updateSurface('partner', { hiddenEntries: [hiddenEntry] });
+  assert.equal(store.getSnapshot().prefs.partner.revision, 2);
+  assert.deepEqual(store.getSnapshot().prefs.partner.hiddenEntries, [hiddenEntry]);
+
+  // Enable minimalMode -> rev 3, clears selectedHomeLayout, preserves hiddenEntries
+  await store.setMinimalMode('partner', true);
+  assert.equal(store.getSnapshot().prefs.partner.revision, 3);
+  assert.equal(store.getSnapshot().prefs.partner.minimalMode, true);
+  assert.equal(store.getSnapshot().prefs.partner.selectedHomeLayout, null);
+  assert.deepEqual(store.getSnapshot().prefs.partner.hiddenEntries, [hiddenEntry]);
+
+  // Simulate another window advancing partner to revision 4 without this window knowing yet
   state = {
     ...state,
-    partner: { surface: 'partner', revision: 2, selectedHomeLayout: null },
+    partner: { ...state.partner, revision: 4, minimalMode: false },
   };
-  await assert.rejects(store.resetDefault('partner'), /revision conflict/i);
-  // After conflict, store automatically refreshed to revision 2
-  assert.equal(store.getSnapshot().prefs.partner.revision, 2);
-  assert.equal(store.getSnapshot().prefs.partner.selectedHomeLayout, null);
+  let caught: unknown;
+  try {
+    await store.resetDefault('partner');
+  } catch (err) {
+    caught = err;
+  }
+  assert.equal(isHomePrefsConflictError(caught), true);
+  // After conflict, store automatically refreshed to revision 4
+  assert.equal(store.getSnapshot().prefs.partner.revision, 4);
+  assert.equal(store.getSnapshot().prefs.partner.minimalMode, false);
 
   disconnect();
 });

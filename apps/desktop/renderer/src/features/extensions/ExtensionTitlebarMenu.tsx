@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
-import type { SpaceExtensionUiCatalogEntryT, Surface } from '@kodax-space/space-ipc-schema';
+import type {
+  SpaceExtensionSurfaceHomePrefsT,
+  SpaceExtensionUiCatalogEntryT,
+  Surface,
+} from '@kodax-space/space-ipc-schema';
 import { useI18n } from '../../i18n/I18nProvider.js';
 import {
   buildExtensionMenuModel,
@@ -13,6 +17,7 @@ export interface ExtensionTitlebarMenuProps {
   readonly uiCatalog: readonly SpaceExtensionUiCatalogEntryT[];
   readonly surface: Surface;
   readonly eligible: boolean;
+  readonly surfacePrefs?: SpaceExtensionSurfaceHomePrefsT | null;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly onMouseEnterTrigger?: () => void;
@@ -74,6 +79,7 @@ export function ExtensionTitlebarMenu({
   uiCatalog,
   surface,
   eligible,
+  surfacePrefs,
   open,
   onOpenChange,
   onMouseEnterTrigger,
@@ -94,8 +100,9 @@ export function ExtensionTitlebarMenu({
             surface,
             eligible,
             locale: effectiveLocale,
+            surfacePrefs,
           }),
-    [effectiveLocale, eligible, isMac, surface, uiCatalog],
+    [effectiveLocale, eligible, isMac, surface, surfacePrefs, uiCatalog],
   );
 
   useEffect(() => {

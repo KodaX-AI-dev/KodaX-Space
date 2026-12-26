@@ -158,6 +158,7 @@ export function ExtensionHomeSections({
   const extensionsRef = useRef(spaceExtensions);
   extensionsRef.current = spaceExtensions;
   const effectiveCatalog = uiCatalog ?? spaceExtensions?.snapshot.uiCatalog ?? EMPTY_UI_CATALOG;
+  const surfacePrefs = spaceExtensions?.homePrefsSnapshot.prefs[surface] ?? null;
   const catalogRef = useRef(effectiveCatalog);
   catalogRef.current = effectiveCatalog;
 
@@ -169,8 +170,8 @@ export function ExtensionHomeSections({
         totalCardCount: explicitSections.reduce((sum, sec) => sum + sec.cards.length, 0),
       };
     }
-    return projectHomeSections(effectiveCatalog, surface);
-  }, [explicitSections, effectiveCatalog, surface]);
+    return projectHomeSections(effectiveCatalog, surface, surfacePrefs);
+  }, [explicitSections, effectiveCatalog, surface, surfacePrefs]);
   const containerRef = useRef<HTMLElement | null>(null);
   const measuredWidth = useMeasuredWidth(containerRef, projection.hasAny);
   const columns = computeHomeCardColumns(measuredWidth);
@@ -199,6 +200,11 @@ export function ExtensionHomeSections({
   if (!projection.hasAny) return null;
 
   const handleCardTrigger = (card: ResolvedExtensionCommand): void => {
+    const liveSurfacePrefs = extensionsRef.current?.homePrefs.getSnapshot().prefs[surface];
+    if (liveSurfacePrefs?.minimalMode) {
+      pushToast(t('extensions.quickActionUnavailable'), 'warning', 3500);
+      return;
+    }
     dispatchExtensionCommand({
       getCatalog: () =>
         extensionsRef.current?.catalog.getSnapshot() ?? { uiCatalog: catalogRef.current },

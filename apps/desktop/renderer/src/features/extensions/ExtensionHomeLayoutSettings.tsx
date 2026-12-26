@@ -1,4 +1,4 @@
-import { Check, Eye, LayoutTemplate, Menu, RotateCcw, Sparkles, X } from 'lucide-react';
+import { Check, Eye, EyeOff, LayoutTemplate, Menu, RotateCcw, Sparkles, X } from 'lucide-react';
 import type {
   SpaceExtensionHomePrefsSnapshotT,
   SpaceExtensionSelectedHomeLayoutT,
@@ -38,25 +38,39 @@ function toSelectionRef(option: ProjectedHomeLayoutOption): SpaceExtensionSelect
 }
 
 /**
- * Per-surface summary bar showing active home layout for Coder and Partner, with independent
- * "Reset to default home" controls.
+ * Per-surface summary bar showing active home layout & minimal mode state for Coder and Partner,
+ * clearly separating "Reset to default home" from "Restore minimal / Show extension entries".
  */
 export function HomeLayoutSummaryCard({
   uiCatalog,
   prefs,
   busy,
   onResetDefault,
+  onSetMinimalMode,
 }: {
   readonly uiCatalog: readonly SpaceExtensionUiCatalogEntryT[];
   readonly prefs: SpaceExtensionHomePrefsSnapshotT;
   readonly busy: string | null;
   readonly onResetDefault: (surface: Surface) => void;
+  readonly onSetMinimalMode?: (surface: Surface, minimalMode: boolean) => void;
 }): JSX.Element | null {
   const { t } = useI18n();
   const options = projectHomeLayoutOptions(uiCatalog);
-  const hasAnySelection =
-    prefs.code.selectedHomeLayout !== null || prefs.partner.selectedHomeLayout !== null;
-  if (options.length === 0 && !hasAnySelection) return null;
+  const hasAnyCatalogEntries = uiCatalog.some(
+    (entry) =>
+      entry.commands.length > 0 ||
+      (entry.contributes.homeLayouts?.length ?? 0) > 0 ||
+      (entry.contributes.homeSections?.length ?? 0) > 0 ||
+      (entry.contributes.applicationMenus?.length ?? 0) > 0,
+  );
+  const hasAnyPrefsState =
+    prefs.code.selectedHomeLayout !== null ||
+    prefs.partner.selectedHomeLayout !== null ||
+    prefs.code.minimalMode ||
+    prefs.partner.minimalMode ||
+    prefs.code.hiddenEntries.length > 0 ||
+    prefs.partner.hiddenEntries.length > 0;
+  if (options.length === 0 && !hasAnyCatalogEntries && !hasAnyPrefsState) return null;
 
   const surfaces: readonly Surface[] = ['code', 'partner'];
 
@@ -75,44 +89,87 @@ export function HomeLayoutSummaryCard({
           <p className="mt-0.5 text-[11px] leading-5 text-fg-muted">
             {t('extensions.home.settingsHint')}
           </p>
+          <p className="mt-1 text-[11px] leading-5 text-fg-muted">
+            {t('extensions.home.resetVsMinimalHint')}
+          </p>
         </div>
       </div>
 
       <div className="mt-3 grid gap-2 sm:grid-cols-2">
         {surfaces.map((surface) => {
-          const pref = prefs[surface].selectedHomeLayout;
+          const surfacePrefs = prefs[surface];
+          const pref = surfacePrefs.selectedHomeLayout;
+          const isMinimal = surfacePrefs.minimalMode;
           const resolved = resolveHomeComposition({
             surface,
             uiCatalog,
-            preference: pref,
+            surfacePrefs,
           });
           const surfaceLabel = t(
             surface === 'code' ? 'extensions.home.surfaceCode' : 'extensions.home.surfacePartner',
           );
-          const activeLabel = resolved.activeLayout
-            ? `${resolved.activeLayout.layoutTitle} · ${resolved.activeLayout.extensionName}`
-            : t('extensions.home.defaultHomeName');
+          const activeLabel = isMinimal
+            ? t('extensions.home.minimalActiveLabel')
+            : resolved.activeLayout
+              ? `${resolved.activeLayout.layoutTitle} · ${resolved.activeLayout.extensionName}`
+              : t('extensions.home.defaultHomeName');
 
           return (
             <div
               key={surface}
               data-testid={`home-layout-status-${surface}`}
-              className="flex items-center justify-between gap-2 rounded-lg border border-border-default/70 bg-surface-2/60 px-3 py-2"
+              className="flex flex-col justify-between gap-2 rounded-lg border border-border-default/70 bg-surface-2/60 px-3 py-2.5"
             >
               <div className="min-w-0">
-                <div className="text-[11px] font-medium text-fg-secondary">{surfaceLabel}</div>
-                <div className="truncate text-xs text-fg-primary">{activeLabel}</div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-medium text-fg-secondary">{surfaceLabel}</span>
+                  {isMinimal && (
+                    <span
+                      data-testid={`home-minimal-badge-${surface}`}
+                      className="rounded border border-warn/40 bg-warn/10 px-1.5 py-0.5 text-[10px] text-warn"
+                    >
+                      {t('extensions.home.minimalBadge')}
+                    </span>
+                  )}
+                </div>
+                <div className="mt-0.5 truncate text-xs text-fg-primary">{activeLabel}</div>
               </div>
-              <button
-                type="button"
-                data-testid={`home-layout-reset-${surface}`}
-                disabled={busy !== null || pref === null}
-                onClick={() => onResetDefault(surface)}
-                className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-border-default px-2 text-[11px] text-fg-secondary hover:bg-hover-bg hover:text-fg-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-45"
-              >
-                <RotateCcw className="h-3 w-3" aria-hidden />
-                {t('extensions.home.resetDefault')}
-              </button>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid={`home-layout-reset-${surface}`}
+                  disabled={busy !== null || pref === null}
+                  onClick={() => onResetDefault(surface)}
+                  className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-border-default px-2 text-[11px] text-fg-secondary hover:bg-hover-bg hover:text-fg-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-45"
+                >
+                  <RotateCcw className="h-3 w-3" aria-hidden />
+                  {t('extensions.home.resetDefault')}
+                </button>
+                {onSetMinimalMode &&
+                  (isMinimal ? (
+                    <button
+                      type="button"
+                      data-testid={`home-minimal-disable-${surface}`}
+                      disabled={busy !== null}
+                      onClick={() => onSetMinimalMode(surface, false)}
+                      className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-accent-border/60 bg-accent/10 px-2 text-[11px] font-medium text-accent-ink hover:bg-accent/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-45"
+                    >
+                      <Eye className="h-3 w-3" aria-hidden />
+                      {t('extensions.home.showExtensionEntries')}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      data-testid={`home-minimal-enable-${surface}`}
+                      disabled={busy !== null}
+                      onClick={() => onSetMinimalMode(surface, true)}
+                      className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-border-default px-2 text-[11px] text-fg-secondary hover:bg-hover-bg hover:text-fg-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-45"
+                    >
+                      <EyeOff className="h-3 w-3" aria-hidden />
+                      {t('extensions.home.restoreMinimal')}
+                    </button>
+                  ))}
+              </div>
             </div>
           );
         })}
@@ -211,7 +268,10 @@ export function ExtensionHomeLayoutControls({
                 <button
                   type="button"
                   data-testid={`home-layout-apply-code-${idSuffix}`}
-                  disabled={busy !== null || activeCode}
+                  disabled={busy !== null || activeCode || prefs.code.minimalMode}
+                  title={
+                    prefs.code.minimalMode ? t('extensions.home.exitMinimalToApplyHint') : undefined
+                  }
                   onClick={() => onApply('code', toSelectionRef(option), option.layout.title)}
                   className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60 ${
                     activeCode
@@ -228,7 +288,12 @@ export function ExtensionHomeLayoutControls({
                 <button
                   type="button"
                   data-testid={`home-layout-apply-partner-${idSuffix}`}
-                  disabled={busy !== null || activePartner}
+                  disabled={busy !== null || activePartner || prefs.partner.minimalMode}
+                  title={
+                    prefs.partner.minimalMode
+                      ? t('extensions.home.exitMinimalToApplyHint')
+                      : undefined
+                  }
                   onClick={() => onApply('partner', toSelectionRef(option), option.layout.title)}
                   className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60 ${
                     activePartner
@@ -427,7 +492,8 @@ export function ExtensionHomeLayoutPreview({
           <button
             type="button"
             data-testid="home-layout-preview-apply-code"
-            disabled={busy !== null || activeCode}
+            disabled={busy !== null || activeCode || prefs.code.minimalMode}
+            title={prefs.code.minimalMode ? t('extensions.home.exitMinimalToApplyHint') : undefined}
             onClick={() => onApply('code', toSelectionRef(option), option.layout.title)}
             className="inline-flex h-7 items-center gap-1 rounded-md border border-border-default bg-surface px-2.5 text-xs text-fg-primary hover:bg-hover-bg disabled:opacity-60"
           >
@@ -439,7 +505,10 @@ export function ExtensionHomeLayoutPreview({
           <button
             type="button"
             data-testid="home-layout-preview-apply-partner"
-            disabled={busy !== null || activePartner}
+            disabled={busy !== null || activePartner || prefs.partner.minimalMode}
+            title={
+              prefs.partner.minimalMode ? t('extensions.home.exitMinimalToApplyHint') : undefined
+            }
             onClick={() => onApply('partner', toSelectionRef(option), option.layout.title)}
             className="inline-flex h-7 items-center gap-1 rounded-md border border-border-default bg-surface px-2.5 text-xs text-fg-primary hover:bg-hover-bg disabled:opacity-60"
           >

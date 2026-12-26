@@ -1,8 +1,16 @@
 import path from 'node:path';
 import { z } from 'zod';
 import {
+  spaceExtensionHiddenEntrySchema,
+  spaceExtensionItemOrderSchema,
+  spaceExtensionSectionOrderSchema,
   spaceExtensionSelectedHomeLayoutSchema,
+  type SpaceExtensionHiddenEntryT,
   type SpaceExtensionHomePrefsSnapshotT,
+  type SpaceExtensionItemOrderEntryT,
+  type SpaceExtensionItemOrderT,
+  type SpaceExtensionSectionOrderEntryT,
+  type SpaceExtensionSectionOrderT,
   type SpaceExtensionSelectedHomeLayoutT,
   type SpaceExtensionSurfaceHomePrefsT,
   type SpaceExtensionUiCatalogEntryT,
@@ -13,13 +21,27 @@ import { getDiagnosticsLogger } from '../diagnostics/runtime.js';
 import { assertOwnedDirectory, readRegularFile } from './files.js';
 import type { SpaceExtensionStore } from './store.js';
 
-const MAX_HOME_PREFS_BYTES = 64 * 1024;
+const MAX_HOME_PREFS_BYTES = 128 * 1024;
 const prefsQueues = new Map<string, Promise<unknown>>();
+
+const emptySectionOrder = (): SpaceExtensionSectionOrderT => ({
+  homeSections: [],
+  applicationMenus: [],
+});
+
+const emptyItemOrder = (): SpaceExtensionItemOrderT => ({
+  homeSections: [],
+  applicationMenus: [],
+});
 
 const persistedSurfaceSchema = z
   .object({
     revision: z.number().int().nonnegative(),
     selectedHomeLayout: spaceExtensionSelectedHomeLayoutSchema.nullable(),
+    minimalMode: z.boolean().default(false),
+    hiddenEntries: z.array(spaceExtensionHiddenEntrySchema).max(256).default([]),
+    sectionOrder: spaceExtensionSectionOrderSchema.default(emptySectionOrder),
+    itemOrder: spaceExtensionItemOrderSchema.default(emptyItemOrder),
   })
   .strict();
 
@@ -36,6 +58,14 @@ const persistedHomePrefsFileSchema = z
   .strict();
 
 type PersistedHomePrefsFile = z.infer<typeof persistedHomePrefsFileSchema>;
+
+export interface HomePrefsUpdatePatch {
+  readonly selectedHomeLayout?: SpaceExtensionSelectedHomeLayoutT | null;
+  readonly minimalMode?: boolean;
+  readonly hiddenEntries?: readonly SpaceExtensionHiddenEntryT[];
+  readonly sectionOrder?: SpaceExtensionSectionOrderT;
+  readonly itemOrder?: SpaceExtensionItemOrderT;
+}
 
 export class HomePrefsConflictError extends Error {
   readonly code = 'REVISION_CONFLICT' as const;
@@ -59,12 +89,23 @@ export interface HomePrefsMutationResult {
   readonly prefs: SpaceExtensionHomePrefsSnapshotT;
 }
 
+function defaultPersistedSurface() {
+  return {
+    revision: 0,
+    selectedHomeLayout: null,
+    minimalMode: false,
+    hiddenEntries: [] as SpaceExtensionHiddenEntryT[],
+    sectionOrder: emptySectionOrder(),
+    itemOrder: emptyItemOrder(),
+  };
+}
+
 function defaultPersistedFile(): PersistedHomePrefsFile {
   return {
     version: 1,
     surfaces: {
-      code: { revision: 0, selectedHomeLayout: null },
-      partner: { revision: 0, selectedHomeLayout: null },
+      code: defaultPersistedSurface(),
+      partner: defaultPersistedSurface(),
     },
   };
 }
@@ -75,13 +116,63 @@ function toSnapshot(file: PersistedHomePrefsFile): SpaceExtensionHomePrefsSnapsh
       surface: 'code',
       revision: file.surfaces.code.revision,
       selectedHomeLayout: file.surfaces.code.selectedHomeLayout,
+      minimalMode: file.surfaces.code.minimalMode,
+      hiddenEntries: file.surfaces.code.hiddenEntries,
+      sectionOrder: file.surfaces.code.sectionOrder,
+      itemOrder: file.surfaces.code.itemOrder,
     },
     partner: {
       surface: 'partner',
       revision: file.surfaces.partner.revision,
       selectedHomeLayout: file.surfaces.partner.selectedHomeLayout,
+      minimalMode: file.surfaces.partner.minimalMode,
+      hiddenEntries: file.surfaces.partner.hiddenEntries,
+      sectionOrder: file.surfaces.partner.sectionOrder,
+      itemOrder: file.surfaces.partner.itemOrder,
     },
   };
+}
+
+function dedupeHiddenEntries(
+  entries: readonly SpaceExtensionHiddenEntryT[],
+): SpaceExtensionHiddenEntryT[] {
+  const seen = new Set<string>();
+  const out: SpaceExtensionHiddenEntryT[] = [];
+  for (const entry of entries) {
+    const key = `${entry.placement}|${entry.installationId}|${entry.contributionKind}|${entry.localId}|${entry.commandId ?? ''}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(entry);
+  }
+  return out;
+}
+
+function dedupeSectionOrderEntries(
+  entries: readonly SpaceExtensionSectionOrderEntryT[],
+): SpaceExtensionSectionOrderEntryT[] {
+  const seen = new Set<string>();
+  const out: SpaceExtensionSectionOrderEntryT[] = [];
+  for (const entry of entries) {
+    const key = `${entry.installationId}|${entry.localId}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(entry);
+  }
+  return out;
+}
+
+function dedupeItemOrderEntries(
+  entries: readonly SpaceExtensionItemOrderEntryT[],
+): SpaceExtensionItemOrderEntryT[] {
+  const seen = new Set<string>();
+  const out: SpaceExtensionItemOrderEntryT[] = [];
+  for (const entry of entries) {
+    const key = `${entry.installationId}|${entry.localId}|${entry.commandId}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(entry);
+  }
+  return out;
 }
 
 /**
@@ -113,8 +204,8 @@ export function verifySelectedHomeLayoutInCatalog(
 }
 
 /**
- * Persists per-surface home layout preferences atomically under `<KODAX_HOME>/space/extension-home-prefs.json`.
- * Designed cleanly so T6 can add per-surface hide/order/minimalMode fields without breaking v1 persistence.
+ * Persists per-surface home & menu preferences atomically under `<KODAX_HOME>/space/extension-home-prefs.json`.
+ * Backwards-compatible with T3 version: 1 files; enforces monotonic optimistic revision checks.
  */
 export class SpaceExtensionHomePrefsStore {
   private readonly filePath: string;
@@ -132,10 +223,10 @@ export class SpaceExtensionHomePrefsStore {
     return this.serialize(async () => toSnapshot(await this.readDocument()));
   }
 
-  setSelectedHomeLayout(
+  update(
     surface: Surface,
     expectedRevision: number,
-    selectedHomeLayout: SpaceExtensionSelectedHomeLayoutT | null,
+    patch: HomePrefsUpdatePatch,
   ): Promise<HomePrefsMutationResult> {
     return this.serialize(async () => {
       const doc = await this.readDocument();
@@ -143,23 +234,80 @@ export class SpaceExtensionHomePrefsStore {
       if (current.revision !== expectedRevision) {
         throw new HomePrefsConflictError(surface, expectedRevision, current.revision);
       }
-      if (selectedHomeLayout !== null) {
-        const catalog = await this.extensionStore.listUiCatalog();
-        verifySelectedHomeLayoutInCatalog(catalog, surface, selectedHomeLayout);
+
+      const nextMinimalMode = patch.minimalMode ?? current.minimalMode;
+      let nextSelectedHomeLayout =
+        patch.selectedHomeLayout !== undefined
+          ? patch.selectedHomeLayout
+          : current.selectedHomeLayout;
+
+      if (nextMinimalMode) {
+        if (patch.selectedHomeLayout !== undefined && patch.selectedHomeLayout !== null) {
+          throw new Error('Cannot select a custom home layout while minimal mode is enabled');
+        }
+        nextSelectedHomeLayout = null;
       }
+
+      if (nextSelectedHomeLayout !== null && patch.selectedHomeLayout !== undefined) {
+        const catalog = await this.extensionStore.listUiCatalog();
+        verifySelectedHomeLayoutInCatalog(catalog, surface, nextSelectedHomeLayout);
+      }
+
+      const nextHiddenEntries =
+        patch.hiddenEntries !== undefined
+          ? dedupeHiddenEntries(patch.hiddenEntries)
+          : current.hiddenEntries;
+      const nextSectionOrder: SpaceExtensionSectionOrderT =
+        patch.sectionOrder !== undefined
+          ? {
+              homeSections: dedupeSectionOrderEntries(patch.sectionOrder.homeSections),
+              applicationMenus: dedupeSectionOrderEntries(patch.sectionOrder.applicationMenus),
+            }
+          : current.sectionOrder;
+      const nextItemOrder: SpaceExtensionItemOrderT =
+        patch.itemOrder !== undefined
+          ? {
+              homeSections: dedupeItemOrderEntries(patch.itemOrder.homeSections),
+              applicationMenus: dedupeItemOrderEntries(patch.itemOrder.applicationMenus),
+            }
+          : current.itemOrder;
+
       const nextDoc: PersistedHomePrefsFile = {
         version: 1,
         surfaces: {
           ...doc.surfaces,
           [surface]: {
             revision: current.revision + 1,
-            selectedHomeLayout,
+            selectedHomeLayout: nextSelectedHomeLayout,
+            minimalMode: nextMinimalMode,
+            hiddenEntries: nextHiddenEntries,
+            sectionOrder: nextSectionOrder,
+            itemOrder: nextItemOrder,
           },
         },
       };
       await this.writeDocument(nextDoc);
       const prefs = toSnapshot(nextDoc);
       return { surfacePrefs: prefs[surface], prefs };
+    });
+  }
+
+  setSelectedHomeLayout(
+    surface: Surface,
+    expectedRevision: number,
+    selectedHomeLayout: SpaceExtensionSelectedHomeLayoutT | null,
+  ): Promise<HomePrefsMutationResult> {
+    return this.update(surface, expectedRevision, { selectedHomeLayout });
+  }
+
+  setMinimalMode(
+    surface: Surface,
+    expectedRevision: number,
+    minimalMode: boolean,
+  ): Promise<HomePrefsMutationResult> {
+    return this.update(surface, expectedRevision, {
+      minimalMode,
+      ...(minimalMode ? { selectedHomeLayout: null } : {}),
     });
   }
 

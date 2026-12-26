@@ -94,6 +94,24 @@ function desktopHomePrefsApi(): HomePrefsApi {
         expectedRevision,
         selectedHomeLayout,
       }),
+    update: (surface, expectedRevision, patch) =>
+      invokeExtensionHost('extension.homePrefs.update', {
+        surface,
+        expectedRevision,
+        ...(patch.selectedHomeLayout !== undefined
+          ? { selectedHomeLayout: patch.selectedHomeLayout }
+          : {}),
+        ...(patch.minimalMode !== undefined ? { minimalMode: patch.minimalMode } : {}),
+        ...(patch.hiddenEntries !== undefined ? { hiddenEntries: [...patch.hiddenEntries] } : {}),
+        ...(patch.sectionOrder !== undefined ? { sectionOrder: patch.sectionOrder } : {}),
+        ...(patch.itemOrder !== undefined ? { itemOrder: patch.itemOrder } : {}),
+      }),
+    setMinimalMode: (surface, expectedRevision, minimalMode) =>
+      invokeExtensionHost('extension.homePrefs.setMinimalMode', {
+        surface,
+        expectedRevision,
+        minimalMode,
+      }),
     resetDefault: (surface, expectedRevision) =>
       invokeExtensionHost('extension.homePrefs.resetDefault', {
         surface,

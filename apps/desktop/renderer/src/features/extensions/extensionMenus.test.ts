@@ -317,6 +317,112 @@ test('ExtensionTitlebarMenu omits on macOS and empty catalog, renders on non-mac
   const previews = projectExtensionMenuPreviews(entries);
   assert.equal(previews.get(entries[0]!.installationId)?.length, 1);
   assert.equal(previews.get(entries[0]!.installationId)?.[0]?.commands[0]?.title, 'Command 01');
+
+  // Minimal mode hides titlebar menu completely
+  const minimalPrefs = {
+    surface: 'code' as const,
+    revision: 1,
+    selectedHomeLayout: null,
+    minimalMode: true,
+    hiddenEntries: [],
+    sectionOrder: { homeSections: [], applicationMenus: [] },
+    itemOrder: { homeSections: [], applicationMenus: [] },
+  };
+  const minimalHtml = renderToStaticMarkup(
+    createElement(
+      I18nProvider,
+      null,
+      createElement(ExtensionTitlebarMenu, {
+        isMac: false,
+        uiCatalog: entries,
+        surface: 'code',
+        eligible: true,
+        surfacePrefs: minimalPrefs,
+        open: true,
+        onOpenChange: () => undefined,
+        onSelectCommand: () => undefined,
+      }),
+    ),
+  );
+  assert.equal(minimalHtml, '');
+
+  // Dispatch guard rejects when minimalMode is true or command is hidden in applicationMenus
+  const guard = new ExtensionMenuDispatchGuard();
+  const inserted: string[] = [];
+  const resMinimal = guard.consumeDispatch(
+    {
+      dispatchId: 'aaaa0000-0000-4000-8000-000000000001',
+      menuRevision: 1,
+      installationId: entries[0]!.installationId,
+      installedAt: entries[0]!.installedAt,
+      commandId: 'cmd-01',
+      expectedContextGeneration: 1,
+      expectedSurface: 'code',
+      expectedSessionId: null,
+    },
+    {
+      getLiveState: () => ({
+        contextGeneration: 1,
+        windowFocused: true,
+        eligible: true,
+        surface: 'code',
+        sessionId: null,
+        projectRoot: '/repo',
+      }),
+      getCatalog: () => ({ uiCatalog: entries, error: null }),
+      getSurfacePrefs: () => minimalPrefs,
+      onInsertTemplate: (text) => {
+        inserted.push(text);
+        return true;
+      },
+    },
+  );
+  assert.equal(resMinimal.ok, false);
+  assert.equal(inserted.length, 0);
+
+  const hiddenPrefs = {
+    ...minimalPrefs,
+    minimalMode: false,
+    hiddenEntries: [
+      {
+        placement: 'applicationMenus' as const,
+        installationId: entries[0]!.installationId,
+        contributionKind: 'menuItem' as const,
+        localId: 'grp-01',
+        commandId: 'cmd-01',
+      },
+    ],
+  };
+  const resHidden = guard.consumeDispatch(
+    {
+      dispatchId: 'aaaa0000-0000-4000-8000-000000000002',
+      menuRevision: 1,
+      installationId: entries[0]!.installationId,
+      installedAt: entries[0]!.installedAt,
+      commandId: 'cmd-01',
+      expectedContextGeneration: 1,
+      expectedSurface: 'code',
+      expectedSessionId: null,
+    },
+    {
+      getLiveState: () => ({
+        contextGeneration: 1,
+        windowFocused: true,
+        eligible: true,
+        surface: 'code',
+        sessionId: null,
+        projectRoot: '/repo',
+      }),
+      getCatalog: () => ({ uiCatalog: entries, error: null }),
+      getSurfacePrefs: () => hiddenPrefs,
+      onInsertTemplate: (text) => {
+        inserted.push(text);
+        return true;
+      },
+    },
+  );
+  assert.equal(resHidden.ok, false);
+  assert.equal(inserted.length, 0);
 });
 
 test(

@@ -29,6 +29,7 @@ import {
 } from 'lucide-react';
 import type {
   SpaceExtensionCommandIconT,
+  SpaceExtensionSurfaceHomePrefsT,
   SpaceExtensionUiCatalogEntryT,
   Surface,
 } from '@kodax-space/space-ipc-schema';
@@ -321,6 +322,7 @@ function useDismissMenu(
 interface ExtensionQuickActionsBarProps {
   readonly uiCatalog: readonly SpaceExtensionUiCatalogEntryT[];
   readonly surface: Surface;
+  readonly surfacePrefs?: SpaceExtensionSurfaceHomePrefsT | null;
   readonly onInsertTemplate: (text: string, action: ProjectedQuickAction) => void;
   readonly compact?: boolean;
   readonly maxVisible?: number;
@@ -330,6 +332,7 @@ interface ExtensionQuickActionsBarProps {
 export function ExtensionQuickActionsBar({
   uiCatalog,
   surface,
+  surfacePrefs: explicitSurfacePrefs,
   onInsertTemplate,
   compact = false,
   maxVisible = DEFAULT_MAX_VISIBLE_QUICK_ACTIONS,
@@ -338,6 +341,10 @@ export function ExtensionQuickActionsBar({
   const { t } = useI18n();
   const [menuOpen, setMenuOpen] = useState(false);
   const spaceExtensions = useOptionalSpaceExtensions();
+  const surfacePrefs =
+    explicitSurfacePrefs !== undefined
+      ? explicitSurfacePrefs
+      : (spaceExtensions?.homePrefsSnapshot.prefs[surface] ?? null);
   const skills = useSkillStatus();
   const extensionsRef = useRef(spaceExtensions);
   extensionsRef.current = spaceExtensions;
@@ -347,18 +354,18 @@ export function ExtensionQuickActionsBar({
   const rowRef = useRef<HTMLDivElement | null>(null);
   const moreButtonRef = useRef<HTMLButtonElement | null>(null);
 
-  const hasEntries = uiCatalog.length > 0;
+  const hasEntries = uiCatalog.length > 0 && !surfacePrefs?.minimalMode;
   const containerWidth = useContainerWidth(rootRef, hasEntries);
   const baseCap = compact ? 0 : computeVisibleQuickActionCount(containerWidth, maxVisible);
   const catalogSignature = useMemo(
     () =>
-      `${surface}:${compact ? 1 : 0}:${containerWidth ?? -1}:${uiCatalog.map((e) => `${e.installationId}:${e.commands.length}`).join(',')}`,
-    [surface, compact, containerWidth, uiCatalog],
+      `${surface}:${compact ? 1 : 0}:${containerWidth ?? -1}:${surfacePrefs?.revision ?? 0}:${uiCatalog.map((e) => `${e.installationId}:${e.commands.length}`).join(',')}`,
+    [surface, compact, containerWidth, surfacePrefs?.revision, uiCatalog],
   );
   const fittedCap = useFittedQuickActionCount(rowRef, baseCap, catalogSignature);
   const projection = useMemo(
-    () => projectQuickActions(uiCatalog, surface, fittedCap),
-    [uiCatalog, surface, fittedCap],
+    () => projectQuickActions(uiCatalog, surface, fittedCap, surfacePrefs),
+    [uiCatalog, surface, fittedCap, surfacePrefs],
   );
 
   useDismissMenu(rootRef, moreButtonRef, menuOpen, () => setMenuOpen(false));
@@ -372,6 +379,14 @@ export function ExtensionQuickActionsBar({
   const triggerAction = (command: ProjectedQuickAction, placement: QuickBarPlacement): void => {
     setMenuOpen(false);
     if (disabled) return;
+    const liveSurfacePrefs =
+      explicitSurfacePrefs !== undefined
+        ? explicitSurfacePrefs
+        : extensionsRef.current?.homePrefs.getSnapshot().prefs[surface];
+    if (liveSurfacePrefs?.minimalMode) {
+      pushToast(t('extensions.quickActionUnavailable'), 'warning', 3500);
+      return;
+    }
     dispatchExtensionCommand({
       getCatalog: () =>
         extensionsRef.current?.catalog.getSnapshot() ?? { uiCatalog: uiCatalogRef.current },

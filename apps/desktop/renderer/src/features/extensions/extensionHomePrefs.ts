@@ -1,10 +1,27 @@
-import type {
-  PushPayload,
-  SpaceExtensionHomePrefsSnapshotT,
-  SpaceExtensionSelectedHomeLayoutT,
-  SpaceExtensionSurfaceHomePrefsT,
-  Surface,
+import {
+  createEmptyHomePrefsSnapshot,
+  type PushPayload,
+  type SpaceExtensionHiddenEntryT,
+  type SpaceExtensionHomePrefsSnapshotT,
+  type SpaceExtensionItemOrderT,
+  type SpaceExtensionSectionOrderT,
+  type SpaceExtensionSelectedHomeLayoutT,
+  type SpaceExtensionSurfaceHomePrefsT,
+  type Surface,
 } from '@kodax-space/space-ipc-schema';
+
+export interface HomePrefsSurfaceUpdatePatch {
+  readonly selectedHomeLayout?: SpaceExtensionSelectedHomeLayoutT | null;
+  readonly minimalMode?: boolean;
+  readonly hiddenEntries?: SpaceExtensionHiddenEntryT[];
+  readonly sectionOrder?: SpaceExtensionSectionOrderT;
+  readonly itemOrder?: SpaceExtensionItemOrderT;
+}
+
+export interface HomePrefsMutationResponse {
+  readonly surfacePrefs: SpaceExtensionSurfaceHomePrefsT;
+  readonly prefs: SpaceExtensionHomePrefsSnapshotT;
+}
 
 export interface HomePrefsApi {
   get(): Promise<SpaceExtensionHomePrefsSnapshotT>;
@@ -12,17 +29,18 @@ export interface HomePrefsApi {
     surface: Surface,
     expectedRevision: number,
     selectedHomeLayout: SpaceExtensionSelectedHomeLayoutT | null,
-  ): Promise<{
-    readonly surfacePrefs: SpaceExtensionSurfaceHomePrefsT;
-    readonly prefs: SpaceExtensionHomePrefsSnapshotT;
-  }>;
-  resetDefault(
+  ): Promise<HomePrefsMutationResponse>;
+  update(
     surface: Surface,
     expectedRevision: number,
-  ): Promise<{
-    readonly surfacePrefs: SpaceExtensionSurfaceHomePrefsT;
-    readonly prefs: SpaceExtensionHomePrefsSnapshotT;
-  }>;
+    patch: HomePrefsSurfaceUpdatePatch,
+  ): Promise<HomePrefsMutationResponse>;
+  setMinimalMode(
+    surface: Surface,
+    expectedRevision: number,
+    minimalMode: boolean,
+  ): Promise<HomePrefsMutationResponse>;
+  resetDefault(surface: Surface, expectedRevision: number): Promise<HomePrefsMutationResponse>;
   subscribe(listener: (payload: PushPayload<'extension.homePrefs.changed'>) => void): () => void;
 }
 
@@ -32,13 +50,42 @@ export interface HomePrefsStoreSnapshot {
   readonly error: string | null;
 }
 
-export const EMPTY_HOME_PREFS: SpaceExtensionHomePrefsSnapshotT = {
-  code: { surface: 'code', revision: 0, selectedHomeLayout: null },
-  partner: { surface: 'partner', revision: 0, selectedHomeLayout: null },
-};
+export const EMPTY_HOME_PREFS: SpaceExtensionHomePrefsSnapshotT = createEmptyHomePrefsSnapshot();
+
+export function isHomePrefsConflictError(error: unknown): boolean {
+  if (typeof error === 'object' && error !== null) {
+    const candidate = error as { readonly code?: unknown; readonly message?: unknown };
+    if (candidate.code === 'REVISION_CONFLICT') return true;
+    if (typeof candidate.message === 'string' && /revision conflict/i.test(candidate.message)) {
+      return true;
+    }
+  }
+  return typeof error === 'string' && /revision conflict/i.test(error);
+}
+
+function normalizeSurfacePrefs(
+  surface: Surface,
+  raw: Partial<SpaceExtensionSurfaceHomePrefsT> | undefined,
+): SpaceExtensionSurfaceHomePrefsT {
+  return {
+    surface,
+    revision: raw?.revision ?? 0,
+    selectedHomeLayout: raw?.selectedHomeLayout ?? null,
+    minimalMode: raw?.minimalMode ?? false,
+    hiddenEntries: raw?.hiddenEntries ?? [],
+    sectionOrder: {
+      homeSections: raw?.sectionOrder?.homeSections ?? [],
+      applicationMenus: raw?.sectionOrder?.applicationMenus ?? [],
+    },
+    itemOrder: {
+      homeSections: raw?.itemOrder?.homeSections ?? [],
+      applicationMenus: raw?.itemOrder?.applicationMenus ?? [],
+    },
+  };
+}
 
 /**
- * Renderer store for per-surface home preferences.
+ * Renderer store for per-surface home & menu preferences.
  * Ignores stale out-of-order push notifications and refreshes automatically after conflict errors.
  */
 export function createHomePrefsStore(api: HomePrefsApi) {
@@ -58,16 +105,17 @@ export function createHomePrefsStore(api: HomePrefsApi) {
   const mergeIncoming = (
     incoming: SpaceExtensionHomePrefsSnapshotT,
     forceAll = false,
-  ): SpaceExtensionHomePrefsSnapshotT => ({
-    code:
-      forceAll || incoming.code.revision >= snapshot.prefs.code.revision
-        ? incoming.code
-        : snapshot.prefs.code,
-    partner:
-      forceAll || incoming.partner.revision >= snapshot.prefs.partner.revision
-        ? incoming.partner
-        : snapshot.prefs.partner,
-  });
+  ): SpaceExtensionHomePrefsSnapshotT => {
+    const nextCode = normalizeSurfacePrefs('code', incoming.code);
+    const nextPartner = normalizeSurfacePrefs('partner', incoming.partner);
+    return {
+      code: forceAll || nextCode.revision >= snapshot.prefs.code.revision ? nextCode : snapshot.prefs.code,
+      partner:
+        forceAll || nextPartner.revision >= snapshot.prefs.partner.revision
+          ? nextPartner
+          : snapshot.prefs.partner,
+    };
+  };
 
   const refresh = async (): Promise<void> => {
     const seq = ++loadSeq;
@@ -82,6 +130,23 @@ export function createHomePrefsStore(api: HomePrefsApi) {
         loading: false,
         error: error instanceof Error ? error.message : String(error),
       });
+    }
+  };
+
+  const runMutation = async (
+    mutate: () => Promise<HomePrefsMutationResponse>,
+  ): Promise<SpaceExtensionSurfaceHomePrefsT> => {
+    try {
+      const result = await mutate();
+      publish({
+        prefs: mergeIncoming(result.prefs, false),
+        loading: false,
+        error: null,
+      });
+      return result.surfacePrefs;
+    } catch (error) {
+      await refresh();
+      throw error;
     }
   };
 
@@ -109,38 +174,30 @@ export function createHomePrefsStore(api: HomePrefsApi) {
       };
     },
     refresh,
-    applyLayout: async (
+    applyLayout: (
       surface: Surface,
       selectedHomeLayout: SpaceExtensionSelectedHomeLayoutT | null,
     ): Promise<SpaceExtensionSurfaceHomePrefsT> => {
       const expectedRevision = snapshot.prefs[surface].revision;
-      try {
-        const result = await api.set(surface, expectedRevision, selectedHomeLayout);
-        publish({
-          prefs: mergeIncoming(result.prefs, false),
-          loading: false,
-          error: null,
-        });
-        return result.surfacePrefs;
-      } catch (error) {
-        await refresh();
-        throw error;
-      }
+      return runMutation(() => api.set(surface, expectedRevision, selectedHomeLayout));
     },
-    resetDefault: async (surface: Surface): Promise<SpaceExtensionSurfaceHomePrefsT> => {
+    updateSurface: (
+      surface: Surface,
+      patch: HomePrefsSurfaceUpdatePatch,
+    ): Promise<SpaceExtensionSurfaceHomePrefsT> => {
       const expectedRevision = snapshot.prefs[surface].revision;
-      try {
-        const result = await api.resetDefault(surface, expectedRevision);
-        publish({
-          prefs: mergeIncoming(result.prefs, false),
-          loading: false,
-          error: null,
-        });
-        return result.surfacePrefs;
-      } catch (error) {
-        await refresh();
-        throw error;
-      }
+      return runMutation(() => api.update(surface, expectedRevision, patch));
+    },
+    setMinimalMode: (
+      surface: Surface,
+      minimalMode: boolean,
+    ): Promise<SpaceExtensionSurfaceHomePrefsT> => {
+      const expectedRevision = snapshot.prefs[surface].revision;
+      return runMutation(() => api.setMinimalMode(surface, expectedRevision, minimalMode));
+    },
+    resetDefault: (surface: Surface): Promise<SpaceExtensionSurfaceHomePrefsT> => {
+      const expectedRevision = snapshot.prefs[surface].revision;
+      return runMutation(() => api.resetDefault(surface, expectedRevision));
     },
   };
 }

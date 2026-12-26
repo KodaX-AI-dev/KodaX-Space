@@ -1433,6 +1433,86 @@ export const spaceExtensionsProposalUpdatedChannel = {
   payload: proposalsPayload,
 } as const;
 
+export const spaceExtensionPlacementSchema = z.enum([
+  'homeSections',
+  'applicationMenus',
+  'composerQuickActions',
+  'composerMenus',
+  'commandPalette',
+]);
+export type SpaceExtensionPlacementT = z.infer<typeof spaceExtensionPlacementSchema>;
+
+export const spaceExtensionContributionKindSchema = z.enum([
+  'section',
+  'card',
+  'menuGroup',
+  'menuItem',
+]);
+export type SpaceExtensionContributionKindT = z.infer<typeof spaceExtensionContributionKindSchema>;
+
+export const spaceExtensionHiddenEntrySchema = z
+  .object({
+    placement: spaceExtensionPlacementSchema,
+    installationId: z.string().uuid(),
+    contributionKind: spaceExtensionContributionKindSchema,
+    localId: spaceExtensionLocalIdSchema,
+    commandId: spaceExtensionLocalIdSchema.optional(),
+  })
+  .strict()
+  .superRefine((entry, ctx) => {
+    const needsCommand = entry.contributionKind === 'card' || entry.contributionKind === 'menuItem';
+    if (needsCommand && !entry.commandId) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `${entry.contributionKind} hidden entry requires commandId`,
+        path: ['commandId'],
+      });
+    }
+    if (!needsCommand && entry.commandId !== undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `${entry.contributionKind} hidden entry must not include commandId`,
+        path: ['commandId'],
+      });
+    }
+  });
+export type SpaceExtensionHiddenEntryT = z.infer<typeof spaceExtensionHiddenEntrySchema>;
+
+export const spaceExtensionSectionOrderEntrySchema = z
+  .object({
+    installationId: z.string().uuid(),
+    localId: spaceExtensionLocalIdSchema,
+  })
+  .strict();
+export type SpaceExtensionSectionOrderEntryT = z.infer<
+  typeof spaceExtensionSectionOrderEntrySchema
+>;
+
+export const spaceExtensionItemOrderEntrySchema = z
+  .object({
+    installationId: z.string().uuid(),
+    localId: spaceExtensionLocalIdSchema,
+    commandId: spaceExtensionLocalIdSchema,
+  })
+  .strict();
+export type SpaceExtensionItemOrderEntryT = z.infer<typeof spaceExtensionItemOrderEntrySchema>;
+
+export const spaceExtensionSectionOrderSchema = z
+  .object({
+    homeSections: z.array(spaceExtensionSectionOrderEntrySchema).max(128).default([]),
+    applicationMenus: z.array(spaceExtensionSectionOrderEntrySchema).max(128).default([]),
+  })
+  .strict();
+export type SpaceExtensionSectionOrderT = z.infer<typeof spaceExtensionSectionOrderSchema>;
+
+export const spaceExtensionItemOrderSchema = z
+  .object({
+    homeSections: z.array(spaceExtensionItemOrderEntrySchema).max(512).default([]),
+    applicationMenus: z.array(spaceExtensionItemOrderEntrySchema).max(512).default([]),
+  })
+  .strict();
+export type SpaceExtensionItemOrderT = z.infer<typeof spaceExtensionItemOrderSchema>;
+
 export const spaceExtensionSelectedHomeLayoutSchema = z
   .object({
     installationId: z.string().uuid(),
@@ -1445,11 +1525,25 @@ export type SpaceExtensionSelectedHomeLayoutT = z.infer<
   typeof spaceExtensionSelectedHomeLayoutSchema
 >;
 
+const emptySectionOrder = (): SpaceExtensionSectionOrderT => ({
+  homeSections: [],
+  applicationMenus: [],
+});
+
+const emptyItemOrder = (): SpaceExtensionItemOrderT => ({
+  homeSections: [],
+  applicationMenus: [],
+});
+
 export const spaceExtensionSurfaceHomePrefsSchema = z
   .object({
     surface: z.enum(['code', 'partner']),
     revision: z.number().int().nonnegative(),
     selectedHomeLayout: spaceExtensionSelectedHomeLayoutSchema.nullable(),
+    minimalMode: z.boolean().default(false),
+    hiddenEntries: z.array(spaceExtensionHiddenEntrySchema).max(256).default([]),
+    sectionOrder: spaceExtensionSectionOrderSchema.default(emptySectionOrder),
+    itemOrder: spaceExtensionItemOrderSchema.default(emptyItemOrder),
   })
   .strict();
 export type SpaceExtensionSurfaceHomePrefsT = z.infer<
@@ -1466,6 +1560,27 @@ export type SpaceExtensionHomePrefsSnapshotT = z.infer<
   typeof spaceExtensionHomePrefsSnapshotSchema
 >;
 
+export function createEmptySurfaceHomePrefs(
+  surface: 'code' | 'partner',
+): SpaceExtensionSurfaceHomePrefsT {
+  return {
+    surface,
+    revision: 0,
+    selectedHomeLayout: null,
+    minimalMode: false,
+    hiddenEntries: [],
+    sectionOrder: emptySectionOrder(),
+    itemOrder: emptyItemOrder(),
+  };
+}
+
+export function createEmptyHomePrefsSnapshot(): SpaceExtensionHomePrefsSnapshotT {
+  return {
+    code: createEmptySurfaceHomePrefs('code'),
+    partner: createEmptySurfaceHomePrefs('partner'),
+  };
+}
+
 export const extensionHomePrefsGetChannel = {
   name: 'extension.homePrefs.get',
   direction: 'invoke',
@@ -1481,6 +1596,49 @@ export const extensionHomePrefsSetChannel = {
       surface: z.enum(['code', 'partner']),
       expectedRevision: z.number().int().nonnegative(),
       selectedHomeLayout: spaceExtensionSelectedHomeLayoutSchema.nullable(),
+    })
+    .strict(),
+  output: z
+    .object({
+      surfacePrefs: spaceExtensionSurfaceHomePrefsSchema,
+      prefs: spaceExtensionHomePrefsSnapshotSchema,
+    })
+    .strict(),
+} as const;
+
+export const extensionHomePrefsUpdateInputSchema = z
+  .object({
+    surface: z.enum(['code', 'partner']),
+    expectedRevision: z.number().int().nonnegative(),
+    selectedHomeLayout: spaceExtensionSelectedHomeLayoutSchema.nullable().optional(),
+    minimalMode: z.boolean().optional(),
+    hiddenEntries: z.array(spaceExtensionHiddenEntrySchema).max(256).optional(),
+    sectionOrder: spaceExtensionSectionOrderSchema.optional(),
+    itemOrder: spaceExtensionItemOrderSchema.optional(),
+  })
+  .strict();
+export type ExtensionHomePrefsUpdateInputT = z.infer<typeof extensionHomePrefsUpdateInputSchema>;
+
+export const extensionHomePrefsUpdateChannel = {
+  name: 'extension.homePrefs.update',
+  direction: 'invoke',
+  input: extensionHomePrefsUpdateInputSchema,
+  output: z
+    .object({
+      surfacePrefs: spaceExtensionSurfaceHomePrefsSchema,
+      prefs: spaceExtensionHomePrefsSnapshotSchema,
+    })
+    .strict(),
+} as const;
+
+export const extensionHomePrefsSetMinimalModeChannel = {
+  name: 'extension.homePrefs.setMinimalMode',
+  direction: 'invoke',
+  input: z
+    .object({
+      surface: z.enum(['code', 'partner']),
+      expectedRevision: z.number().int().nonnegative(),
+      minimalMode: z.boolean(),
     })
     .strict(),
   output: z

@@ -1,4 +1,6 @@
 import type {
+  SpaceExtensionHiddenEntryT,
+  SpaceExtensionSurfaceHomePrefsT,
   SpaceExtensionUiCatalogEntryT,
   Surface,
 } from '@kodax-space/space-ipc-schema';
@@ -62,11 +64,81 @@ export function triggerQuickAction(
   return true;
 }
 
+function isQuickActionHidden(
+  hiddenEntries: readonly SpaceExtensionHiddenEntryT[] | undefined,
+  installationId: string,
+  commandId: string,
+): boolean {
+  if (!hiddenEntries) return false;
+  return hiddenEntries.some(
+    (entry) =>
+      entry.placement === 'composerQuickActions' &&
+      entry.installationId === installationId &&
+      entry.commandId === commandId,
+  );
+}
+
+function isComposerMenuGroupHidden(
+  hiddenEntries: readonly SpaceExtensionHiddenEntryT[] | undefined,
+  installationId: string,
+  menuId: string,
+): boolean {
+  if (!hiddenEntries) return false;
+  return hiddenEntries.some(
+    (entry) =>
+      entry.placement === 'composerMenus' &&
+      entry.contributionKind === 'menuGroup' &&
+      entry.installationId === installationId &&
+      entry.localId === menuId,
+  );
+}
+
+function isComposerMenuItemHidden(
+  hiddenEntries: readonly SpaceExtensionHiddenEntryT[] | undefined,
+  installationId: string,
+  menuId: string,
+  commandId: string,
+): boolean {
+  if (!hiddenEntries) return false;
+  return hiddenEntries.some(
+    (entry) =>
+      entry.placement === 'composerMenus' &&
+      entry.contributionKind === 'menuItem' &&
+      entry.installationId === installationId &&
+      entry.localId === menuId &&
+      entry.commandId === commandId,
+  );
+}
+
+function isPaletteCommandHidden(
+  hiddenEntries: readonly SpaceExtensionHiddenEntryT[] | undefined,
+  installationId: string,
+  commandId: string,
+): boolean {
+  if (!hiddenEntries) return false;
+  return hiddenEntries.some(
+    (entry) =>
+      entry.placement === 'commandPalette' &&
+      entry.installationId === installationId &&
+      entry.commandId === commandId,
+  );
+}
+
 export function projectQuickActions(
   uiCatalog: readonly SpaceExtensionUiCatalogEntryT[],
   surface: Surface,
   maxVisible = DEFAULT_MAX_VISIBLE_QUICK_ACTIONS,
+  surfacePrefs?: SpaceExtensionSurfaceHomePrefsT | null,
 ): QuickActionsProjection {
+  if (surfacePrefs?.minimalMode) {
+    return {
+      hasAny: false,
+      primaryActions: [],
+      overflowActions: [],
+      menus: [],
+    };
+  }
+  const hiddenEntries = surfacePrefs?.hiddenEntries;
   const sorted = sortUiCatalogEntries(uiCatalog);
 
   const allQuickActions: ProjectedQuickAction[] = [];
@@ -76,14 +148,17 @@ export function projectQuickActions(
     const commandMap = projectEntryCommands(entry, surface);
 
     for (const contrib of entry.contributes.composerQuickActions) {
+      if (isQuickActionHidden(hiddenEntries, entry.installationId, contrib.command)) continue;
       const cmd = commandMap.get(contrib.command);
       if (cmd && matchesExtensionSurface(contrib.surfaces, surface)) allQuickActions.push(cmd);
     }
 
     for (const menu of entry.contributes.composerMenus) {
       if (!matchesExtensionSurface(menu.surfaces, surface)) continue;
+      if (isComposerMenuGroupHidden(hiddenEntries, entry.installationId, menu.id)) continue;
       const menuCommands: ProjectedQuickAction[] = [];
       for (const cmdId of menu.commands) {
+        if (isComposerMenuItemHidden(hiddenEntries, entry.installationId, menu.id, cmdId)) continue;
         const cmd = commandMap.get(cmdId);
         if (cmd) menuCommands.push(cmd);
       }
@@ -146,6 +221,8 @@ export function applyDraftTemplateInsertion(
 export interface BuildExtensionPaletteCommandsOptions {
   readonly uiCatalog: readonly SpaceExtensionUiCatalogEntryT[];
   readonly surface: Surface;
+  readonly surfacePrefs?: SpaceExtensionSurfaceHomePrefsT | null;
+  readonly getLiveSurfacePrefs?: () => SpaceExtensionSurfaceHomePrefsT | null | undefined;
   readonly getLiveCatalog?: () => ExtensionCommandCatalogSource | null | undefined;
   readonly isStillActive?: (installationId: string, installedAt: number) => boolean;
   readonly onInsertTemplate: (text: string) => void;
@@ -158,12 +235,15 @@ export interface BuildExtensionPaletteCommandsOptions {
 export function buildExtensionPaletteCommands(
   options: BuildExtensionPaletteCommandsOptions,
 ): readonly CommandItem[] {
+  if (options.surfacePrefs?.minimalMode) return [];
+  const hiddenEntries = options.surfacePrefs?.hiddenEntries;
   const sorted = sortUiCatalogEntries(options.uiCatalog);
 
   const items: CommandItem[] = [];
   for (const entry of sorted) {
     const commandMap = projectEntryCommands(entry, options.surface);
     for (const contrib of entry.contributes.commandPalette) {
+      if (isPaletteCommandHidden(hiddenEntries, entry.installationId, contrib.command)) continue;
       const cmd = commandMap.get(contrib.command);
       if (!cmd || !matchesExtensionSurface(contrib.surfaces, options.surface)) continue;
       const { qualifiedId } = cmd;
@@ -180,6 +260,14 @@ export function buildExtensionPaletteCommands(
           `${cmd.title} ${cmd.description ?? ''} ${entry.extensionName} ${qualifiedId}`.trim(),
         onPick: () => {
           options.close();
+          const livePrefs = options.getLiveSurfacePrefs?.();
+          if (
+            livePrefs?.minimalMode ||
+            isPaletteCommandHidden(livePrefs?.hiddenEntries, entry.installationId, contrib.command)
+          ) {
+            options.onUnavailable();
+            return;
+          }
           if (
             options.isStillActive &&
             !options.isStillActive(entry.installationId, entry.installedAt)

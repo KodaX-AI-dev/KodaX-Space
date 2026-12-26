@@ -2670,13 +2670,15 @@ export function BottomBar(): JSX.Element {
       <ComposerRunLifecycleBar />
 
       {(currentSurface === 'partner' && hasPartnerCapabilities) ||
-      (spaceExtensions?.snapshot.uiCatalog.length ?? 0) > 0 ? (
+      ((spaceExtensions?.snapshot.uiCatalog.length ?? 0) > 0 &&
+        !spaceExtensions?.homePrefsSnapshot.prefs[currentSurface].minimalMode) ? (
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           {currentSurface === 'partner' && <PartnerCapabilityBar onInsertDraft={insertAtCaret} />}
           {spaceExtensions && (
             <ExtensionQuickActionsBar
               uiCatalog={spaceExtensions.snapshot.uiCatalog}
               surface={currentSurface}
+              surfacePrefs={spaceExtensions.homePrefsSnapshot.prefs[currentSurface]}
               compact={currentSurface === 'partner' && hasPartnerCapabilities}
               onInsertTemplate={(text) => insertDraftTemplate(text)}
             />

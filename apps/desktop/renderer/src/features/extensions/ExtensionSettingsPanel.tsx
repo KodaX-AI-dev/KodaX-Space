@@ -15,7 +15,11 @@ import { requestConfirm } from '../../store/confirmStore.js';
 import { pushToast } from '../../store/toastStore.js';
 import { invokeExtensionHost, useSpaceExtensions } from './SpaceExtensionsProvider.js';
 import type { ExtensionCatalogSnapshot } from './extensionCatalog.js';
-import { EMPTY_HOME_PREFS } from './extensionHomePrefs.js';
+import {
+  EMPTY_HOME_PREFS,
+  isHomePrefsConflictError,
+  type HomePrefsSurfaceUpdatePatch,
+} from './extensionHomePrefs.js';
 import { projectHomeLayoutOptions, type ProjectedHomeLayoutOption } from './extensionHome.js';
 import {
   ExtensionApplicationMenuPreview,
@@ -23,6 +27,7 @@ import {
   ExtensionHomeLayoutPreview,
   HomeLayoutSummaryCard,
 } from './ExtensionHomeLayoutSettings.js';
+import { ExtensionOrganizeSettings } from './ExtensionOrganizeSettings.js';
 import {
   projectExtensionMenuPreviews,
   type ExtensionMenuPreviewGroup,
@@ -41,6 +46,7 @@ interface ExtensionSettingsContentProps {
   readonly homePrefs?: SpaceExtensionHomePrefsSnapshotT;
   readonly busy: string | null;
   readonly actionError: string | null;
+  readonly conflictNotice?: string | null;
   readonly onInstall: () => void;
   readonly onCreateWithAi?: () => void;
   readonly onEditWithAi?: (extension: SpaceExtensionT) => void;
@@ -53,6 +59,8 @@ interface ExtensionSettingsContentProps {
     title: string,
   ) => void;
   readonly onResetHomeDefault?: (surface: Surface) => void;
+  readonly onSetMinimalMode?: (surface: Surface, minimalMode: boolean) => void;
+  readonly onUpdateSurfacePrefs?: (surface: Surface, patch: HomePrefsSurfaceUpdatePatch) => void;
 }
 
 type SkillDeclaration = NonNullable<SpaceExtensionT['skillBindings']>[number];
@@ -134,15 +142,21 @@ export function ExtensionSettingsPanel({
   const { catalog, snapshot, homePrefs, homePrefsSnapshot } = useSpaceExtensions();
   const [busy, setBusy] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [conflictNotice, setConflictNotice] = useState<string | null>(null);
 
   async function run(id: string, action: () => Promise<unknown>): Promise<void> {
     if (busy) return;
     setBusy(id);
     setActionError(null);
+    setConflictNotice(null);
     try {
       await action();
     } catch (error) {
-      setActionError(error instanceof Error ? error.message : String(error));
+      if (isHomePrefsConflictError(error)) {
+        setConflictNotice(t('extensions.home.conflictNotice'));
+      } else {
+        setActionError(error instanceof Error ? error.message : String(error));
+      }
     } finally {
       setBusy(null);
     }
@@ -200,6 +214,7 @@ export function ExtensionSettingsPanel({
         homePrefs={homePrefsSnapshot.prefs}
         busy={busy}
         actionError={actionError ?? homePrefsSnapshot.error}
+        conflictNotice={conflictNotice}
         onInstall={() => void run('install', installWithConfirmation)}
         onCreateWithAi={() =>
           launchExtensionAuthoringFlow(buildCreateExtensionPrompt(t), { onCloseSettings })
@@ -250,6 +265,32 @@ export function ExtensionSettingsPanel({
               'info',
               2500,
             );
+          })
+        }
+        onSetMinimalMode={(surface, minimalMode) =>
+          void run(`minimal:${surface}:${minimalMode ? 1 : 0}`, async () => {
+            await homePrefs.setMinimalMode(surface, minimalMode);
+            pushToast(
+              t(
+                minimalMode
+                  ? 'extensions.home.minimalEnabledDone'
+                  : 'extensions.home.minimalDisabledDone',
+                {
+                  surface: t(
+                    surface === 'code'
+                      ? 'extensions.home.surfaceCode'
+                      : 'extensions.home.surfacePartner',
+                  ),
+                },
+              ),
+              'info',
+              2500,
+            );
+          })
+        }
+        onUpdateSurfacePrefs={(surface, patch) =>
+          void run(`organize:${surface}`, async () => {
+            await homePrefs.updateSurface(surface, patch);
           })
         }
       />
@@ -490,6 +531,7 @@ export function ExtensionSettingsContent({
   homePrefs = EMPTY_HOME_PREFS,
   busy,
   actionError,
+  conflictNotice,
   onInstall,
   onCreateWithAi,
   onEditWithAi,
@@ -498,6 +540,8 @@ export function ExtensionSettingsContent({
   onUninstall,
   onApplyHomeLayout,
   onResetHomeDefault,
+  onSetMinimalMode,
+  onUpdateSurfacePrefs,
 }: ExtensionSettingsContentProps): JSX.Element {
   const { t } = useI18n();
   const [previewKey, setPreviewKey] = useState<string | null>(null);
@@ -539,6 +583,15 @@ export function ExtensionSettingsContent({
         onInstall={onInstall}
         onCreateWithAi={onCreateWithAi}
       />
+      {conflictNotice && (
+        <div
+          role="alert"
+          data-testid="home-prefs-conflict-notice"
+          className="rounded-lg border border-warn/40 bg-warn/10 p-3 text-xs text-warn"
+        >
+          {conflictNotice}
+        </div>
+      )}
       {error && (
         <div role="alert" className="rounded-lg border border-danger/30 bg-danger/5 p-3 text-xs text-danger">
           {error}
@@ -550,6 +603,15 @@ export function ExtensionSettingsContent({
           prefs={homePrefs}
           busy={busy}
           onResetDefault={onResetHomeDefault}
+          onSetMinimalMode={onSetMinimalMode}
+        />
+      )}
+      {onUpdateSurfacePrefs && (
+        <ExtensionOrganizeSettings
+          uiCatalog={snapshot.uiCatalog}
+          prefs={homePrefs}
+          busy={busy}
+          onUpdateSurfacePrefs={onUpdateSurfacePrefs}
         />
       )}
       {previewOption && onApplyHomeLayout && (

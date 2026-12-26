@@ -619,3 +619,154 @@ test('brand image data URL is projected only to layouts declaring hero.image and
   assert.equal(duringIme.hero, null);
   assert.equal(duringIme.activeLayout, null);
 });
+
+test('projectHomeSections and resolveHomeComposition enforce minimalMode > hiddenEntries > user order > declaration order, same-title isolation, and featured-section hiding', () => {
+  const basePrefs = {
+    surface: 'partner' as const,
+    revision: 1,
+    selectedHomeLayout: null,
+    minimalMode: false,
+    hiddenEntries: [] as Array<{
+      placement: 'homeSections' | 'applicationMenus' | 'composerQuickActions' | 'composerMenus' | 'commandPalette';
+      installationId: string;
+      contributionKind: 'section' | 'card' | 'menuGroup' | 'menuItem';
+      localId: string;
+      commandId?: string;
+    }>,
+    sectionOrder: {
+      homeSections: [] as Array<{ installationId: string; localId: string }>,
+      applicationMenus: [] as Array<{ installationId: string; localId: string }>,
+    },
+    itemOrder: {
+      homeSections: [] as Array<{ installationId: string; localId: string; commandId: string }>,
+      applicationMenus: [] as Array<{ installationId: string; localId: string; commandId: string }>,
+    },
+  };
+
+  // 1. User sectionOrder and itemOrder override pack declaration order; hiding takes precedence over ordering;
+  //    hiding '客户跟进' from earlierV7 does NOT hide '客户跟进' from salesV7!
+  const orderedPrefs = {
+    ...basePrefs,
+    hiddenEntries: [
+      {
+        placement: 'homeSections' as const,
+        installationId: earlierV7.installationId,
+        contributionKind: 'card' as const,
+        localId: 'daily',
+        commandId: 'follow-up',
+      },
+      // Hiding in applicationMenus MUST NOT hide in homeSections
+      {
+        placement: 'applicationMenus' as const,
+        installationId: salesV7.installationId,
+        contributionKind: 'menuItem' as const,
+        localId: 'leads',
+        commandId: 'follow-up',
+      },
+    ],
+    sectionOrder: {
+      homeSections: [
+        { installationId: salesV7.installationId, localId: 'leads' },
+        { installationId: earlierV7.installationId, localId: 'daily' },
+      ],
+      applicationMenus: [],
+    },
+    itemOrder: {
+      homeSections: [
+        { installationId: salesV7.installationId, localId: 'leads', commandId: 'partner-pitch' },
+        { installationId: salesV7.installationId, localId: 'leads', commandId: 'follow-up' },
+        // follow-up in earlierV7 is ordered first, but hidden -> hiding wins!
+        { installationId: earlierV7.installationId, localId: 'daily', commandId: 'follow-up' },
+        { installationId: earlierV7.installationId, localId: 'daily', commandId: 'summary' },
+      ],
+      applicationMenus: [],
+    },
+  };
+
+  const projected = projectHomeSections([earlierV7, salesV7], 'partner', orderedPrefs);
+  assert.deepEqual(
+    projected.sections.map((s) => `${s.extensionId}:${s.sectionId}`),
+    ['example.sales:leads', 'example.alpha:daily', 'example.sales:partner-only'],
+  );
+  // salesV7:leads cards reordered by itemOrder
+  assert.deepEqual(
+    projected.sections[0]?.cards.map((c) => c.commandId),
+    ['partner-pitch', 'follow-up'],
+  );
+  // earlierV7:daily has follow-up hidden, only summary visible; salesV7 still has its own '客户跟进'
+  assert.deepEqual(
+    projected.sections[1]?.cards.map((c) => c.commandId),
+    ['summary'],
+  );
+  assert.equal(projected.sections[0]?.cards[1]?.title, '客户跟进');
+  assert.equal(projected.sections[0]?.cards[1]?.extensionName, '销售助手');
+
+  // 2. Layout's featured section hidden by user -> resolveHomeComposition gracefully sets featuredSection=null
+  //    and layout provider CANNOT force-pin hidden cards back!
+  const partnerPref = {
+    installationId: officeLayoutPack.installationId,
+    extensionId: officeLayoutPack.extensionId,
+    layoutId: 'office-centered',
+    manifestSha256: layoutPackDigest,
+  };
+  const hiddenFeatured = resolveHomeComposition({
+    surface: 'partner',
+    uiCatalog: [earlierV7, officeLayoutPack],
+    surfacePrefs: {
+      ...basePrefs,
+      selectedHomeLayout: partnerPref,
+      hiddenEntries: [
+        {
+          placement: 'homeSections',
+          installationId: officeLayoutPack.installationId,
+          contributionKind: 'section',
+          localId: 'office-featured',
+        },
+      ],
+    },
+  });
+  assert.equal(hiddenFeatured.mode, 'centered');
+  assert.equal(hiddenFeatured.featuredSection, null);
+  assert.deepEqual(
+    hiddenFeatured.sharedSections.map((s) => `${s.extensionId}:${s.sectionId}`),
+    ['example.alpha:daily', 'example.office-home:office-extra'],
+  );
+
+  // Hiding the only card inside featured section also drops featuredSection cleanly
+  const hiddenFeaturedCard = resolveHomeComposition({
+    surface: 'partner',
+    uiCatalog: [earlierV7, officeLayoutPack],
+    surfacePrefs: {
+      ...basePrefs,
+      selectedHomeLayout: partnerPref,
+      hiddenEntries: [
+        {
+          placement: 'homeSections',
+          installationId: officeLayoutPack.installationId,
+          contributionKind: 'card',
+          localId: 'office-featured',
+          commandId: 'weekly',
+        },
+      ],
+    },
+  });
+  assert.equal(hiddenFeaturedCard.featuredSection, null);
+
+  // 3. minimalMode: true overrides everything on that surface -> default mode, zero extension cards
+  const minimalComp = resolveHomeComposition({
+    surface: 'partner',
+    uiCatalog: [earlierV7, officeLayoutPack],
+    surfacePrefs: {
+      ...basePrefs,
+      selectedHomeLayout: partnerPref,
+      minimalMode: true,
+    },
+  });
+  assert.equal(minimalComp.mode, 'default');
+  assert.equal(minimalComp.minimalMode, true);
+  assert.equal(minimalComp.activeLayout, null);
+  assert.equal(minimalComp.hero, null);
+  assert.equal(minimalComp.featuredSection, null);
+  assert.deepEqual(minimalComp.sharedSections, []);
+  assert.equal(minimalComp.showBuiltIn, true);
+});

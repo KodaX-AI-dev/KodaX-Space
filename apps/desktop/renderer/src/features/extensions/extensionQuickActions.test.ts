@@ -319,3 +319,79 @@ test('buildExtensionPaletteCommands re-checks live active state on pick and bloc
   assert.equal(inserted.length, 1);
   assert.equal(unavailableCount, 1);
 });
+
+test('placement isolation and minimalMode: hiding in homeSections never hides quickActions/palette, while minimalMode hides all on that surface', () => {
+  const hiddenInHomeOnly = {
+    surface: 'code' as const,
+    revision: 1,
+    selectedHomeLayout: null,
+    minimalMode: false,
+    hiddenEntries: [
+      {
+        placement: 'homeSections' as const,
+        installationId: officeEntry.installationId,
+        contributionKind: 'card' as const,
+        localId: 'office-sec',
+        commandId: 'write-doc',
+      },
+      {
+        placement: 'applicationMenus' as const,
+        installationId: officeEntry.installationId,
+        contributionKind: 'menuItem' as const,
+        localId: 'office-menu',
+        commandId: 'write-doc',
+      },
+    ],
+    sectionOrder: { homeSections: [], applicationMenus: [] },
+    itemOrder: { homeSections: [], applicationMenus: [] },
+  };
+
+  // Hiding write-doc in homeSections and applicationMenus MUST NOT hide it in composerQuickActions/composerMenus/commandPalette
+  const qa = projectQuickActions([officeEntry], 'code', 4, hiddenInHomeOnly);
+  assert.equal(qa.primaryActions.some((a) => a.commandId === 'write-doc'), true);
+  assert.equal(qa.menus[0]?.commands.some((a) => a.commandId === 'write-doc'), true);
+
+  let liveSurfacePrefs = hiddenInHomeOnly;
+  const inserted: string[] = [];
+  let unavailable = 0;
+  const palette = buildExtensionPaletteCommands({
+    uiCatalog: [officeEntry],
+    surface: 'code',
+    surfacePrefs: liveSurfacePrefs,
+    getLiveSurfacePrefs: () => liveSurfacePrefs,
+    onInsertTemplate: (text) => inserted.push(text),
+    skillDetail: () => '',
+    onPrepareSkill: () => undefined,
+    onUnavailable: () => {
+      unavailable += 1;
+    },
+    close: () => undefined,
+  });
+  assert.equal(palette.length, 1);
+  void palette[0]?.onPick();
+  assert.equal(inserted.length, 1);
+
+  // Toggling minimalMode while palette is open blocks onPick immediately!
+  liveSurfacePrefs = { ...hiddenInHomeOnly, minimalMode: true };
+  void palette[0]?.onPick();
+  assert.equal(inserted.length, 1);
+  assert.equal(unavailable, 1);
+
+  // minimalMode hides quick actions bar, menus, and palette entries
+  const qaMinimal = projectQuickActions([officeEntry], 'code', 4, liveSurfacePrefs);
+  assert.equal(qaMinimal.hasAny, false);
+  assert.deepEqual(qaMinimal.primaryActions, []);
+  assert.deepEqual(qaMinimal.menus, []);
+
+  const paletteMinimal = buildExtensionPaletteCommands({
+    uiCatalog: [officeEntry],
+    surface: 'code',
+    surfacePrefs: liveSurfacePrefs,
+    onInsertTemplate: () => undefined,
+    skillDetail: () => '',
+    onPrepareSkill: () => undefined,
+    onUnavailable: () => undefined,
+    close: () => undefined,
+  });
+  assert.deepEqual(paletteMinimal, []);
+});

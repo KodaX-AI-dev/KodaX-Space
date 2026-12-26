@@ -4,10 +4,13 @@ import {
   buildExtensionMenuModel,
   escapeNativeMenuLabel,
   extensionMenuDispatchChannel,
+  isApplicationMenuCommandVisible,
   type ExtensionMenuCommandItem,
   type ExtensionMenuContextUpdateInputT,
   type ExtensionMenuDispatchPayloadT,
   type ExtensionMenuSourceGroup,
+  type SpaceExtensionHomePrefsSnapshotT,
+  type SpaceExtensionSurfaceHomePrefsT,
   type SpaceExtensionUiCatalogEntryT,
   type SupportedLocaleT,
   type Surface,
@@ -67,6 +70,8 @@ export type ExtensionMenuDispatchResult =
         | 'ineligible-context'
         | 'stale-revision'
         | 'inactive-command'
+        | 'hidden-command'
+        | 'minimal-mode'
         | 'focus-changed-during-verify';
     };
 
@@ -204,6 +209,7 @@ export class ExtensionMenuTargetRegistry {
     readonly commandId: string;
     readonly getFocusedWebContents: () => DispatchTargetWebContents | null;
     readonly listUiCatalog: () => Promise<readonly SpaceExtensionUiCatalogEntryT[]>;
+    readonly getHomePrefs?: () => Promise<SpaceExtensionHomePrefsSnapshotT>;
   }): Promise<ExtensionMenuDispatchResult> {
     const focused = params.getFocusedWebContents();
     if (!focused || focused.isDestroyed()) {
@@ -219,7 +225,14 @@ export class ExtensionMenuTargetRegistry {
     if (!ctx) return { dispatched: false, reason: 'missing-context' };
     if (!ctx.eligible) return { dispatched: false, reason: 'ineligible-context' };
 
-    const uiCatalog = await params.listUiCatalog();
+    const [uiCatalog, homePrefs] = await Promise.all([
+      params.listUiCatalog(),
+      params.getHomePrefs ? params.getHomePrefs() : Promise.resolve(null),
+    ]);
+    const surfacePrefs = homePrefs ? homePrefs[ctx.surface] : null;
+    if (surfacePrefs?.minimalMode) {
+      return { dispatched: false, reason: 'minimal-mode' };
+    }
     if (
       !isCommandActiveInApplicationMenus(
         uiCatalog,
@@ -230,6 +243,19 @@ export class ExtensionMenuTargetRegistry {
       )
     ) {
       return { dispatched: false, reason: 'inactive-command' };
+    }
+    if (
+      surfacePrefs &&
+      !isApplicationMenuCommandVisible(
+        uiCatalog,
+        params.installationId,
+        params.installedAt,
+        params.commandId,
+        ctx.surface,
+        surfacePrefs,
+      )
+    ) {
+      return { dispatched: false, reason: 'hidden-command' };
     }
 
     // Post-await TOCTOU re-check: focus, revision, and window context must remain unchanged.
@@ -319,6 +345,7 @@ export interface BuildNativeApplicationMenuOptions {
   readonly surface: Surface;
   readonly eligible: boolean;
   readonly menuRevision: number;
+  readonly surfacePrefs?: SpaceExtensionSurfaceHomePrefsT | null;
   readonly onSelectCommand: (ref: ExtensionMenuCommandSelection) => void;
 }
 
@@ -392,6 +419,7 @@ export function buildNativeApplicationMenuTemplate(
     surface: options.surface,
     eligible: options.eligible,
     locale: options.locale,
+    surfacePrefs: options.surfacePrefs,
   });
   if (!model) return base;
 
@@ -423,17 +451,19 @@ export interface NativeMenuHost {
   readonly getLocale: () => SupportedLocaleT;
   readonly getFocusedWebContents: () => DispatchTargetWebContents | null;
   readonly listUiCatalog: () => Promise<readonly SpaceExtensionUiCatalogEntryT[]>;
+  readonly getHomePrefs?: () => Promise<SpaceExtensionHomePrefsSnapshotT>;
   readonly applyMenuTemplate: (template: MenuItemConstructorOptions[]) => void;
 }
 
 /**
- * Coordinates native application menu rebuilds on catalog, focus, context, or locale changes.
+ * Coordinates native application menu rebuilds on catalog, homePrefs, focus, context, or locale changes.
  * Only macOS appends extension items to the native bar; non-macOS uses the titlebar menu.
  */
 export class ExtensionApplicationMenuController {
   readonly registry: ExtensionMenuTargetRegistry;
   private readonly host: NativeMenuHost;
   private cachedCatalog: readonly SpaceExtensionUiCatalogEntryT[] = [];
+  private cachedHomePrefs: SpaceExtensionHomePrefsSnapshotT | null = null;
   private refreshToken = 0;
 
   constructor(host: NativeMenuHost, registry = new ExtensionMenuTargetRegistry()) {
@@ -455,23 +485,47 @@ export class ExtensionApplicationMenuController {
       surface,
       eligible,
       menuRevision: this.registry.menuRevision,
+      surfacePrefs: this.cachedHomePrefs ? this.cachedHomePrefs[surface] : null,
       onSelectCommand: (selection) => {
         void this.registry.dispatchMenuItem({
           ...selection,
           getFocusedWebContents: this.host.getFocusedWebContents,
           listUiCatalog: this.host.listUiCatalog,
+          getHomePrefs: this.host.getHomePrefs,
         });
       },
     });
     this.host.applyMenuTemplate(template);
   }
 
+  applyHomePrefs(prefs: SpaceExtensionHomePrefsSnapshotT): void {
+    this.cachedHomePrefs = prefs;
+    this.registry.bumpMenuRevision();
+    if (this.host.platform === 'darwin') {
+      this.rebuildFromCache();
+    }
+  }
+
+  async refreshHomePrefs(): Promise<void> {
+    if (!this.host.getHomePrefs) return;
+    try {
+      const prefs = await this.host.getHomePrefs();
+      this.applyHomePrefs(prefs);
+    } catch {
+      // Fail closed: keep existing cached prefs or defaults.
+    }
+  }
+
   async refreshCatalog(): Promise<void> {
     const token = ++this.refreshToken;
     try {
-      const catalog = await this.host.listUiCatalog();
+      const [catalog, prefs] = await Promise.all([
+        this.host.listUiCatalog(),
+        this.host.getHomePrefs ? this.host.getHomePrefs() : Promise.resolve(this.cachedHomePrefs),
+      ]);
       if (token !== this.refreshToken) return;
       this.cachedCatalog = catalog;
+      if (prefs) this.cachedHomePrefs = prefs;
       this.registry.bumpMenuRevision();
       this.rebuildFromCache();
     } catch {

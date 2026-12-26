@@ -1,7 +1,11 @@
 import type {
+  SpaceExtensionHiddenEntryT,
   SpaceExtensionHomeLayoutContributionT,
   SpaceExtensionHomeLayoutSectionKindT,
+  SpaceExtensionItemOrderEntryT,
+  SpaceExtensionSectionOrderEntryT,
   SpaceExtensionSelectedHomeLayoutT,
+  SpaceExtensionSurfaceHomePrefsT,
   SpaceExtensionUiCatalogEntryT,
   Surface,
 } from '@kodax-space/space-ipc-schema';
@@ -40,6 +44,7 @@ export interface ActiveHomeLayoutRef {
 
 export interface ResolvedHomeComposition {
   readonly mode: HomeCompositionMode;
+  readonly minimalMode: boolean;
   readonly activeLayout: ActiveHomeLayoutRef | null;
   readonly sections: readonly SpaceExtensionHomeLayoutSectionKindT[];
   readonly hero: ResolvedHomeHero | null;
@@ -52,7 +57,8 @@ export interface ResolvedHomeComposition {
 export interface ResolveHomeCompositionInput {
   readonly surface: Surface;
   readonly uiCatalog: readonly SpaceExtensionUiCatalogEntryT[];
-  readonly preference: SpaceExtensionSelectedHomeLayoutT | null | undefined;
+  readonly preference?: SpaceExtensionSelectedHomeLayoutT | null;
+  readonly surfacePrefs?: SpaceExtensionSurfaceHomePrefsT | null;
 }
 
 export interface ProjectedHomeLayoutOption {
@@ -100,14 +106,89 @@ export interface NewConversationHomeStateInput {
   readonly isHistoryLoading?: boolean;
 }
 
-/** Projects active v7 homeSections for a surface sorted by firstInstalledAt -> extensionId -> manifest order. */
+function sectionOrderKey(installationId: string, localId: string): string {
+  return `${installationId}:${localId}`;
+}
+
+function cardOrderKey(installationId: string, localId: string, commandId: string): string {
+  return `${installationId}:${localId}:${commandId}`;
+}
+
+function buildHomeHiddenSets(hiddenEntries: readonly SpaceExtensionHiddenEntryT[] | undefined): {
+  readonly hiddenSections: ReadonlySet<string>;
+  readonly hiddenCards: ReadonlySet<string>;
+} {
+  const hiddenSections = new Set<string>();
+  const hiddenCards = new Set<string>();
+  if (!hiddenEntries) return { hiddenSections, hiddenCards };
+  for (const entry of hiddenEntries) {
+    if (entry.placement !== 'homeSections') continue;
+    if (entry.contributionKind === 'section') {
+      hiddenSections.add(sectionOrderKey(entry.installationId, entry.localId));
+    } else if (entry.contributionKind === 'card' && entry.commandId) {
+      hiddenCards.add(cardOrderKey(entry.installationId, entry.localId, entry.commandId));
+    }
+  }
+  return { hiddenSections, hiddenCards };
+}
+
+function buildSectionRankMap(
+  order: readonly SpaceExtensionSectionOrderEntryT[] | undefined,
+): ReadonlyMap<string, number> {
+  const map = new Map<string, number>();
+  if (!order) return map;
+  order.forEach((entry, idx) => {
+    const key = sectionOrderKey(entry.installationId, entry.localId);
+    if (!map.has(key)) map.set(key, idx);
+  });
+  return map;
+}
+
+function buildCardRankMap(
+  order: readonly SpaceExtensionItemOrderEntryT[] | undefined,
+): ReadonlyMap<string, number> {
+  const map = new Map<string, number>();
+  if (!order) return map;
+  order.forEach((entry, idx) => {
+    const key = cardOrderKey(entry.installationId, entry.localId, entry.commandId);
+    if (!map.has(key)) map.set(key, idx);
+  });
+  return map;
+}
+
+function sortByRank<T>(items: readonly T[], getRank: (item: T) => number | undefined): T[] {
+  return items
+    .map((item, fallbackIndex) => ({ item, rank: getRank(item), fallbackIndex }))
+    .sort((a, b) => {
+      const aHas = a.rank !== undefined;
+      const bHas = b.rank !== undefined;
+      if (aHas && bHas) return a.rank! - b.rank!;
+      if (aHas) return -1;
+      if (bHas) return 1;
+      return a.fallbackIndex - b.fallbackIndex;
+    })
+    .map((entry) => entry.item);
+}
+
+/**
+ * Projects active v7 homeSections for a surface.
+ * Precedence: minimalMode > hiddenEntries > user order (sectionOrder/itemOrder) >
+ * pack declaration order (firstInstalledAt -> extensionId -> manifest order).
+ */
 export function projectHomeSections(
   uiCatalog: readonly SpaceExtensionUiCatalogEntryT[],
   surface: Surface,
+  surfacePrefs?: SpaceExtensionSurfaceHomePrefsT | null,
 ): HomeSectionsProjection {
+  if (surfacePrefs?.minimalMode) {
+    return { hasAny: false, sections: [], totalCardCount: 0 };
+  }
+
+  const { hiddenSections, hiddenCards } = buildHomeHiddenSets(surfacePrefs?.hiddenEntries);
+  const sectionRanks = buildSectionRankMap(surfacePrefs?.sectionOrder.homeSections);
+  const cardRanks = buildCardRankMap(surfacePrefs?.itemOrder.homeSections);
   const sorted = sortUiCatalogEntries(uiCatalog);
-  const sections: ProjectedHomeSection[] = [];
-  let totalCardCount = 0;
+  const rawSections: ProjectedHomeSection[] = [];
 
   for (const entry of sorted) {
     const homeSections = entry.contributes.homeSections;
@@ -115,14 +196,18 @@ export function projectHomeSections(
     const commandMap = projectEntryCommands(entry, surface);
     for (const section of homeSections) {
       if (!matchesExtensionSurface(section.surfaces, surface)) continue;
+      if (hiddenSections.has(sectionOrderKey(entry.installationId, section.id))) continue;
       const cards: ResolvedExtensionCommand[] = [];
       for (const cmdId of section.commands) {
+        if (hiddenCards.has(cardOrderKey(entry.installationId, section.id, cmdId))) continue;
         const cmd = commandMap.get(cmdId);
         if (cmd) cards.push(cmd);
       }
       if (cards.length === 0) continue;
-      totalCardCount += cards.length;
-      sections.push({
+      const orderedCards = sortByRank(cards, (card) =>
+        cardRanks.get(cardOrderKey(entry.installationId, section.id, card.commandId)),
+      );
+      rawSections.push({
         qualifiedId: `${entry.extensionId}:${section.id}`,
         installationId: entry.installationId,
         installedAt: entry.installedAt,
@@ -130,10 +215,15 @@ export function projectHomeSections(
         extensionName: entry.extensionName,
         sectionId: section.id,
         title: section.title,
-        cards,
+        cards: orderedCards,
       });
     }
   }
+
+  const sections = sortByRank(rawSections, (sec) =>
+    sectionRanks.get(sectionOrderKey(sec.installationId, sec.sectionId)),
+  );
+  const totalCardCount = sections.reduce((sum, sec) => sum + sec.cards.length, 0);
 
   return {
     hasAny: sections.length > 0,
@@ -250,12 +340,29 @@ export function projectHomeLayoutOptions(
  * replaced (digest/installationId mismatch), uninstalled, or inapplicable to this surface.
  */
 export function resolveHomeComposition(input: ResolveHomeCompositionInput): ResolvedHomeComposition {
-  const { surface, uiCatalog, preference } = input;
-  const allSections = projectHomeSections(uiCatalog, surface).sections;
+  const { surface, uiCatalog, surfacePrefs } = input;
+  if (surfacePrefs?.minimalMode) {
+    return {
+      mode: 'default',
+      minimalMode: true,
+      activeLayout: null,
+      sections: DEFAULT_HOME_SECTIONS,
+      hero: null,
+      featuredSection: null,
+      sharedSections: [],
+      showBuiltIn: true,
+      fellBackToDefault: false,
+    };
+  }
+
+  const preference =
+    input.preference !== undefined ? input.preference : (surfacePrefs?.selectedHomeLayout ?? null);
+  const allSections = projectHomeSections(uiCatalog, surface, surfacePrefs).sections;
 
   if (!preference) {
     return {
       mode: 'default',
+      minimalMode: false,
       activeLayout: null,
       sections: DEFAULT_HOME_SECTIONS,
       hero: null,
@@ -279,6 +386,7 @@ export function resolveHomeComposition(input: ResolveHomeCompositionInput): Reso
   if (!entry || !layout || !entry.manifestSha256) {
     return {
       mode: 'default',
+      minimalMode: false,
       activeLayout: null,
       sections: DEFAULT_HOME_SECTIONS,
       hero: null,
@@ -322,6 +430,7 @@ export function resolveHomeComposition(input: ResolveHomeCompositionInput): Reso
 
   return {
     mode: layout.layout,
+    minimalMode: false,
     activeLayout: {
       installationId: entry.installationId,
       extensionId: entry.extensionId,
@@ -389,6 +498,7 @@ export function reconcileComposingHomeComposition(
 
   return {
     mode: rendered.mode,
+    minimalMode: incoming.minimalMode,
     activeLayout: sameActiveLayout ? rendered.activeLayout : null,
     sections: rendered.sections,
     hero: sameActiveLayout ? rendered.hero : null,

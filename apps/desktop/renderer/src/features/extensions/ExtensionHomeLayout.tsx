@@ -32,11 +32,11 @@ export function useLiveHomeComposition(
   const { t } = useI18n();
   const spaceExtensions = useOptionalSpaceExtensions();
   const uiCatalog = spaceExtensions?.snapshot.uiCatalog ?? EMPTY_UI_CATALOG;
-  const preference = spaceExtensions?.homePrefsSnapshot.prefs[surface].selectedHomeLayout ?? null;
+  const surfacePrefs = spaceExtensions?.homePrefsSnapshot.prefs[surface] ?? null;
 
   const incoming = useMemo(
-    () => resolveHomeComposition({ surface, uiCatalog, preference }),
-    [surface, uiCatalog, preference],
+    () => resolveHomeComposition({ surface, uiCatalog, surfacePrefs }),
+    [surface, uiCatalog, surfacePrefs],
   );
 
   const renderedRef = useRef<ResolvedHomeComposition>(incoming);

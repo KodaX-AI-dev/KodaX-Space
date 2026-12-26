@@ -95,6 +95,7 @@ export function registerSpaceExtensionChannels(
   const publishHomePrefs = async (
     payload: PushPayload<'extension.homePrefs.changed'>,
   ): Promise<void> => {
+    deps.menuController?.applyHomePrefs(payload.prefs);
     if (deps.publishHomePrefsChanged) {
       await deps.publishHomePrefsChanged(payload);
       return;
@@ -241,6 +242,38 @@ export function registerSpaceExtensionChannels(
       input.surface,
       input.expectedRevision,
       input.selectedHomeLayout,
+    );
+    await publishHomePrefs({
+      surface: input.surface,
+      revision: result.surfacePrefs.revision,
+      prefs: result.prefs,
+    });
+    return result;
+  });
+
+  register('extension.homePrefs.update', async (input, event) => {
+    assertSpaceExtensionSender(event);
+    const result = await homePrefs().update(input.surface, input.expectedRevision, {
+      selectedHomeLayout: input.selectedHomeLayout,
+      minimalMode: input.minimalMode,
+      hiddenEntries: input.hiddenEntries,
+      sectionOrder: input.sectionOrder,
+      itemOrder: input.itemOrder,
+    });
+    await publishHomePrefs({
+      surface: input.surface,
+      revision: result.surfacePrefs.revision,
+      prefs: result.prefs,
+    });
+    return result;
+  });
+
+  register('extension.homePrefs.setMinimalMode', async (input, event) => {
+    assertSpaceExtensionSender(event);
+    const result = await homePrefs().setMinimalMode(
+      input.surface,
+      input.expectedRevision,
+      input.minimalMode,
     );
     await publishHomePrefs({
       surface: input.surface,

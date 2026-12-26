@@ -17,6 +17,7 @@ import {
   registerSpaceExtensionChannels,
 } from './space-extensions.js';
 import { SpaceExtensionStore } from '../space-extensions/store.js';
+import { SpaceExtensionHomePrefsStore } from '../space-extensions/home-prefs.js';
 import { ExtensionApplicationMenuController } from '../space-extensions/application-menu.js';
 
 test('extension lifecycle authorizes only the primary application main frame', () => {
@@ -733,4 +734,103 @@ test('extension.menuContext.update enforces primary main frame, identifies sende
   )) as { accepted: boolean; menuRevision: number };
   assert.equal(resStale.accepted, false);
   assert.equal(menuBuildCount, 1);
+});
+
+test('extension.homePrefs.update and setMinimalMode enforce sender, conflict rejection, broadcast, and rebuild native menu', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'space-ext-prefs-t6-ipc-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const store = new SpaceExtensionStore(path.join(dir, 'extensions'));
+  const homePrefs = new SpaceExtensionHomePrefsStore(
+    path.join(dir, 'space', 'extension-home-prefs.json'),
+    store,
+  );
+  let menuBuildCount = 0;
+  const menuController = new ExtensionApplicationMenuController({
+    platform: 'darwin',
+    getAppName: () => 'KodaX Space',
+    getLocale: () => 'en-US',
+    getFocusedWebContents: () => null,
+    listUiCatalog: () => store.listUiCatalog(),
+    getHomePrefs: () => homePrefs.get(),
+    applyMenuTemplate: () => {
+      menuBuildCount += 1;
+    },
+  });
+
+  const broadcasts: Array<{ surface: string; revision: number; minimalMode: boolean }> = [];
+  const handlers = new Map<
+    string,
+    (input: unknown, event: IpcMainInvokeEvent) => Promise<unknown>
+  >();
+  registerSpaceExtensionChannels(
+    ((channel: string, handler: (input: unknown, event: IpcMainInvokeEvent) => Promise<unknown>) => {
+      handlers.set(channel, handler);
+    }) as never,
+    {
+      store,
+      homePrefs,
+      menuController,
+      publishChanged: async () => undefined,
+      publishHomePrefsChanged: async (payload) => {
+        broadcasts.push({
+          surface: payload.surface,
+          revision: payload.revision,
+          minimalMode: payload.prefs[payload.surface].minimalMode,
+        });
+      },
+      chooseArchive: async () => undefined,
+    },
+  );
+
+  const mainFrame = { url: 'app://space/index.html' } as WebFrameMain;
+  const sender = { id: 88, mainFrame, isDestroyed: () => false } as WebContents;
+  setRendererTarget(() => sender);
+  t.after(() => setRendererTarget(() => null));
+  const event = { sender, senderFrame: mainFrame } as IpcMainInvokeEvent;
+
+  const updateHandler = handlers.get('extension.homePrefs.update')!;
+  const minimalHandler = handlers.get('extension.homePrefs.setMinimalMode')!;
+  assert.ok(updateHandler);
+  assert.ok(minimalHandler);
+
+  const instId = '11111111-1111-4111-8111-111111111111';
+  const hiddenEntry = {
+    placement: 'homeSections' as const,
+    installationId: instId,
+    contributionKind: 'card' as const,
+    localId: 'leads',
+    commandId: 'follow-up',
+  };
+  const updated = (await updateHandler(
+    {
+      surface: 'code',
+      expectedRevision: 0,
+      hiddenEntries: [hiddenEntry],
+    },
+    event,
+  )) as { surfacePrefs: { revision: number; hiddenEntries: unknown[] } };
+  assert.equal(updated.surfacePrefs.revision, 1);
+  assert.deepEqual(updated.surfacePrefs.hiddenEntries, [hiddenEntry]);
+  assert.equal(menuBuildCount, 1);
+
+  // Stale revision rejected without broadcast or menu rebuild
+  await assert.rejects(
+    minimalHandler({ surface: 'code', expectedRevision: 0, minimalMode: true }, event),
+    /revision conflict/i,
+  );
+  assert.equal(menuBuildCount, 1);
+
+  // Valid setMinimalMode -> revision 2, preserves hiddenEntries, broadcasts, rebuilds menu
+  const minimal = (await minimalHandler(
+    { surface: 'code', expectedRevision: 1, minimalMode: true },
+    event,
+  )) as { surfacePrefs: { revision: number; minimalMode: boolean; hiddenEntries: unknown[] } };
+  assert.equal(minimal.surfacePrefs.revision, 2);
+  assert.equal(minimal.surfacePrefs.minimalMode, true);
+  assert.deepEqual(minimal.surfacePrefs.hiddenEntries, [hiddenEntry]);
+  assert.equal(menuBuildCount, 2);
+  assert.deepEqual(broadcasts, [
+    { surface: 'code', revision: 1, minimalMode: false },
+    { surface: 'code', revision: 2, minimalMode: true },
+  ]);
 });

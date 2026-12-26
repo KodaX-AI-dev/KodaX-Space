@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   ExtensionMenuCommandItem,
   ExtensionMenuDispatchPayloadT,
+  SpaceExtensionSurfaceHomePrefsT,
   Surface,
 } from '@kodax-space/space-ipc-schema';
 import { useI18n } from '../../i18n/I18nProvider.js';
@@ -20,6 +21,7 @@ import {
 
 export interface UseExtensionMenuBridgeOptions {
   readonly catalog: ExtensionCatalog;
+  readonly getSurfacePrefs?: (surface: Surface) => SpaceExtensionSurfaceHomePrefsT | null | undefined;
   readonly surface: Surface;
   readonly sessionId: string | null;
   readonly projectRoot: string | null;
@@ -41,7 +43,9 @@ function isCatalogRejection(reason: ExtensionMenuGuardRejectionReason): boolean 
     reason === 'missing-command' ||
     reason === 'surface-mismatch' ||
     reason === 'not-contributed' ||
-    reason === 'invalid-action'
+    reason === 'invalid-action' ||
+    reason === 'minimal-mode' ||
+    reason === 'hidden-command'
   );
 }
 
@@ -53,7 +57,7 @@ function isCatalogRejection(reason: ExtensionMenuGuardRejectionReason): boolean 
 export function useExtensionMenuBridge(
   options: UseExtensionMenuBridgeOptions,
 ): ExtensionMenuBridgeHandle {
-  const { catalog, surface, sessionId, projectRoot, eligibility } = options;
+  const { catalog, getSurfacePrefs, surface, sessionId, projectRoot, eligibility } = options;
   const { t } = useI18n();
   const [windowFocused, setWindowFocused] = useState<boolean>(() =>
     typeof document === 'undefined' ? true : document.hasFocus(),
@@ -125,6 +129,8 @@ export function useExtensionMenuBridge(
   tRef.current = t;
   const catalogRef = useRef(catalog);
   catalogRef.current = catalog;
+  const getSurfacePrefsRef = useRef(getSurfacePrefs);
+  getSurfacePrefsRef.current = getSurfacePrefs;
 
   const consumePayload = useCallback((payload: ExtensionMenuDispatchPayloadT): void => {
     const guard = guardRef.current;
@@ -132,6 +138,7 @@ export function useExtensionMenuBridge(
     guard.consumeDispatch(payload, {
       getLiveState: () => liveTargetRef.current,
       getCatalog: () => catalogRef.current.getSnapshot(),
+      getSurfacePrefs: () => getSurfacePrefsRef.current?.(liveTargetRef.current.surface),
       onInsertTemplate: (text) => requestInsertDraftTemplate(text),
       onSkillUnavailable: () => {
         pushToast(tRef.current('extensions.menu.skillPendingNotice'), 'warning', 3500);

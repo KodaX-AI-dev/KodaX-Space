@@ -554,3 +554,158 @@ test('ExtensionApplicationMenuController builds overflow submenu (>8 sources), r
     false,
   );
 });
+
+test('ExtensionApplicationMenuController respects minimalMode, hiddenEntries, custom order, and rejects dispatch for minimal/hidden items', async () => {
+  const entryA = makeMenuEntry(1, {
+    extensionName: 'Alpha Pack',
+    commands: [
+      { id: 'cmd-1', title: 'First', action: { type: 'composer.insertText', text: 'First\n' } },
+      { id: 'cmd-2', title: 'Second', action: { type: 'composer.insertText', text: 'Second\n' } },
+    ],
+    contributes: {
+      composerQuickActions: [],
+      composerMenus: [],
+      commandPalette: [],
+      applicationMenus: [{ id: 'grp-a', title: 'Group A', commands: ['cmd-1', 'cmd-2'] }],
+    },
+  });
+  const entryB = makeMenuEntry(2, {
+    extensionName: 'Beta Pack',
+    commands: [
+      { id: 'cmd-b', title: 'Beta Cmd', action: { type: 'composer.insertText', text: 'Beta\n' } },
+    ],
+    contributes: {
+      composerQuickActions: [],
+      composerMenus: [],
+      commandPalette: [],
+      applicationMenus: [{ id: 'grp-b', title: 'Group B', commands: ['cmd-b'] }],
+    },
+  });
+
+  let lastTemplate: MenuItemConstructorOptions[] = [];
+  const dispatched: ExtensionMenuDispatchPayloadT[] = [];
+  const mainTarget: DispatchTargetWebContents = {
+    id: 55,
+    isDestroyed: () => false,
+    mainFrame: {
+      send: (_channel, payload) => dispatched.push(payload as ExtensionMenuDispatchPayloadT),
+    },
+    send: () => undefined,
+  };
+  let livePrefs = {
+    code: {
+      surface: 'code' as const,
+      revision: 1,
+      selectedHomeLayout: null,
+      minimalMode: false,
+      hiddenEntries: [
+        {
+          placement: 'applicationMenus' as const,
+          installationId: entryA.installationId,
+          contributionKind: 'menuItem' as const,
+          localId: 'grp-a',
+          commandId: 'cmd-1',
+        },
+      ],
+      sectionOrder: {
+        homeSections: [],
+        applicationMenus: [
+          { installationId: entryB.installationId, localId: 'grp-b' },
+          { installationId: entryA.installationId, localId: 'grp-a' },
+        ],
+      },
+      itemOrder: { homeSections: [], applicationMenus: [] },
+    },
+    partner: {
+      surface: 'partner' as const,
+      revision: 0,
+      selectedHomeLayout: null,
+      minimalMode: false,
+      hiddenEntries: [],
+      sectionOrder: { homeSections: [], applicationMenus: [] },
+      itemOrder: { homeSections: [], applicationMenus: [] },
+    },
+  };
+
+  const controller = new ExtensionApplicationMenuController({
+    platform: 'darwin',
+    getAppName: () => 'KodaX Space',
+    getLocale: () => 'en-US',
+    getFocusedWebContents: () => mainTarget,
+    listUiCatalog: async () => [entryA, entryB],
+    getHomePrefs: async () => livePrefs,
+    applyMenuTemplate: (template) => {
+      lastTemplate = template;
+    },
+  });
+  controller.registry.registerMainWindow(mainTarget.id);
+  controller.handleFocusChange(mainTarget.id);
+  controller.handleContextUpdate(mainTarget.id, {
+    contextGeneration: 1,
+    surface: 'code',
+    eligible: true,
+    sessionId: 'sess-1',
+    projectRoot: '/repo',
+  });
+  await controller.refreshCatalog();
+
+  // Custom order puts Beta Pack first, Alpha Pack second; cmd-1 is hidden inside Alpha Pack
+  const extMenu = lastTemplate.find((m) => m.label === 'Extensions');
+  assert.ok(extMenu && Array.isArray(extMenu.submenu));
+  assert.equal(extMenu.submenu[0]?.label, 'Beta Pack');
+  assert.equal(extMenu.submenu[1]?.label, 'Alpha Pack');
+  const alphaGroup = (extMenu.submenu[1]!.submenu as MenuItemConstructorOptions[])[0]!;
+  const alphaItems = alphaGroup.submenu as MenuItemConstructorOptions[];
+  assert.deepEqual(
+    alphaItems.map((i) => i.label),
+    ['Second'],
+  );
+
+  // Direct dispatch of hidden cmd-1 MUST be rejected with zero send
+  const hiddenRes = await controller.registry.dispatchMenuItem({
+    menuRevision: controller.registry.menuRevision,
+    installationId: entryA.installationId,
+    installedAt: entryA.installedAt,
+    commandId: 'cmd-1',
+    getFocusedWebContents: () => mainTarget,
+    listUiCatalog: async () => [entryA, entryB],
+    getHomePrefs: async () => livePrefs,
+  });
+  assert.equal(hiddenRes.dispatched, false);
+  assert.equal(dispatched.length, 0);
+
+  // Visible cmd-2 dispatches cleanly
+  const visibleRes = await controller.registry.dispatchMenuItem({
+    menuRevision: controller.registry.menuRevision,
+    installationId: entryA.installationId,
+    installedAt: entryA.installedAt,
+    commandId: 'cmd-2',
+    getFocusedWebContents: () => mainTarget,
+    listUiCatalog: async () => [entryA, entryB],
+    getHomePrefs: async () => livePrefs,
+  });
+  assert.equal(visibleRes.dispatched, true);
+  assert.equal(dispatched.length, 1);
+
+  // Enable minimalMode via applyHomePrefs -> native Extensions menu removed & dispatch rejected
+  livePrefs = {
+    ...livePrefs,
+    code: { ...livePrefs.code, revision: 2, minimalMode: true },
+  };
+  controller.applyHomePrefs(livePrefs);
+  assert.equal(
+    lastTemplate.some((m) => m.label === 'Extensions'),
+    false,
+  );
+  const minimalRes = await controller.registry.dispatchMenuItem({
+    menuRevision: controller.registry.menuRevision,
+    installationId: entryA.installationId,
+    installedAt: entryA.installedAt,
+    commandId: 'cmd-2',
+    getFocusedWebContents: () => mainTarget,
+    listUiCatalog: async () => [entryA, entryB],
+    getHomePrefs: async () => livePrefs,
+  });
+  assert.equal(minimalRes.dispatched, false);
+  assert.equal(dispatched.length, 1);
+});

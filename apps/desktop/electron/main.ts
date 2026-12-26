@@ -89,7 +89,10 @@ import { registerNotificationChannels, setNotificationWindowGetter } from './ipc
 import { registerUpdaterChannels, initAutoUpdater } from './ipc/updater.js';
 import { registerMcpbChannels, installMcpbFromOsHandoff } from './ipc/mcpb.js';
 import { registerSpaceExtensionChannels } from './ipc/space-extensions.js';
-import { getSpaceExtensionStore } from './space-extensions/runtime.js';
+import {
+  getSpaceExtensionHomePrefsStore,
+  getSpaceExtensionStore,
+} from './space-extensions/runtime.js';
 import { ExtensionApplicationMenuController } from './space-extensions/application-menu.js';
 import { provisionBundledPartnerLibrary } from './space-extensions/bundled.js';
 import { registerPartnerConnectorChannels } from './ipc/partner-connectors.js';
@@ -424,6 +427,7 @@ const extensionMenuController = new ExtensionApplicationMenuController({
     return focused.webContents;
   },
   listUiCatalog: () => getSpaceExtensionStore().listUiCatalog(),
+  getHomePrefs: () => getSpaceExtensionHomePrefsStore().get(),
   applyMenuTemplate: (template) => {
     Menu.setApplicationMenu(Menu.buildFromTemplate(template));
   },

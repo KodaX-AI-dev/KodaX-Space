@@ -151,13 +151,16 @@ function CommandPalette({ open, onClose }: CommandPaletteProps): JSX.Element | n
   }, [open, currentProjectPath, currentSessionId, surface, onClose, effectiveLocale, t]);
 
   // Live extension commands: reactively updated even while palette stays open,
-  // and re-verified against live catalog snapshot at pick time.
+  // and re-verified against live catalog & surfacePrefs snapshot at pick time.
   const extensionUiCatalog = spaceExtensions?.snapshot.uiCatalog;
+  const surfacePrefs = spaceExtensions?.homePrefsSnapshot.prefs[surface];
   const extensionItems = useMemo((): readonly CommandItem[] => {
     if (!open || !extensionUiCatalog) return [];
     return buildExtensionPaletteCommands({
       uiCatalog: extensionUiCatalog,
       surface,
+      surfacePrefs,
+      getLiveSurfacePrefs: () => extensionsRef.current?.homePrefs.getSnapshot().prefs[surface],
       getLiveCatalog: () => extensionsRef.current?.catalog.getSnapshot(),
       onInsertTemplate: (text) => emitInsertTemplate(text, t('commandPalette.insertNotReady')),
       skillDetail,
@@ -165,7 +168,7 @@ function CommandPalette({ open, onClose }: CommandPaletteProps): JSX.Element | n
       onUnavailable: () => pushToast(t('extensions.quickActionUnavailable'), 'warning', 3500),
       close: onClose,
     });
-  }, [open, extensionUiCatalog, surface, onClose, t, skillDetail, onPrepareSkill]);
+  }, [open, extensionUiCatalog, surface, surfacePrefs, onClose, t, skillDetail, onPrepareSkill]);
 
   const items = useMemo(
     () => (extensionItems.length === 0 ? baseItems : [...baseItems, ...extensionItems]),

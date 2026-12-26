@@ -18,7 +18,11 @@ import {
   extensionHomePrefsGetChannel,
   extensionHomePrefsSetChannel,
   extensionHomePrefsResetDefaultChannel,
+  extensionHomePrefsUpdateChannel,
+  extensionHomePrefsSetMinimalModeChannel,
   extensionHomePrefsChangedChannel,
+  spaceExtensionHiddenEntrySchema,
+  spaceExtensionSurfaceHomePrefsSchema,
   extensionMenuContextUpdateChannel,
   extensionMenuDispatchChannel,
 } from './space-extension.js';
@@ -2124,6 +2128,141 @@ test('extension menu context update and menu dispatch channels validate strict p
     extensionMenuDispatchChannel.payload.safeParse({
       ...dispatchPayload,
       text: 'injected body', // dispatch carries reference only, never arbitrary body
+    }).success,
+    false,
+  );
+});
+
+test('extended homePrefs schema validates minimalMode, hiddenEntries, sectionOrder, itemOrder, and strict update/setMinimalMode channels', () => {
+  const instA = '11111111-1111-4111-8111-111111111111';
+
+  // Valid card and section hidden entries
+  assert.equal(
+    spaceExtensionHiddenEntrySchema.safeParse({
+      placement: 'homeSections',
+      installationId: instA,
+      contributionKind: 'card',
+      localId: 'leads',
+      commandId: 'follow-up',
+    }).success,
+    true,
+  );
+  assert.equal(
+    spaceExtensionHiddenEntrySchema.safeParse({
+      placement: 'homeSections',
+      installationId: instA,
+      contributionKind: 'section',
+      localId: 'leads',
+    }).success,
+    true,
+  );
+  assert.equal(
+    spaceExtensionHiddenEntrySchema.safeParse({
+      placement: 'applicationMenus',
+      installationId: instA,
+      contributionKind: 'menuGroup',
+      localId: 'clients',
+    }).success,
+    true,
+  );
+  assert.equal(
+    spaceExtensionHiddenEntrySchema.safeParse({
+      placement: 'applicationMenus',
+      installationId: instA,
+      contributionKind: 'menuItem',
+      localId: 'clients',
+      commandId: 'follow-up',
+    }).success,
+    true,
+  );
+
+  // Invalid combinations rejected
+  assert.equal(
+    spaceExtensionHiddenEntrySchema.safeParse({
+      placement: 'homeSections',
+      installationId: instA,
+      contributionKind: 'card',
+      localId: 'leads',
+      // missing commandId
+    }).success,
+    false,
+  );
+  assert.equal(
+    spaceExtensionHiddenEntrySchema.safeParse({
+      placement: 'homeSections',
+      installationId: instA,
+      contributionKind: 'section',
+      localId: 'leads',
+      commandId: 'follow-up', // forbidden on section
+    }).success,
+    false,
+  );
+  assert.equal(
+    spaceExtensionHiddenEntrySchema.safeParse({
+      placement: 'applicationMenus',
+      installationId: instA,
+      contributionKind: 'menuGroup',
+      localId: 'clients',
+      commandId: 'follow-up', // forbidden on menuGroup
+    }).success,
+    false,
+  );
+
+  // Surface prefs defaults cleanly when parsing T3-shape surface state
+  const defaulted = spaceExtensionSurfaceHomePrefsSchema.parse({
+    surface: 'code',
+    revision: 2,
+    selectedHomeLayout: null,
+  });
+  assert.equal(defaulted.minimalMode, false);
+  assert.deepEqual(defaulted.hiddenEntries, []);
+  assert.deepEqual(defaulted.sectionOrder, { homeSections: [], applicationMenus: [] });
+  assert.deepEqual(defaulted.itemOrder, { homeSections: [], applicationMenus: [] });
+
+  // extension.homePrefs.update & setMinimalMode strict input validation
+  const updateInput = extensionHomePrefsUpdateChannel.input.parse({
+    surface: 'partner',
+    expectedRevision: 3,
+    hiddenEntries: [
+      {
+        placement: 'homeSections',
+        installationId: instA,
+        contributionKind: 'card',
+        localId: 'leads',
+        commandId: 'follow-up',
+      },
+    ],
+    sectionOrder: {
+      homeSections: [{ installationId: instA, localId: 'leads' }],
+      applicationMenus: [],
+    },
+    itemOrder: {
+      homeSections: [{ installationId: instA, localId: 'leads', commandId: 'follow-up' }],
+      applicationMenus: [],
+    },
+  });
+  assert.equal(updateInput.expectedRevision, 3);
+  assert.equal(
+    extensionHomePrefsUpdateChannel.input.safeParse({
+      surface: 'partner',
+      // missing expectedRevision
+    }).success,
+    false,
+  );
+  assert.equal(
+    extensionHomePrefsSetMinimalModeChannel.input.parse({
+      surface: 'code',
+      expectedRevision: 1,
+      minimalMode: true,
+    }).minimalMode,
+    true,
+  );
+  assert.equal(
+    extensionHomePrefsSetMinimalModeChannel.input.safeParse({
+      surface: 'code',
+      expectedRevision: 1,
+      minimalMode: true,
+      extra: 'nope',
     }).success,
     false,
   );
