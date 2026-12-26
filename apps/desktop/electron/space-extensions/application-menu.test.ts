@@ -858,3 +858,100 @@ test('ExtensionApplicationMenuController fails closed when refreshHomePrefs or r
     false,
   );
 });
+
+test('ExtensionApplicationMenuController handleMainFrameNavigation clears pre-reload context, invalidates stale menuRevision, and accepts fresh contextGeneration = 1', async () => {
+  const dispatched: ExtensionMenuDispatchPayloadT[] = [];
+  const mainTarget: DispatchTargetWebContents = {
+    id: 707,
+    isDestroyed: () => false,
+    mainFrame: {
+      send: (_channel, payload) => dispatched.push(payload as ExtensionMenuDispatchPayloadT),
+    },
+    send: () => {
+      assert.fail('must prefer mainFrame.send');
+    },
+  };
+  const entry = makeMenuEntry(1);
+  let lastTemplate: MenuItemConstructorOptions[] = [];
+
+  const controller = new ExtensionApplicationMenuController({
+    platform: 'darwin',
+    getAppName: () => 'KodaX Space',
+    getLocale: () => 'en-US',
+    getFocusedWebContents: () => mainTarget,
+    listUiCatalog: async () => [entry],
+    applyMenuTemplate: (tpl) => {
+      lastTemplate = tpl;
+    },
+  });
+
+  controller.registry.registerMainWindow(mainTarget.id);
+  controller.handleFocusChange(mainTarget.id);
+  const preReloadUpdate = controller.handleContextUpdate(mainTarget.id, {
+    contextGeneration: 12,
+    surface: 'code',
+    eligible: true,
+    sessionId: 'sess-before-reload',
+    projectRoot: '/repo',
+  });
+  assert.equal(preReloadUpdate.accepted, true);
+  await controller.refreshCatalog();
+
+  const revBeforeReload = controller.registry.menuRevision;
+  const itemBeforeReload = collectAllMenuItems(lastTemplate).find((item) => item.label === 'Action 01');
+  assert.equal(itemBeforeReload?.enabled, true);
+
+  // Unregistered window clear is a no-op
+  assert.equal(controller.registry.clearWindowContext(9999), false);
+  assert.equal(controller.registry.menuRevision, revBeforeReload);
+
+  // Renderer reloads (non-in-place main-frame navigation)
+  controller.handleMainFrameNavigation(mainTarget.id);
+  assert.equal(controller.registry.isEligibleMainWindow(mainTarget.id), true);
+  assert.equal(controller.registry.getWindowContext(mainTarget.id), undefined);
+  assert.ok(controller.registry.menuRevision > revBeforeReload);
+
+  // Rebuilt macOS menu reflects cleared (ineligible) context until reloaded renderer checks in
+  const itemDuringReload = collectAllMenuItems(lastTemplate).find((item) => item.label === 'Action 01');
+  assert.equal(itemDuringReload?.enabled, false);
+
+  // Pre-reload menu click fails with stale-revision and produces zero dispatch
+  const staleRes = await controller.registry.dispatchMenuItem({
+    menuRevision: revBeforeReload,
+    installationId: entry.installationId,
+    installedAt: entry.installedAt,
+    commandId: 'cmd-01',
+    getFocusedWebContents: () => mainTarget,
+    listUiCatalog: async () => [entry],
+  });
+  assert.deepEqual(staleRes, { dispatched: false, reason: 'stale-revision' });
+  assert.equal(dispatched.length, 0);
+
+  // Reloaded renderer starts fresh at contextGeneration = 1 -> accepted immediately and dispatches cleanly
+  const postReloadUpdate = controller.handleContextUpdate(mainTarget.id, {
+    contextGeneration: 1,
+    surface: 'partner',
+    eligible: true,
+    sessionId: 'sess-after-reload',
+    projectRoot: '/repo',
+  });
+  assert.equal(postReloadUpdate.accepted, true);
+  assert.equal(controller.registry.getWindowContext(mainTarget.id)?.contextGeneration, 1);
+
+  const itemAfterReload = collectAllMenuItems(lastTemplate).find((item) => item.label === 'Action 01');
+  assert.equal(itemAfterReload?.enabled, true);
+
+  const freshRes = await controller.registry.dispatchMenuItem({
+    menuRevision: controller.registry.menuRevision,
+    installationId: entry.installationId,
+    installedAt: entry.installedAt,
+    commandId: 'cmd-01',
+    getFocusedWebContents: () => mainTarget,
+    listUiCatalog: async () => [entry],
+  });
+  assert.equal(freshRes.dispatched, true);
+  assert.equal(dispatched.length, 1);
+  assert.equal(dispatched[0]?.expectedContextGeneration, 1);
+  assert.equal(dispatched[0]?.expectedSurface, 'partner');
+  assert.equal(dispatched[0]?.expectedSessionId, 'sess-after-reload');
+});

@@ -157,6 +157,12 @@ function createTestHarness(initial?: {
     surface: Surface;
     permissionMode: string;
   }> = [];
+  const lateCreatedSessions: Array<{
+    sessionId: string;
+    projectRoot: string;
+    surface: Surface;
+    permissionMode: string;
+  }> = [];
   const prepareCalls: Array<ChannelInput<'space.extensions.prepareSkill'>> = [];
   const discardCalls: Array<ChannelInput<'space.extensions.discardSkill'>> = [];
   const deliveredDrafts: PreparedSkillDraftPayload[] = [];
@@ -210,6 +216,9 @@ function createTestHarness(initial?: {
         currentSessionPermissionMode: session.permissionMode,
       };
     },
+    onLateCreatedSession: (session) => {
+      lateCreatedSessions.push(session);
+    },
     prepareSkill: async (input) => {
       prepareCalls.push(input);
       return prepareHandler(input);
@@ -252,6 +261,7 @@ function createTestHarness(initial?: {
     precheckFailures,
     createCalls,
     activatedSessions,
+    lateCreatedSessions,
     prepareCalls,
     discardCalls,
     deliveredDrafts,
@@ -743,6 +753,139 @@ test('coordinator handles create/prepare errors, expired ready drafts, cancel mi
   assert.deepEqual(await pending, { kind: 'aborted', reason: 'cancelled' });
   assert.equal(cancelMidVerify.discardCalls.length, 1);
   assert.equal(cancelMidVerify.discardCalls[0]!.draftId, 'draft-cancelled-late');
+});
+
+test('confirming dialog closes and aborts stale confirm on NEW_CONVERSATION_EVENT or workspace project switch, while allowing dropdown project selection', async () => {
+  // 1. NEW_CONVERSATION_EVENT while confirming -> invalidateIfStale closes immediately
+  const hNewConvInvalidate = createTestHarness();
+  assert.equal(hNewConvInvalidate.coordinator.open(financeCommand(), 'homeSections'), true);
+  hNewConvInvalidate.setEnv({ newConversationGeneration: 2 });
+  hNewConvInvalidate.coordinator.invalidateIfStale();
+  assert.equal(hNewConvInvalidate.coordinator.getState().phase, 'idle');
+
+  // 2. NEW_CONVERSATION_EVENT racing with confirm() before invalidateIfStale -> aborts with 0 creates
+  const hNewConvRace = createTestHarness();
+  assert.equal(hNewConvRace.coordinator.open(financeCommand(), 'homeSections'), true);
+  hNewConvRace.setEnv({ newConversationGeneration: 2 });
+  assert.deepEqual(await hNewConvRace.coordinator.confirm(), {
+    kind: 'aborted',
+    reason: 'new-conversation',
+  });
+  assert.equal(hNewConvRace.createCalls.length, 0);
+  assert.equal(hNewConvRace.coordinator.getState().phase, 'idle');
+
+  // 3. Sidebar switches currentProjectPath from North to South while confirming -> invalidateIfStale closes immediately
+  const hProjInvalidate = createTestHarness();
+  assert.equal(hProjInvalidate.coordinator.open(financeCommand(), 'homeSections'), true);
+  hProjInvalidate.setEnv({ currentProjectPath: PROJECT_SOUTH });
+  hProjInvalidate.coordinator.invalidateIfStale();
+  assert.equal(hProjInvalidate.coordinator.getState().phase, 'idle');
+
+  // 4. Sidebar switches currentProjectPath racing with confirm() -> aborts with project-changed and 0 creates
+  const hProjRace = createTestHarness();
+  assert.equal(hProjRace.coordinator.open(financeCommand(), 'homeSections'), true);
+  hProjRace.setEnv({ currentProjectPath: PROJECT_SOUTH });
+  assert.deepEqual(await hProjRace.coordinator.confirm(), {
+    kind: 'aborted',
+    reason: 'project-changed',
+  });
+  assert.equal(hProjRace.createCalls.length, 0);
+  assert.equal(hProjRace.coordinator.getState().phase, 'idle');
+
+  // 5. User intentionally picks South in dialog dropdown while currentProjectPath remains North -> succeeds in South
+  const hDropdown = createTestHarness();
+  assert.equal(hDropdown.coordinator.open(financeCommand(), 'homeSections'), true);
+  hDropdown.coordinator.selectProject(PROJECT_SOUTH);
+  hDropdown.coordinator.invalidateIfStale();
+  assert.equal(hDropdown.coordinator.getState().phase, 'confirming');
+  const outcome = await hDropdown.coordinator.confirm();
+  assert.equal(outcome.kind, 'prepared');
+  assert.equal(hDropdown.createCalls.length, 1);
+  assert.deepEqual(hDropdown.createCalls[0], { projectRoot: PROJECT_SOUTH, surface: 'code' });
+});
+
+test('single-flight guard blocks parallel session.create after cancel and reconciles late-created sessions without activating or preparing', async () => {
+  const h = createTestHarness();
+  const createGate = createDeferred<{
+    ok: true;
+    sessionId: string;
+    projectRoot: string;
+    surface: Surface;
+    permissionMode: 'accept-edits';
+  }>();
+  h.setCreateHandler(() => createGate.promise);
+
+  assert.equal(h.coordinator.open(financeCommand(), 'homeSections'), true);
+  const firstConfirm = h.coordinator.confirm();
+  assert.equal(h.coordinator.getState().phase, 'creating');
+  assert.equal(h.createCalls.length, 1);
+
+  // Cancel closes the modal immediately so the user is never trapped
+  h.coordinator.cancel();
+  assert.equal(h.coordinator.getState().phase, 'idle');
+
+  // Reopen & confirm while the cancelled create RPC is still pending -> blocked cleanly
+  assert.equal(h.coordinator.open(financeCommand(), 'homeSections'), false);
+  assert.deepEqual(h.precheckFailures, ['create-in-flight']);
+  assert.equal(h.coordinator.getState().phase, 'idle');
+  assert.deepEqual(await h.coordinator.confirm(), { kind: 'ignored-in-flight' });
+  assert.equal(h.createCalls.length, 1);
+
+  // Late create RPC settles -> onLateCreatedSession reconciles stub, zero activation/prepare
+  createGate.resolve({
+    ok: true,
+    sessionId: 'sess-late-cancelled',
+    projectRoot: PROJECT_NORTH,
+    surface: 'code',
+    permissionMode: 'accept-edits',
+  });
+  assert.deepEqual(await firstConfirm, { kind: 'aborted', reason: 'cancelled' });
+  assert.equal(h.lateCreatedSessions.length, 1);
+  assert.equal(h.lateCreatedSessions[0]!.sessionId, 'sess-late-cancelled');
+  assert.equal(h.activatedSessions.length, 0);
+  assert.equal(h.prepareCalls.length, 0);
+  assert.equal(h.deliveredDrafts.length, 0);
+
+  // Once settled, a subsequent open & confirm works normally
+  h.setCreateHandler(async (input) => ({
+    ok: true,
+    sessionId: 'sess-fresh-2',
+    projectRoot: input.projectRoot,
+    surface: input.surface,
+    permissionMode: 'accept-edits',
+  }));
+  assert.equal(h.coordinator.open(financeCommand(), 'homeSections'), true);
+  const secondOutcome = await h.coordinator.confirm();
+  assert.equal(secondOutcome.kind, 'prepared');
+  assert.equal(h.createCalls.length, 2);
+  assert.equal(h.activatedSessions.length, 1);
+  assert.equal(h.activatedSessions[0]!.sessionId, 'sess-fresh-2');
+
+  // Also verify after-create fence abort reconciles the late-created session cleanly
+  const hFence = createTestHarness();
+  const fenceGate = createDeferred<{
+    ok: true;
+    sessionId: string;
+    projectRoot: string;
+    surface: Surface;
+    permissionMode: 'accept-edits';
+  }>();
+  hFence.setCreateHandler(() => fenceGate.promise);
+  assert.equal(hFence.coordinator.open(financeCommand(), 'homeSections'), true);
+  const fencePending = hFence.coordinator.confirm();
+  hFence.setEnv({ newConversationGeneration: 2 });
+  fenceGate.resolve({
+    ok: true,
+    sessionId: 'sess-late-fenced',
+    projectRoot: PROJECT_NORTH,
+    surface: 'code',
+    permissionMode: 'accept-edits',
+  });
+  assert.deepEqual(await fencePending, { kind: 'aborted', reason: 'new-conversation' });
+  assert.equal(hFence.lateCreatedSessions.length, 1);
+  assert.equal(hFence.lateCreatedSessions[0]!.sessionId, 'sess-late-fenced');
+  assert.equal(hFence.activatedSessions.length, 0);
+  assert.equal(hFence.prepareCalls.length, 0);
 });
 
 const browserPath = [
@@ -1284,6 +1427,555 @@ test(
       assert.ok(noProjectCheck.toasts.some((msg) => /Open a project or select a session/i.test(msg)));
       assert.equal(noProjectCheck.creates, 2); // Only the 2 confirmed flows above
       assert.equal(noProjectCheck.sessionId, null);
+    } finally {
+      await page.close();
+    }
+  },
+);
+
+const browserPartnerNoSessionFixtureSource = `
+import React, { useEffect } from 'react';
+import { createRoot } from 'react-dom/client';
+import { I18nProvider } from '../../i18n/I18nProvider.tsx';
+import { useAppStore } from '../../store/appStore.ts';
+import { useSurfaceStore } from '../../store/surface.ts';
+import { useToastStore } from '../../store/toastStore.ts';
+import { startNewConversation } from '../../store/newConversation.ts';
+import { registerPartnerSessionDraftBridge } from '../../shell/inputBridge.ts';
+import { BottomBar } from '../../shell/BottomBar.tsx';
+import { SpaceExtensionsProvider } from './SpaceExtensionsProvider.tsx';
+import { PartnerExpertProvider, usePartnerExpert } from './PartnerExpertProvider.tsx';
+import { PartnerConnectorProvider, usePartnerConnectors } from './PartnerConnectorProvider.tsx';
+import { createPartnerSessionDraftBridge } from './partnerDraftCreation.ts';
+import { ExtensionHomeSections } from './ExtensionHomeSections.tsx';
+
+const financeExt = {
+  installationId: '11111111-1111-4111-8111-111111111111',
+  id: 'org.example.finance-v7',
+  name: 'Finance Desk',
+  description: 'Partner No-session Skill fixture',
+  version: '1.0.0',
+  enabled: true,
+  status: 'active',
+  source: 'user',
+  firstInstalledAt: 100,
+  installedAt: 100,
+  hasView: false,
+  commandCount: 1,
+  expertCount: 1,
+  connectorCount: 1,
+};
+
+const financeCatalog = {
+  installationId: financeExt.installationId,
+  extensionId: financeExt.id,
+  extensionName: financeExt.name,
+  extensionVersion: financeExt.version,
+  firstInstalledAt: 100,
+  installedAt: 100,
+  commands: [
+    {
+      id: 'expense-skill',
+      title: 'Query Expenses',
+      description: 'Verify expense Skill',
+      icon: 'shield-check',
+      action: {
+        type: 'composer.prepareSkill',
+        target: { kind: 'skill', provider: 'org.example.finance', key: 'expense-query' },
+        text: 'Check monthly expenses',
+      },
+    },
+  ],
+  contributes: {
+    composerQuickActions: [],
+    composerMenus: [],
+    commandPalette: [],
+    homeSections: [
+      { id: 'finance-cards', title: 'Finance Tasks', commands: ['expense-skill'] },
+    ],
+    applicationMenus: [],
+  },
+};
+
+const expertRef = {
+  extensionId: financeExt.id,
+  expertId: 'finance-analyst',
+  revision: 1,
+};
+
+const expertSnapshot = {
+  extensionId: financeExt.id,
+  extensionVersion: '1.0.0',
+  expert: {
+    id: 'finance-analyst',
+    revision: 1,
+    name: 'Finance Analyst',
+    description: 'Helps analyze expenses',
+    prompt: 'Be a finance analyst.',
+    starterTasks: [],
+  },
+};
+
+const connectorSelection = {
+  extensionId: financeExt.id,
+  connectorId: 'feishu-docs',
+  connectionId: '00000000-0000-4000-8000-000000000001',
+  connectionRevision: 1,
+  documents: [{ url: 'https://demo.feishu.cn/docx/NorthLedger', access: 'read' }],
+};
+
+const connectorSnapshot = {
+  ...connectorSelection,
+  name: 'Feishu Docs',
+  accountLabel: 'North Finance',
+};
+
+const createCalls = [];
+const prepareCalls = [];
+let holdNextCreate = false;
+let pendingCreateResolver = null;
+let rejectNextExpertResolve = false;
+
+window.__partnerTest = {
+  createCalls,
+  prepareCalls,
+  selectDraftBindings: async () => {
+    await window.__partnerBindings.expert.select(expertRef);
+    await window.__partnerBindings.connector.select(connectorSelection);
+  },
+  makeExpertUnavailable: async () => {
+    rejectNextExpertResolve = true;
+    await window.__partnerBindings.expert.refresh();
+  },
+  holdNextCreate: () => { holdNextCreate = true; },
+  isCreateHeld: () => pendingCreateResolver !== null,
+  releaseHeldCreate: () => {
+    if (pendingCreateResolver) {
+      const fn = pendingCreateResolver;
+      pendingCreateResolver = null;
+      fn();
+    }
+  },
+  startNew: () => startNewConversation(),
+  getToasts: () => useToastStore.getState().toasts.map((item) => item.message),
+  clearToasts: () => useToastStore.setState({ toasts: [] }),
+  getStateSnapshot: () => ({
+    currentSessionId: useAppStore.getState().currentSessionId,
+    currentProjectPath: useAppStore.getState().currentProjectPath,
+    sessions: useAppStore.getState().sessions,
+    expertSnapshot: window.__partnerBindings.expert.getSnapshot(),
+    connectorSnapshot: window.__partnerBindings.connector.getSnapshot(),
+  }),
+};
+
+window.kodaxSpace = {
+  platform: 'win32',
+  on: () => () => {},
+  invoke: async (channel, input) => {
+    if (channel === 'space.extensions.list') return { ok: true, data: { extensions: [financeExt] } };
+    if (channel === 'space.extensions.uiCatalog') return { ok: true, data: { entries: [financeCatalog] } };
+    if (channel === 'space.extensions.resolveExpert') {
+      if (rejectNextExpertResolve) {
+        rejectNextExpertResolve = false;
+        return { ok: false, error: { code: 'ERR_EXPERT_UNAVAILABLE', message: 'Selected expert is offline' } };
+      }
+      return { ok: true, data: { expert: expertSnapshot } };
+    }
+    if (channel === 'space.extensions.connectors.catalog') return { ok: true, data: { connectors: [] } };
+    if (channel === 'partner.connectors.accounts') return { ok: true, data: { connections: [] } };
+    if (channel === 'partner.connectors.resolve') {
+      return {
+        ok: true,
+        data: {
+          connectors: (input.connectors ?? []).map((binding) => ({
+            binding: { ...binding, name: 'Feishu Docs', accountLabel: 'North Finance' },
+            available: true,
+          })),
+        },
+      };
+    }
+    if (channel === 'session.partnerExpert.get') return { ok: true, data: { expert: null, available: true } };
+    if (channel === 'session.partnerConnectors.get') return { ok: true, data: { connectors: [] } };
+    if (channel === 'session.create') {
+      createCalls.push(input);
+      const buildCreated = () => ({
+        ok: true,
+        data: {
+          sessionId: 'sess-partner-' + createCalls.length,
+          createdAt: Date.now(),
+          reasoningMode: 'auto',
+          permissionMode: 'accept-edits',
+          agentMode: 'ama',
+          ...(input.partnerExpert ? { partnerExpert: expertSnapshot } : {}),
+          ...(input.partnerConnectors
+            ? {
+                partnerConnectors: input.partnerConnectors.map((c) => ({
+                  ...c,
+                  name: 'Feishu Docs',
+                  accountLabel: 'North Finance',
+                })),
+              }
+            : {}),
+        },
+      });
+      if (holdNextCreate) {
+        holdNextCreate = false;
+        return await new Promise((resolve) => {
+          pendingCreateResolver = () => resolve(buildCreated());
+        });
+      }
+      return buildCreated();
+    }
+    if (channel === 'space.extensions.skillStatus') {
+      return {
+        ok: true,
+        data: {
+          bindings: [
+            {
+              installationId: financeExt.installationId,
+              commandId: 'expense-skill',
+              status: {
+                state: 'ready',
+                target: { kind: 'skill', provider: 'org.example.finance', key: 'expense-query' },
+                expiresAt: Date.now() + 60_000,
+              },
+            },
+          ],
+        },
+      };
+    }
+    if (channel === 'space.extensions.prepareSkill') {
+      prepareCalls.push(input);
+      return {
+        ok: true,
+        data: {
+          state: 'ready',
+          draftId: 'draft-partner-' + prepareCalls.length,
+          unsavedSession: true,
+          target: { kind: 'skill', provider: 'org.example.finance', key: 'expense-query' },
+          expiresAt: Date.now() + 60_000,
+          extensionId: financeExt.id,
+          extensionName: financeExt.name,
+          text: 'Check monthly expenses',
+        },
+      };
+    }
+    if (channel === 'space.extensions.discardSkill') return { ok: true, data: { discarded: true } };
+    if (channel === 'session.list') return { ok: true, data: { sessions: [] } };
+    if (channel === 'session.listRunning') return { ok: true, data: { peers: [] } };
+    if (channel === 'slash.discover') return { ok: true, data: { commands: [] } };
+    if (channel === 'project.fileSearch') return { ok: true, data: { paths: [] } };
+    if (channel === 'partner.components.list') return { ok: true, data: { components: [] } };
+    return { ok: false, error: { code: 'ERR_TEST_UNAVAILABLE', message: 'unused' } };
+  },
+};
+
+useSurfaceStore.getState().setSurface('partner');
+useAppStore.setState({
+  projects: [
+    { path: '/workspace/north', name: 'North', lastUsedAt: 2 },
+    { path: '/workspace/south', name: 'South', lastUsedAt: 1 },
+  ],
+  currentProjectPath: '/workspace/north',
+  currentSessionId: null,
+  providers: [{ id: 'anthropic', name: 'Anthropic', configured: true, defaultModel: 'claude-sonnet', models: ['claude-sonnet'] }],
+  defaultProviderId: 'anthropic',
+  runtimeConnection: {
+    state: 'ready',
+    changedAt: 100,
+    stale: false,
+    runtimeId: 'rt-1',
+    capabilities: [
+      { id: 'runtime.session.admission', version: 1, available: true },
+      { id: 'runtime.skill.exact', version: 1, available: true },
+    ],
+  },
+});
+
+function PartnerHarness() {
+  const sessionId = useAppStore((s) => s.currentSessionId);
+  const partnerExpert = usePartnerExpert();
+  const partnerConnectors = usePartnerConnectors();
+  const expertBinding = partnerExpert?.binding ?? null;
+  const connectorBinding = partnerConnectors?.binding ?? null;
+
+  useEffect(() => {
+    if (!expertBinding) return;
+    window.__partnerBindings = { expert: expertBinding, connector: connectorBinding };
+    return registerPartnerSessionDraftBridge(
+      createPartnerSessionDraftBridge(expertBinding, connectorBinding),
+    );
+  }, [expertBinding, connectorBinding]);
+
+  return (
+    <div style={{ width: '760px' }}>
+      <BottomBar />
+      {sessionId === null && <ExtensionHomeSections surface="partner" />}
+    </div>
+  );
+}
+
+createRoot(document.getElementById('root')).render(
+  <I18nProvider>
+    <SpaceExtensionsProvider>
+      <PartnerExpertProvider>
+        <PartnerConnectorProvider>
+          <PartnerHarness />
+        </PartnerConnectorProvider>
+      </PartnerExpertProvider>
+    </SpaceExtensionsProvider>
+  </I18nProvider>,
+);
+`;
+
+test(
+  'browser: Partner Create & Verify preserves Expert + Connectors, isolates cross-project drafts, fails cleanly on invalid draft, and reconciles late cancelled session stubs',
+  { skip: !browserPath || darwinCi },
+  async (t) => {
+    const bundled = await build({
+      stdin: {
+        contents: browserPartnerNoSessionFixtureSource,
+        resolveDir: fileURLToPath(new URL('.', import.meta.url)),
+        loader: 'tsx',
+      },
+      bundle: true,
+      write: false,
+      format: 'iife',
+      platform: 'browser',
+      jsx: 'automatic',
+      logLevel: 'silent',
+      define: {
+        'import.meta.glob': '__testAssetGlob',
+        'import.meta.env': '{}',
+        'import.meta.url': '"about:blank"',
+      },
+      banner: { js: 'const __testAssetGlob = () => ({});' },
+      loader: { '.png': 'dataurl', '.svg': 'dataurl', '.css': 'empty' },
+      plugins: [
+        {
+          name: 'vite-asset-environment',
+          setup(builder) {
+            builder.onResolve({ filter: /\?(?:url|inline|worker)$/ }, (args) => ({
+              path: args.path,
+              namespace: 'test-asset',
+            }));
+            builder.onLoad({ filter: /.*/, namespace: 'test-asset' }, (args) => ({
+              contents: args.path.endsWith('?worker')
+                ? 'export default class TestWorker {}'
+                : 'export default "";',
+              loader: 'js',
+            }));
+          },
+        },
+      ],
+    });
+
+    const browser = await chromium.launch({ executablePath: browserPath, headless: true });
+    t.after(() => browser.close());
+    const page = await browser.newPage({ viewport: { width: 1000, height: 800 }, locale: 'en-US' });
+    page.setDefaultTimeout(5000);
+    try {
+      await page.route('**/*', (route) =>
+        route.fulfill({ body: '<div id="root"></div>', contentType: 'text/html' }),
+      );
+      await page.goto('https://partner-no-session.test/');
+      await page.evaluate(() => localStorage.setItem('kodax-space.languageMode', 'en-US'));
+      await page.addScriptTag({ content: bundled.outputFiles[0]!.text });
+
+      const skillCard = page.getByTestId(
+        'extension-home-card-org.example.finance-v7:finance-cards-expense-skill',
+      );
+      await skillCard.waitFor();
+      const dialog = page.getByTestId('extension-create-skill-session-dialog');
+      const argsBox = page.getByRole('textbox', { name: 'Skill parameters' });
+
+      // 1. Same-project Partner Create & Verify preserves selected Expert + Connector and invokes acceptPartnerCreatedDraft
+      await page.evaluate(async () => {
+        const api = (window as unknown as {
+          __partnerTest: { selectDraftBindings: () => Promise<void> };
+        }).__partnerTest;
+        await api.selectDraftBindings();
+      });
+
+      await skillCard.click();
+      await dialog.waitFor();
+      await page.getByTestId('no-session-skill-confirm').click();
+      await argsBox.waitFor();
+
+      const sameProjectResult = await page.evaluate(() => {
+        const api = (window as unknown as {
+          __partnerTest: {
+            createCalls: Array<{
+              projectRoot: string;
+              surface: string;
+              partnerExpert?: { expertId: string };
+              partnerConnectors?: Array<{ connectorId: string }>;
+            }>;
+            getStateSnapshot: () => {
+              currentSessionId: string | null;
+              sessions: Array<{
+                sessionId: string;
+                partnerExpert?: { expert: { id: string } } | null;
+                partnerConnectors?: Array<{ connectorId: string }>;
+              }>;
+              expertSnapshot: {
+                context: { sessionId: string | null };
+                state: { expert: { expert: { id: string } } | null };
+              };
+              connectorSnapshot: {
+                context: { sessionId: string | null };
+                state: { connectors: Array<{ binding: { connectorId: string } }> };
+              };
+            };
+          };
+        }).__partnerTest;
+        return {
+          createCalls: [...api.createCalls],
+          state: api.getStateSnapshot(),
+        };
+      });
+
+      assert.equal(sameProjectResult.createCalls.length, 1);
+      assert.equal(sameProjectResult.createCalls[0]!.projectRoot, '/workspace/north');
+      assert.equal(sameProjectResult.createCalls[0]!.partnerExpert?.expertId, 'finance-analyst');
+      assert.equal(sameProjectResult.createCalls[0]!.partnerConnectors?.[0]?.connectorId, 'feishu-docs');
+      assert.equal(sameProjectResult.state.currentSessionId, 'sess-partner-1');
+      const createdStub = sameProjectResult.state.sessions.find((s) => s.sessionId === 'sess-partner-1');
+      assert.equal(createdStub?.partnerExpert?.expert.id, 'finance-analyst');
+      assert.equal(createdStub?.partnerConnectors?.[0]?.connectorId, 'feishu-docs');
+      assert.equal(sameProjectResult.state.expertSnapshot.context.sessionId, 'sess-partner-1');
+      assert.equal(sameProjectResult.state.expertSnapshot.state.expert?.expert.id, 'finance-analyst');
+      assert.equal(sameProjectResult.state.connectorSnapshot.context.sessionId, 'sess-partner-1');
+      assert.equal(
+        sameProjectResult.state.connectorSnapshot.state.connectors[0]?.binding.connectorId,
+        'feishu-docs',
+      );
+
+      // 2. Cross-project isolation: North draft selected, user explicitly picks South in dialog -> NO North expert/connectors leaked!
+      await page.evaluate(async () => {
+        const api = (window as unknown as {
+          __partnerTest: { startNew: () => void; selectDraftBindings: () => Promise<void> };
+        }).__partnerTest;
+        api.startNew();
+        await new Promise((r) => setTimeout(r, 20));
+        await api.selectDraftBindings();
+      });
+      await skillCard.waitFor();
+      await skillCard.click();
+      await dialog.waitFor();
+      await page.getByTestId('no-session-skill-project-select').selectOption('/workspace/south');
+      await page.getByTestId('no-session-skill-confirm').click();
+      await argsBox.waitFor();
+
+      const crossProjectCreate = await page.evaluate(() => {
+        const api = (window as unknown as {
+          __partnerTest: {
+            createCalls: Array<{
+              projectRoot: string;
+              partnerExpert?: unknown;
+              partnerConnectors?: unknown;
+            }>;
+          };
+        }).__partnerTest;
+        return api.createCalls[1];
+      });
+      assert.equal(crossProjectCreate?.projectRoot, '/workspace/south');
+      assert.equal(crossProjectCreate?.partnerExpert, undefined);
+      assert.equal(crossProjectCreate?.partnerConnectors, undefined);
+
+      // 3. Invalid Partner draft (captureDraft throws) fails cleanly without calling session.create
+      await page.evaluate(async () => {
+        const api = (window as unknown as {
+          __partnerTest: {
+            startNew: () => void;
+            selectDraftBindings: () => Promise<void>;
+            makeExpertUnavailable: () => Promise<void>;
+            clearToasts: () => void;
+          };
+        }).__partnerTest;
+        api.startNew();
+        await new Promise((r) => setTimeout(r, 20));
+        await api.selectDraftBindings();
+        await api.makeExpertUnavailable();
+        api.clearToasts();
+      });
+      await skillCard.waitFor();
+      await skillCard.click();
+      await dialog.waitFor();
+      await page.getByTestId('no-session-skill-confirm').click();
+      await dialog.waitFor({ state: 'hidden' });
+
+      const afterInvalidDraft = await page.evaluate(() => {
+        const api = (window as unknown as {
+          __partnerTest: { createCalls: unknown[]; getToasts: () => string[] };
+        }).__partnerTest;
+        return { creates: api.createCalls.length, toasts: api.getToasts() };
+      });
+      assert.equal(afterInvalidDraft.creates, 2);
+      assert.ok(afterInvalidDraft.toasts.some((msg) => /offline/i.test(msg)));
+
+      // 4. Cancel mid-create in SkillStatusProvider: single-flight toast blocks reopen, late session is upserted without activating or calling prepareSkill
+      await page.evaluate(async () => {
+        const api = (window as unknown as {
+          __partnerTest: {
+            startNew: () => void;
+            holdNextCreate: () => void;
+            clearToasts: () => void;
+          };
+        }).__partnerTest;
+        api.startNew();
+        await new Promise((r) => setTimeout(r, 20));
+        api.clearToasts();
+        api.holdNextCreate();
+      });
+      await skillCard.click();
+      await dialog.waitFor();
+      await page.getByTestId('no-session-skill-confirm').click();
+      await page.waitForFunction(() =>
+        (window as unknown as { __partnerTest: { isCreateHeld: () => boolean } }).__partnerTest.isCreateHeld(),
+      );
+      await page.getByTestId('no-session-skill-cancel').click();
+      await dialog.waitFor({ state: 'hidden' });
+
+      // Attempt to reopen while create is still in flight -> blocked with toast & still only 3 creates
+      await skillCard.click();
+      assert.equal(await dialog.count(), 0);
+      const inFlightCheck = await page.evaluate(() => {
+        const api = (window as unknown as {
+          __partnerTest: { createCalls: unknown[]; getToasts: () => string[] };
+        }).__partnerTest;
+        return { creates: api.createCalls.length, toasts: api.getToasts() };
+      });
+      assert.equal(inFlightCheck.creates, 3);
+      assert.ok(inFlightCheck.toasts.some((msg) => /still finishing/i.test(msg)));
+
+      // Release late session.create -> stub upserted into sidebar sessions, NOT activated, 0 extra prepareSkill
+      await page.evaluate(() =>
+        (window as unknown as { __partnerTest: { releaseHeldCreate: () => void } }).__partnerTest.releaseHeldCreate(),
+      );
+      await page.waitForFunction(() =>
+        (window as unknown as {
+          __partnerTest: {
+            getStateSnapshot: () => { sessions: Array<{ sessionId: string }> };
+          };
+        }).__partnerTest
+          .getStateSnapshot()
+          .sessions.some((s) => s.sessionId === 'sess-partner-3'),
+      );
+      const afterLateResolve = await page.evaluate(() => {
+        const api = (window as unknown as {
+          __partnerTest: {
+            prepareCalls: unknown[];
+            getStateSnapshot: () => { currentSessionId: string | null };
+          };
+        }).__partnerTest;
+        return {
+          prepareCount: api.prepareCalls.length,
+          currentSessionId: api.getStateSnapshot().currentSessionId,
+        };
+      });
+      assert.equal(afterLateResolve.currentSessionId, null);
+      assert.equal(afterLateResolve.prepareCount, 2); // Only the 2 earlier completed flows
     } finally {
       await page.close();
     }

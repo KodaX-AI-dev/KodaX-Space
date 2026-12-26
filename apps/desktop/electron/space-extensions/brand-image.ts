@@ -22,6 +22,14 @@ export interface VerifiedBrandImage {
   readonly dataUrl: string;
 }
 
+const MAX_BRAND_IMAGE_CACHE_ENTRIES = 64;
+const verifiedBrandImageCache = new Map<string, VerifiedBrandImage>();
+
+/** Clears the in-memory verified brand PNG cache (test helper). */
+export function clearBrandImageCacheForTest(): void {
+  verifiedBrandImageCache.clear();
+}
+
 function guardInterlacedInflate(bytes: Buffer, header: ParsedBrandPngHeader): void {
   if (header.interlace === 0) return;
   const maxInflatedBytes = maxInterlacedPngInflateBytes(header.width, header.height);
@@ -50,6 +58,13 @@ export function verifyAndReencodeBrandImage(
     throw new Error(BRAND_IMAGE_ERROR_MESSAGES.sha256Mismatch);
   }
 
+  const cached = verifiedBrandImageCache.get(actualSha256);
+  if (cached !== undefined) {
+    verifiedBrandImageCache.delete(actualSha256);
+    verifiedBrandImageCache.set(actualSha256, cached);
+    return cached;
+  }
+
   const header = inspectBrandPngStructure(bytes);
   guardInterlacedInflate(bytes, header);
 
@@ -76,5 +91,15 @@ export function verifyAndReencodeBrandImage(
   if (dataUrl.length > SPACE_EXTENSION_MAX_BRAND_IMAGE_DATA_URL_CHARS) {
     throw new Error(BRAND_IMAGE_ERROR_MESSAGES.sizeLimit);
   }
-  return { width: decoded.width, height: decoded.height, dataUrl };
+  const verified: VerifiedBrandImage = Object.freeze({
+    width: decoded.width,
+    height: decoded.height,
+    dataUrl,
+  });
+  if (verifiedBrandImageCache.size >= MAX_BRAND_IMAGE_CACHE_ENTRIES) {
+    const oldestKey = verifiedBrandImageCache.keys().next().value;
+    if (oldestKey !== undefined) verifiedBrandImageCache.delete(oldestKey);
+  }
+  verifiedBrandImageCache.set(actualSha256, verified);
+  return verified;
 }

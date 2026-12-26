@@ -16,6 +16,14 @@ import type {
   NoSessionSkillComposerDraftState,
   PreparedSkillDraftPayload,
 } from '../features/extensions/extensionNoSessionSkill.js';
+import type {
+  PartnerSessionDraftBridge,
+  PartnerSessionDraftCapture,
+} from '../features/extensions/partnerDraftCreation.js';
+import type {
+  PartnerConnectorSnapshotT,
+  PartnerExpertSnapshotT,
+} from '@kodax-space/space-ipc-schema';
 
 type InsertReceiver = (text: string) => void;
 type SkillReceiver = (installationId: string, commandId: string) => void;
@@ -25,6 +33,7 @@ type ComposerDraftInspector = () => NoSessionSkillComposerDraftState;
 let skillReceiver: SkillReceiver | null = null;
 let preparedSkillReceiver: PreparedSkillReceiver | null = null;
 let composerDraftInspector: ComposerDraftInspector | null = null;
+let partnerSessionDraftBridge: PartnerSessionDraftBridge | null = null;
 const composerDraftListeners = new Set<() => void>();
 
 export function registerSkillReceiver(fn: SkillReceiver): () => void {
@@ -62,6 +71,30 @@ export function registerComposerDraftInspector(fn: ComposerDraftInspector): () =
 
 export function inspectComposerDraft(): NoSessionSkillComposerDraftState | null {
   return composerDraftInspector ? composerDraftInspector() : null;
+}
+
+export function registerPartnerSessionDraftBridge(
+  bridge: PartnerSessionDraftBridge,
+): () => void {
+  partnerSessionDraftBridge = bridge;
+  return () => {
+    if (partnerSessionDraftBridge === bridge) partnerSessionDraftBridge = null;
+  };
+}
+
+export function capturePartnerSessionDraft(
+  projectRoot: string,
+): PartnerSessionDraftCapture | null {
+  return partnerSessionDraftBridge ? partnerSessionDraftBridge.captureDraft(projectRoot) : null;
+}
+
+export function acceptPartnerCreatedSessionDraft(input: {
+  readonly capture: PartnerSessionDraftCapture;
+  readonly sessionId: string;
+  readonly expert: PartnerExpertSnapshotT | null | undefined;
+  readonly connectorSnapshots: readonly PartnerConnectorSnapshotT[];
+}): boolean {
+  return partnerSessionDraftBridge ? partnerSessionDraftBridge.acceptCreatedDraft(input) : false;
 }
 
 export function notifyComposerDraftChanged(): void {

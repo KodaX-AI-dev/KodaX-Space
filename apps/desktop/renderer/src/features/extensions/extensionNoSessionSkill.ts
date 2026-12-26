@@ -21,6 +21,7 @@ import {
 import { isHomeSectionCommandVisible } from './extensionHome.js';
 
 export type NoSessionSkillPrecheckFailure =
+  | 'create-in-flight'
   | 'host-unavailable'
   | 'host-draining'
   | 'empty-session-unsupported'
@@ -109,6 +110,8 @@ export type NoSessionSkillDialogState =
       readonly target: PrepareSkillAction['target'];
       readonly placement: ExtensionCommandPlacement;
       readonly surface: Surface;
+      readonly openedProjectRoot: string | null;
+      readonly openedNewConversationGeneration: number;
       readonly selectedProjectRoot: string;
       readonly attemptId: string | null;
     };
@@ -145,7 +148,11 @@ export function createEmptyComposerDraftState(draftRevision = 0): NoSessionSkill
   };
 }
 
-function sameProjectPath(a: string | null, b: string | null, windowsPlatform: boolean): boolean {
+export function sameProjectPath(
+  a: string | null,
+  b: string | null,
+  windowsPlatform: boolean,
+): boolean {
   if (a === b) return true;
   if (!a || !b) return false;
   return canonProjectRoot(a, windowsPlatform) === canonProjectRoot(b, windowsPlatform);
@@ -210,7 +217,7 @@ function isSkillCommandActiveAndVisible(input: {
  */
 export function checkEmptySessionSkillSupport(
   status: NoSessionSkillRuntimeStatus,
-): { readonly ok: true } | { readonly ok: false; readonly reason: Exclude<NoSessionSkillPrecheckFailure, 'composer-occupied' | 'command-unavailable'> } {
+): { readonly ok: true } | { readonly ok: false; readonly reason: Exclude<NoSessionSkillPrecheckFailure, 'create-in-flight' | 'composer-occupied' | 'command-unavailable'> } {
   if (!runtimeConnectionHasFreshLiveAuthority(status.connection)) {
     return { ok: false, reason: 'host-unavailable' };
   }
@@ -361,7 +368,8 @@ export interface NoSessionSkillCoordinatorDeps {
     readonly projectRoot: string;
     readonly surface: Surface;
   }) => Promise<CreateEmptySkillSessionResult>;
-  readonly activateEmptySession: (session: CreatedEmptySkillSession) => void;
+  readonly activateEmptySession: (session: CreatedEmptySkillSession) => boolean | void;
+  readonly onLateCreatedSession?: (session: CreatedEmptySkillSession) => void;
   readonly prepareSkill: (
     input: ChannelInput<'space.extensions.prepareSkill'>,
   ) => Promise<ChannelOutput<'space.extensions.prepareSkill'>>;
@@ -391,6 +399,7 @@ export function createNoSessionSkillCoordinator(
 ): NoSessionSkillCoordinator {
   let state: NoSessionSkillDialogState = IDLE_STATE;
   let attemptCounter = 0;
+  let createInFlight = false;
   let activeAttemptId: string | null = null;
   let activeFence: NoSessionSkillIntentFence | null = null;
   let activeCreatedSession: CreatedEmptySkillSession | null = null;
@@ -420,6 +429,10 @@ export function createNoSessionSkillCoordinator(
     placement: ExtensionCommandPlacement,
   ): boolean => {
     if (state.phase === 'creating' || state.phase === 'verifying') return false;
+    if (createInFlight) {
+      deps.onPrecheckFailed?.('create-in-flight');
+      return false;
+    }
     const env = deps.getEnvironment();
     const precheck = evaluateNoSessionSkillPrecheck({ env, command, placement });
     if (!precheck.ok) {
@@ -432,6 +445,8 @@ export function createNoSessionSkillCoordinator(
       target: precheck.target,
       placement,
       surface: env.surface,
+      openedProjectRoot: env.currentProjectPath,
+      openedNewConversationGeneration: env.newConversationGeneration,
       selectedProjectRoot: precheck.defaultProjectRoot,
       attemptId: null,
     });
@@ -464,7 +479,13 @@ export function createNoSessionSkillCoordinator(
         surface: state.surface,
         placement: state.placement,
       });
-      if (env.currentSessionId !== null || env.surface !== state.surface || !active.ok) {
+      if (
+        env.currentSessionId !== null ||
+        env.surface !== state.surface ||
+        env.newConversationGeneration !== state.openedNewConversationGeneration ||
+        !sameProjectPath(env.currentProjectPath, state.openedProjectRoot, env.windowsPlatform) ||
+        !active.ok
+      ) {
         resetToIdle();
       }
       return;
@@ -527,6 +548,7 @@ export function createNoSessionSkillCoordinator(
     | { readonly ok: false; readonly outcome: NoSessionSkillOutcome }
   > => {
     let created: CreateEmptySkillSessionResult;
+    createInFlight = true;
     try {
       created = await deps.createEmptySession({
         projectRoot: fence.selectedProjectRoot,
@@ -540,9 +562,12 @@ export function createNoSessionSkillCoordinator(
       resetToIdle();
       deps.onCreateFailed?.(message);
       return { ok: false, outcome: { kind: 'create-failed', message } };
+    } finally {
+      createInFlight = false;
     }
 
     if (activeAttemptId !== attemptId) {
+      if (created.ok) deps.onLateCreatedSession?.(created);
       return { ok: false, outcome: { kind: 'aborted', reason: 'cancelled' } };
     }
     if (!created.ok) {
@@ -555,6 +580,7 @@ export function createNoSessionSkillCoordinator(
       kind: 'after-create',
     });
     if (!afterCreateCheck.ok) {
+      deps.onLateCreatedSession?.(created);
       return { ok: false, outcome: abortAttempt(afterCreateCheck.reason) };
     }
     return { ok: true, session: created };
@@ -617,8 +643,26 @@ export function createNoSessionSkillCoordinator(
   };
 
   const confirm = async (): Promise<NoSessionSkillOutcome> => {
-    if (state.phase !== 'confirming') return { kind: 'ignored-in-flight' };
+    if (state.phase !== 'confirming' || createInFlight) return { kind: 'ignored-in-flight' };
     const envBefore = deps.getEnvironment();
+    if (envBefore.newConversationGeneration !== state.openedNewConversationGeneration) {
+      return abortAttempt('new-conversation');
+    }
+    if (envBefore.surface !== state.surface) {
+      return abortAttempt('surface-changed');
+    }
+    if (envBefore.currentSessionId !== null) {
+      return abortAttempt('session-changed');
+    }
+    if (
+      !sameProjectPath(
+        envBefore.currentProjectPath,
+        state.openedProjectRoot,
+        envBefore.windowsPlatform,
+      )
+    ) {
+      return abortAttempt('project-changed');
+    }
     const precheck = evaluateNoSessionSkillPrecheck({
       env: envBefore,
       command: state.command,
@@ -652,13 +696,17 @@ export function createNoSessionSkillCoordinator(
     if (!createResult.ok) return createResult.outcome;
 
     activeCreatedSession = createResult.session;
-    deps.activateEmptySession(createResult.session);
+    if (deps.activateEmptySession(createResult.session) === false) {
+      return abortAttempt('composer-changed');
+    }
     setState({
       phase: 'verifying',
       command: precheck.command,
       target: precheck.target,
       placement: fence.placement,
       surface: fence.surface,
+      openedProjectRoot: fence.initialProjectRoot,
+      openedNewConversationGeneration: fence.newConversationGeneration,
       selectedProjectRoot: fence.selectedProjectRoot,
       attemptId,
     });

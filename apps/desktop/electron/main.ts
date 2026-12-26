@@ -695,6 +695,13 @@ function createMainWindow(): BrowserWindow {
   };
   const mainWebContentsId = win.webContents.id;
   extensionMenuController.registry.registerMainWindow(mainWebContentsId);
+  win.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+    if (isInPlace || !isMainFrame) return;
+    extensionMenuController.handleMainFrameNavigation(mainWebContentsId);
+  });
+  win.webContents.on('render-process-gone', () => {
+    extensionMenuController.handleMainFrameNavigation(mainWebContentsId);
+  });
   win.on('show', invalidateMainWindow);
   win.on('focus', () => {
     invalidateMainWindow();

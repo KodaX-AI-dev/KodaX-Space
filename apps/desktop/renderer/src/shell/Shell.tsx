@@ -107,6 +107,7 @@ import {
   PARTNER_CONNECTOR_DETAIL_EVENT,
   PARTNER_CONNECTOR_DIALOG_EVENT,
   PARTNER_CONNECTOR_MANAGE_EVENT,
+  usePartnerConnectors,
   type PartnerConnectorDetailRequest,
 } from '../features/extensions/PartnerConnectorProvider.js';
 import { PartnerRemoteRecordsProvider } from '../features/extensions/usePartnerRemoteRecords.js';
@@ -114,8 +115,11 @@ import {
   PartnerExpertProvider,
   PARTNER_EXPERT_DETAIL_EVENT,
   PARTNER_EXPERT_MANAGE_EVENT,
+  usePartnerExpert,
   type PartnerExpertDetailRequest,
 } from '../features/extensions/PartnerExpertProvider.js';
+import { createPartnerSessionDraftBridge } from '../features/extensions/partnerDraftCreation.js';
+import { registerPartnerSessionDraftBridge } from './inputBridge.js';
 import { NEW_CONVERSATION_EVENT, startNewConversation } from '../store/newConversation.js';
 import {
   createExtensionViewSelection,
@@ -349,6 +353,16 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
   const shellRootRef = useRef<HTMLDivElement | null>(null);
   // F045: surface 一等状态（替代旧 local mode）。Partner 自本版起有真实空壳。
   const currentSurface = useSurfaceStore((s) => s.currentSurface);
+  const partnerExpert = usePartnerExpert();
+  const partnerConnectors = usePartnerConnectors();
+  const partnerExpertBinding = partnerExpert?.binding ?? null;
+  const partnerConnectorBinding = partnerConnectors?.binding ?? null;
+  useEffect(() => {
+    if (!partnerExpertBinding) return;
+    return registerPartnerSessionDraftBridge(
+      createPartnerSessionDraftBridge(partnerExpertBinding, partnerConnectorBinding),
+    );
+  }, [partnerExpertBinding, partnerConnectorBinding]);
 
   // F060: Liquid Glass 光标 specular 高光（balanced/full 档；纯 CSS 变量，pointer-events:none 不挡点击）。
   useSpotlight();

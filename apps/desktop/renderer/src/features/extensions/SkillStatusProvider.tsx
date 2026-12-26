@@ -13,6 +13,8 @@ import {
 import type {
   ChannelInput,
   ChannelOutput,
+  PartnerConnectorSnapshotT,
+  PartnerExpertSnapshotT,
   SessionMeta,
   SpaceCoderConnectionProjectionT,
   SpaceExtensionHiddenEntryT,
@@ -29,6 +31,8 @@ import {
 } from '../../store/runtimeProjectionState.js';
 import { useI18n, translateMessage } from '../../i18n/I18nProvider.js';
 import {
+  acceptPartnerCreatedSessionDraft,
+  capturePartnerSessionDraft,
   deliverPreparedSkillDraft,
   inspectComposerDraft,
   requestSkillDraft,
@@ -48,6 +52,7 @@ import {
   checkEmptySessionSkillSupport,
   createEmptyComposerDraftState,
   createNoSessionSkillCoordinator,
+  sameProjectPath,
   type CreatedEmptySkillSession,
   type CreateEmptySkillSessionResult,
   type NoSessionSkillCoordinator,
@@ -57,6 +62,7 @@ import {
   type NoSessionSkillPrepareFailureState,
   type PreparedSkillDraftPayload,
 } from './extensionNoSessionSkill.js';
+import type { PartnerSessionDraftCapture } from './partnerDraftCreation.js';
 import { ExtensionCreateSkillSessionDialog } from './ExtensionCreateSkillSessionDialog.js';
 
 type Scope = ChannelInput<'space.extensions.skillStatus'>;
@@ -255,6 +261,9 @@ export function resolveSkillBindingStatus(input: {
 
 function toastForPrecheckFailure(reason: NoSessionSkillPrecheckFailure): void {
   switch (reason) {
+    case 'create-in-flight':
+      pushToast(translateMessage('extensions.skill.noSessionCreateInFlight'), 'warning', 3500);
+      return;
     case 'host-unavailable':
       pushToast(translateMessage('extensions.skill.noSessionHostUnavailable'), 'warning', 3500);
       return;
@@ -444,9 +453,16 @@ function readNoSessionSkillEnvironment(refs: {
   };
 }
 
+interface CreatedSkillSessionEntry {
+  readonly stub: SessionMeta;
+  readonly partnerDraft: PartnerSessionDraftCapture | null;
+  readonly partnerExpert: PartnerExpertSnapshotT | null | undefined;
+  readonly partnerConnectors: readonly PartnerConnectorSnapshotT[];
+}
+
 async function createEmptySkillSessionFromStore(
   input: { readonly projectRoot: string; readonly surface: Surface },
-  createdStubs: Map<string, SessionMeta>,
+  createdStubs: Map<string, CreatedSkillSessionEntry>,
 ): Promise<CreateEmptySkillSessionResult> {
   const bridge = window.kodaxSpace;
   if (!bridge) return { ok: false, message: translateMessage('extensions.desktopRequired') };
@@ -465,12 +481,32 @@ async function createEmptySkillSessionFromStore(
   if (resolved.provider === null) {
     return { ok: false, message: translateMessage('modelPicker.noConfiguredProviders') };
   }
+  let partnerDraft: PartnerSessionDraftCapture | null = null;
+  const windowsPlatform = bridge.platform === 'win32';
+  if (
+    input.surface === 'partner' &&
+    store.currentProjectPath &&
+    sameProjectPath(input.projectRoot, store.currentProjectPath, windowsPlatform)
+  ) {
+    try {
+      partnerDraft = capturePartnerSessionDraft(store.currentProjectPath);
+    } catch (error) {
+      return {
+        ok: false,
+        message: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
   const payload: ChannelInput<'session.create'> = {
     projectRoot: input.projectRoot,
     provider: resolved.provider,
     ...(resolved.model ? { model: resolved.model } : {}),
     ...resolved.runtimeOverrides,
     surface: input.surface,
+    ...(partnerDraft?.expertDraft.expert ? { partnerExpert: partnerDraft.expertDraft.expert } : {}),
+    ...(partnerDraft?.connectorDraft
+      ? { partnerConnectors: partnerDraft.connectorDraft.connectors }
+      : {}),
   };
   const result = await invokeWithTimeout(bridge, 'session.create', payload);
   if (!result.ok) return { ok: false, message: result.error.message };
@@ -483,11 +519,22 @@ async function createEmptySkillSessionFromStore(
     permissionMode: result.data.permissionMode,
     agentMode: result.data.agentMode,
     surface: input.surface,
+    ...(result.data.partnerExpert !== undefined
+      ? { partnerExpert: result.data.partnerExpert }
+      : {}),
+    ...(result.data.partnerConnectors !== undefined
+      ? { partnerConnectors: result.data.partnerConnectors }
+      : {}),
     title: undefined,
     createdAt: result.data.createdAt,
     lastActivityAt: result.data.createdAt,
   };
-  createdStubs.set(stub.sessionId, stub);
+  createdStubs.set(stub.sessionId, {
+    stub,
+    partnerDraft,
+    partnerExpert: result.data.partnerExpert,
+    partnerConnectors: result.data.partnerConnectors ?? [],
+  });
   return {
     ok: true,
     sessionId: stub.sessionId,
@@ -499,12 +546,21 @@ async function createEmptySkillSessionFromStore(
 
 function activateCreatedSkillSession(
   session: CreatedEmptySkillSession,
-  createdStubs: Map<string, SessionMeta>,
-): void {
+  createdStubs: Map<string, CreatedSkillSessionEntry>,
+): boolean {
   const store = useAppStore.getState();
-  const stub = createdStubs.get(session.sessionId);
+  const entry = createdStubs.get(session.sessionId);
   createdStubs.delete(session.sessionId);
-  if (stub) store.upsertSession(stub);
+  if (entry) store.upsertSession(entry.stub);
+  if (entry?.partnerDraft && session.surface === 'partner') {
+    const accepted = acceptPartnerCreatedSessionDraft({
+      capture: entry.partnerDraft,
+      sessionId: session.sessionId,
+      expert: entry.partnerExpert,
+      connectorSnapshots: entry.partnerConnectors,
+    });
+    if (!accepted) return false;
+  }
   store.setCurrentSession(session.sessionId);
   store.setPendingProviderId(null);
   void window.kodaxSpace
@@ -521,6 +577,16 @@ function activateCreatedSkillSession(
       }
     })
     .catch(() => undefined);
+  return true;
+}
+
+function handleLateCreatedSkillSession(
+  session: CreatedEmptySkillSession,
+  createdStubs: Map<string, CreatedSkillSessionEntry>,
+): void {
+  const entry = createdStubs.get(session.sessionId);
+  createdStubs.delete(session.sessionId);
+  if (entry) useAppStore.getState().upsertSession(entry.stub);
 }
 
 function discardSkillDraftBestEffort(input: ChannelInput<'space.extensions.discardSkill'>): void {
@@ -545,12 +611,13 @@ function buildNoSessionSkillCoordinatorDeps(refs: {
   readonly homePrefsRef: { readonly current: HomePrefsStoreSnapshot | null | undefined };
   readonly newConversationGenRef: { readonly current: number };
   readonly blurGenRef: { readonly current: number };
-  readonly createdStubsRef: { readonly current: Map<string, SessionMeta> };
+  readonly createdStubsRef: { readonly current: Map<string, CreatedSkillSessionEntry> };
 }): NoSessionSkillCoordinatorDeps {
   return {
     getEnvironment: () => readNoSessionSkillEnvironment(refs),
     createEmptySession: (input) => createEmptySkillSessionFromStore(input, refs.createdStubsRef.current),
     activateEmptySession: (session) => activateCreatedSkillSession(session, refs.createdStubsRef.current),
+    onLateCreatedSession: (session) => handleLateCreatedSkillSession(session, refs.createdStubsRef.current),
     prepareSkill: async (input) => {
       const bridge = window.kodaxSpace;
       if (!bridge) return { state: 'unavailable' };
@@ -581,7 +648,7 @@ function useNoSessionSkillController(
   homePrefsRef.current = homePrefsSnapshot;
   const newConversationGenRef = useRef(0);
   const blurGenRef = useRef(0);
-  const createdStubsRef = useRef(new Map<string, SessionMeta>());
+  const createdStubsRef = useRef(new Map<string, CreatedSkillSessionEntry>());
 
   const coordinatorRef = useRef<NoSessionSkillCoordinator | null>(null);
   if (coordinatorRef.current === null) {

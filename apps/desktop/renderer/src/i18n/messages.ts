@@ -427,6 +427,8 @@ export const messages = {
     'extensions.skill.noSessionNoProject':
       'Open a project or select a session before verifying this Skill.',
     'extensions.skill.noSessionCreateFailed': 'Could not create an empty session: {message}',
+    'extensions.skill.noSessionCreateInFlight':
+      'Previous session creation is still finishing. Wait a moment and try again.',
     'extensions.skill.noSessionAborted':
       'Skill verification stopped because your workspace context or draft changed.',
     'extensions.skillUnsupported': 'This runtime cannot verify the exact Skill. Use a compatible runtime.',
@@ -4594,6 +4596,7 @@ export const messages = {
       '当前运行时不支持只建空会话，请先选择一个已有会话。',
     'extensions.skill.noSessionNoProject': '请先打开项目或选择已有会话，再核对此 Skill。',
     'extensions.skill.noSessionCreateFailed': '无法新建空会话：{message}',
+    'extensions.skill.noSessionCreateInFlight': '上一次会话创建尚未完成，请稍后再试。',
     'extensions.skill.noSessionAborted': '工作区上下文或草稿已变化，已停止本次 Skill 核对。',
     'extensions.skillUnsupported': '当前运行时无法核实指定的 Skill，请使用兼容的运行时。',
     'extensions.emptyTitle': '尚未安装扩展',

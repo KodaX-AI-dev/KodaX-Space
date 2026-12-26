@@ -147,6 +147,13 @@ export class ExtensionMenuTargetRegistry {
     if (removed || hadContext) this.revision += 1;
   }
 
+  clearWindowContext(webContentsId: number): boolean {
+    if (!this.eligibleMainWindows.has(webContentsId)) return false;
+    this.contexts.delete(webContentsId);
+    this.revision += 1;
+    return true;
+  }
+
   isEligibleMainWindow(webContentsId: number): boolean {
     return this.eligibleMainWindows.has(webContentsId);
   }
@@ -564,6 +571,13 @@ export class ExtensionApplicationMenuController {
   handleFocusChange(webContentsId: number | null): void {
     const changed = this.registry.setFocusedWindow(webContentsId);
     if (changed && this.host.platform === 'darwin') {
+      this.rebuildFromCache();
+    }
+  }
+
+  handleMainFrameNavigation(webContentsId: number): void {
+    const cleared = this.registry.clearWindowContext(webContentsId);
+    if (cleared && this.host.platform === 'darwin') {
       this.rebuildFromCache();
     }
   }

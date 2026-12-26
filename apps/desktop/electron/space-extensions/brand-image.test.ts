@@ -4,6 +4,7 @@ import test from 'node:test';
 import { PNG } from 'pngjs';
 import {
   BRAND_IMAGE_SAFE_ERROR_MESSAGES,
+  clearBrandImageCacheForTest,
   verifyAndReencodeBrandImage,
 } from './brand-image.js';
 
@@ -189,4 +190,43 @@ test('rejects animated PNG (APNG acTL/fcTL/fdAT), spoofed JPEG/SVG/GIF/WebP, tra
   );
 
   assert.ok(BRAND_IMAGE_SAFE_ERROR_MESSAGES.size >= 5);
+});
+
+test('caches verified brand PNGs by verified sha256 with bounded LRU eviction while always rejecting tampered bytes', () => {
+  clearBrandImageCacheForTest();
+
+  const imgA = makeSolidPng(4, 4, [1, 2, 3, 255]);
+  const shaA = sha256Hex(imgA);
+  const firstA = verifyAndReencodeBrandImage(imgA, shaA);
+  const secondA = verifyAndReencodeBrandImage(imgA, shaA);
+  assert.equal(secondA, firstA, 'verified cache hit must reuse cached VerifiedBrandImage');
+
+  // Tampered bytes with the cached expectedSha256 MUST still fail SHA-256 verification immediately
+  const tampered = makeSolidPng(4, 4, [9, 9, 9, 255]);
+  assert.throws(
+    () => verifyAndReencodeBrandImage(tampered, shaA),
+    /integrity hash mismatch/i,
+  );
+
+  // Hot entry imgB stays cached when touched before filling 64 other entries, while oldest imgA is evicted
+  const imgB = makeSolidPng(4, 4, [4, 5, 6, 255]);
+  const shaB = sha256Hex(imgB);
+  const firstB = verifyAndReencodeBrandImage(imgB, shaB);
+
+  // Insert 62 distinct entries (cache now at 64: [A, B, 2..63])
+  for (let i = 0; i < 62; i += 1) {
+    const filler = makeSolidPng(4, 4, [10 + i, 20, 30, 255]);
+    verifyAndReencodeBrandImage(filler, sha256Hex(filler));
+  }
+  // Touch B to refresh its LRU position before overflow
+  assert.equal(verifyAndReencodeBrandImage(imgB, shaB), firstB);
+
+  // Insert 1 more entry -> evicts oldest (A), keeps refreshed B
+  const overflow = makeSolidPng(4, 4, [200, 201, 202, 255]);
+  verifyAndReencodeBrandImage(overflow, sha256Hex(overflow));
+
+  assert.equal(verifyAndReencodeBrandImage(imgB, shaB), firstB, 'LRU-refreshed entry must remain cached');
+  const recomputedA = verifyAndReencodeBrandImage(imgA, shaA);
+  assert.notEqual(recomputedA, firstA, 'evicted oldest entry must be recomputed');
+  assert.deepEqual(recomputedA, firstA);
 });
