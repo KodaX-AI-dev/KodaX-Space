@@ -799,7 +799,7 @@ Runtime owner。KodaX 0.7.97-rc.7 起，A2A 服务不再决定 Host 能否启动
   - 禁用或卸载扩展后，快捷按钮与命令面板条目即时移除，当前输入框中的草稿与历史对话不受影响。
   - 官方提供 `kodax.office-essentials`（办公效率包）与 `kodax.developer-essentials`（研发效率包）两套示例扩展源码（位于仓库 `extensions/`），可直接使用 `node scripts/build-declarative-extension.mjs <目录>` 打包。
 
-#### 用指定 Skill 处理文字（候选 v6，仅开发验证）
+#### 用指定 Skill 处理文字（`hostApiVersion: 6`）
 
 开发版和打包版均需连接支持精确发送的运行时。安装提示列出扩展**自己声明**的 Skill 及变更。安装不会授予权限，也不会自动安装缺少的 Skill。同 ID 替换后需要重新启用扩展。
 

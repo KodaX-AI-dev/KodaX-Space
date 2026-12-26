@@ -240,3 +240,61 @@ test('an unavailable extension subscription is reported without crashing the cor
   assert.equal(catalog.getSnapshot().loading, false);
   assert.deepEqual(catalog.getSnapshot().extensions, []);
 });
+
+test('catalog works without listUiCatalog, notifies subscribers, and refreshes on concurrent revision', async () => {
+  const { api, publish } = fixture();
+  delete api.listUiCatalog;
+  let notifications = 0;
+  const catalog = createExtensionCatalog(api);
+  const stopListen = catalog.subscribe(() => {
+    notifications += 1;
+  });
+
+  await catalog.refresh();
+  assert.deepEqual(catalog.getSnapshot().uiCatalog, []);
+  assert.ok(notifications >= 1);
+
+  // Concurrent change during install / setEnabled / uninstall triggers a full refresh.
+  let refreshCount = 0;
+  const origList = api.list;
+  api.list = async () => {
+    refreshCount += 1;
+    return origList();
+  };
+  const stop = catalog.connect();
+  api.install = async () => {
+    publish([extension]);
+    return { extension };
+  };
+  await catalog.install();
+  api.setEnabled = async () => {
+    publish([{ ...extension, enabled: false, status: 'disabled' }]);
+    return { ...extension, enabled: false, status: 'disabled' };
+  };
+  await catalog.setEnabled(extension.id, false);
+  api.uninstall = async () => {
+    publish([]);
+  };
+  await catalog.uninstall(extension.id);
+  assert.ok(refreshCount >= 4);
+  stop();
+  stopListen();
+});
+
+test('push-triggered uiCatalog refresh failure clears stale quick actions and records error', async () => {
+  const { api, publish, setUiEntries } = fixture();
+  setUiEntries([uiEntry]);
+  const catalog = createExtensionCatalog(api);
+  const stop = catalog.connect();
+  await catalog.refresh();
+  assert.equal(catalog.getSnapshot().uiCatalog.length, 1);
+
+  api.listUiCatalog = async () => {
+    throw new Error('ui refresh broke');
+  };
+  publish([extension]);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(catalog.getSnapshot().uiCatalog, []);
+  assert.equal(catalog.getSnapshot().error, 'ui refresh broke');
+  stop();
+});

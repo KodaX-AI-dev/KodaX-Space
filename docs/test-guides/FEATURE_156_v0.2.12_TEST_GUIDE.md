@@ -1,12 +1,23 @@
 # F156 指定 Skill 快捷操作验收指南
 
-**规划版本** v0.2.0（保留原指南文件名） · **测试日期** 2026-12-16 · **测试人员** 自动化执行，未记录人工签收
+**规划版本** v1.0.0（保留原指南文件名） · **测试日期** 2026-12-26 · **测试人员** 自动化执行，未记录人工签收
 
 ## 功能概述
 
 [设计与故事 1–14](../features/v0.2.0.md#feature_156-space-extension-capability-binding) 要求用户能在 Coder 和 Partner 核对真实来源，再将文字交给指定 Skill。模板只填入文字。受理后可在原会话查看运行结果，丢失应答时只能查原请求。操作名称见[中文手册](../USER_MANUAL.zh-CN.md)和应用内 `space_manual` 的 `extensions` 主题。
 
-**F156 已完成 T1–T7。T8 已接通打包版，正式发布验收待复核。** 两种构建使用相同的 Host 能力与状态检查。当前 Windows x64 实测使用本地 `0.8.0-alpha.1`，正式交付时用配套 SDK 重验 [T8](../features/v0.2.0.md#feature_156-space-extension-capability-binding) 与[收据策略](../features/v0.2.0.md#收据保留与存储更换)。
+**F156 已完成 T1–T8，已在公开 npm Registry 包 `@kodax-ai/kodax@0.8.0-alpha.6`（`kodax/2` rev 11）上完成未打包与 Windows x64 打包真实 Host 验收。** 两种构建使用相同的 Host 能力与状态检查。待 KodaX `0.8.0` GA 正式发布时，将随标准 GA 发布门禁例行复验。
+
+## 2026-12-26 发布版 Registry SDK `0.8.0-alpha.6`（`kodax/2` rev 11）T8 验收
+
+在 Space `0.2.0-alpha.6`（`main`）与已锁定发布的 npm Registry SDK `@kodax-ai/kodax@0.8.0-alpha.6`（`kodax/2` revision 11，包内 `dist/host-protocol.contract.json` SHA-256 `445ce509b7157132aac38c542eb4d14245347e898164ff8a92f468720d06762f`）上完成 F156 T8 闭环验收：
+
+- **契约逐项核对**：对照 `host-protocol.contract.json` 与已安装 SDK 运行时实现，确认 `skill.resolve` 的 `provenance.verification`（拒绝 `local_unverified`）、`eligibility.explicit`、`revision` 摘要校验、`HostProtocolError` 全部 9 项 Skill 错误码与 `session_busy`/`request_id_reused` 映射、`input.submit` 断链中止防止自动重放以及 `input.get` 收据查证与本地保留策略全部一致。
+- **构建与静态检查**：`npm run typecheck`、`npm run lint`（`--max-warnings 0`）与 `npm run build:smoke` 均一次通过。
+- **核心模块覆盖率（Node 专项 361 通过、3 项 Windows 平台条件跳过、0 失败）**：覆盖 11 个 F156 核心逻辑/Schema/IPC/存储模块（`skill-admission.ts`、`skill-host.ts`、`skill-receipts.ts`、`skill-drafts.ts`、`skill-status.ts`、`store.ts`、`archive.ts`、`space-extensions.ts`、`space-extension.ts`、`extensionCatalog.ts`、`extensionQuickActions.ts`），合计 **行 95.85%、分支 88.57%、函数 92.20%**；其中 `skill-admission.ts` 100%/90.00%/100%、`skill-host.ts` 95.41%/85.19%/90.91%、`skill-receipts.ts` 92.59%/84.00%/90.91%、`skill-status.ts` 97.41%/84.06%/86.67%、`skill-drafts.ts` 88.26%/88.42%/90.00%、`extensionCatalog.ts` 100%/83.05%/95.65%。
+- **未打包 Electron 真实 Host E2E**：运行 `space-ui-extensions.spec.ts`、`space-skill-sdk.spec.ts`、`space-skill-lifecycle.spec.ts`、`sdk-catalog-alignment.spec.ts`（`--grep-invert "packaged|real rev 8" --workers=1 --retries=0`），**30/30 一次通过**（6.0 分钟）；`space-skill-lifecycle.spec.ts -g "real Host and Space restart" --repeat-each=3` **3/3 通过**（59.7 秒）。
+- **Windows x64 打包版真实 Host E2E**：以 `--win --x64 --dir` 构建未签名目录版（`app.asar` SHA-256 `b43ee7c7c19d00991ff1c34d4d8857b7baf3ccdbe8b8f8a1a5de35129da95698`），设置 `SPACE_E2E_EXECUTABLE` 串行运行 `space-skill-sdk.spec.ts`、`space-skill-lifecycle.spec.ts`、`sdk-catalog-alignment.spec.ts`（`--workers=1 --retries=0 --grep-invert "real rev 8|checking a restored receipt while stale|health refresh during"`），**14/14 一次通过**（2.6 分钟）。验收后已清理临时打包目录并恢复 Node ABI 的 `better-sqlite3`。
+- **手册同步**：更新 [中文用户手册](../USER_MANUAL.zh-CN.md) 移除过时的“候选 v6，仅开发验证”标题后缀，并确认应用内 `space_manual` `extensions` 主题与 `space-manual-topics.test.ts` 通过。
 
 ## 2026-12-16 排期调整时的定向复测
 

@@ -22,6 +22,7 @@ Space 初始化共享 Host 时仍检查 `REQUIRED_HOST_METHODS`，其中包括�
 - Task Dock 分别折叠更早的已完成事项与已结束子 Agent。计划保留所有未完成事项和最近三项已完成事项。Agent 状态继续由 `actor.tree` 与 `actor.wait` 推送，不依赖对话历史条数。Quick Ask 按会话投影更新回复。
 - 后台命令日志从当前会话中 Host 已登记的本机日志读取，打开后持续刷新，命令结束时读取最终输出。日志跟随由用户的滚动位置决定。上下文量规按有效自动压缩阈值在 70% / 90% 提示，明细同时展示模型窗口上限。
 - 更新后的 Linux / macOS 原生文本事务随 SDK 交付，应用内 `space_manual` 自动继承 SDK 的可复制扩展属性与 ACL 保留说明。
+- **2026-12-26 · F156 T8 验收闭环（Registry `0.8.0-alpha.6` / `kodax/2` rev 11）**：对照包内 `host-protocol.contract.json`（SHA-256 `445ce509b7157132aac38c542eb4d14245347e898164ff8a92f468720d06762f`）复核 `provenance.verification`、`eligibility.explicit`、`HostProtocolError` 映射与收据保留策略均一致；核心模块 Node 覆盖率达行 95.85% / 分支 88.57% / 函数 92.20%；未打包真实 Host E2E 30/30（含完整重启 3/3）与 Windows x64 打包版真实 Host E2E 14/14（`app.asar` SHA-256 `b43ee7c7c19d00991ff1c34d4d8857b7baf3ccdbe8b8f8a1a5de35129da95698`）均零重试一次通过，详见 [F156 验收指南](test-guides/FEATURE_156_v0.2.12_TEST_GUIDE.md)。KodaX `0.8.0` GA 正式发布时将随标准 GA 门禁复验。
 
 ## 2026-12-24 · Space `0.2.0-alpha.5` / Registry SDK `0.8.0-alpha.5`
 
