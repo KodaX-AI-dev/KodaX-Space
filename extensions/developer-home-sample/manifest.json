@@ -1,0 +1,89 @@
+{
+  "formatVersion": 1,
+  "hostApiVersion": 7,
+  "id": "kodax.developer-home-sample",
+  "name": "Developer Home Sample",
+  "description": "面向研发场景的独立 v7 示例扩展，提供紧凑研发首页方案、高频研发卡片分组与应用菜单（纯模板命令，不依赖 Skill 运行时）。",
+  "version": "0.1.0",
+  "requiredHostCapabilities": [
+    "spaceUiQuickActionsV1",
+    "spaceHomeV1",
+    "spaceApplicationMenuV1"
+  ],
+  "commands": [
+    {
+      "id": "pr-review",
+      "title": "评审变更差异",
+      "description": "聚焦正确性、并发边界与安全风险审阅当前改动",
+      "icon": "code",
+      "action": {
+        "type": "composer.insertText",
+        "text": "请审阅当前代码变更差异，按严重程度列出正确性缺陷、边界风险、安全问题与可维护性建议：\n\n变更范围：\n"
+      }
+    },
+    {
+      "id": "bug-triage",
+      "title": "排查故障根因",
+      "description": "结合日志与调用栈定位根因并给出最小复现与修复方案",
+      "icon": "bug",
+      "action": {
+        "type": "composer.insertText",
+        "text": "请根据以下报错与上下文定位故障根因，区分现象与根因，给出最小复现步骤与修复方案：\n\n故障日志：\n"
+      }
+    },
+    {
+      "id": "test-plan",
+      "title": "补充测试计划",
+      "description": "设计覆盖主路径、边界条件与异常恢复的测试用例清单",
+      "icon": "test-tube",
+      "action": {
+        "type": "composer.insertText",
+        "text": "请为目标模块设计一份可执行的测试计划，覆盖正常路径、边界输入、并发竞态与错误恢复：\n\n目标模块：\n"
+      }
+    },
+    {
+      "id": "release-note",
+      "title": "生成发布说明",
+      "description": "按用户可见变更、修复与升级注意点提炼发布说明",
+      "icon": "git-commit",
+      "action": {
+        "type": "composer.insertText",
+        "text": "请根据近期提交整理一份清晰的版本发布说明，按「新功能 / 问题修复 / 升级注意」分组列出：\n\n变更列表：\n"
+      }
+    }
+  ],
+  "contributes": {
+    "homeSections": [
+      {
+        "id": "dev-featured",
+        "title": "研发高频任务",
+        "commands": ["pr-review", "bug-triage"]
+      },
+      {
+        "id": "dev-quality",
+        "title": "测试与交付",
+        "commands": ["test-plan", "release-note"]
+      }
+    ],
+    "homeLayouts": [
+      {
+        "id": "dev-compact",
+        "title": "研发紧凑工作台",
+        "layout": "compact",
+        "hero": {
+          "title": "研发工作台",
+          "description": "代码评审、故障定位与测试交付一站式入口"
+        },
+        "sections": ["hero", "featured", "composer", "sharedCards"],
+        "featured": "dev-featured"
+      }
+    ],
+    "applicationMenus": [
+      {
+        "id": "dev-actions",
+        "title": "研发快捷操作",
+        "commands": ["pr-review", "bug-triage", "test-plan", "release-note"]
+      }
+    ]
+  }
+}

@@ -1,0 +1,93 @@
+{
+  "formatVersion": 1,
+  "hostApiVersion": 7,
+  "id": "kodax.office-home-sample",
+  "name": "Office Home Sample",
+  "description": "面向办公场景的独立 v7 示例扩展，提供带离线品牌图的居中首页方案、推荐任务分组与应用菜单（纯模板命令，不依赖 Skill 运行时）。",
+  "version": "0.1.0",
+  "requiredHostCapabilities": [
+    "spaceUiQuickActionsV1",
+    "spaceHomeV1",
+    "spaceApplicationMenuV1"
+  ],
+  "commands": [
+    {
+      "id": "briefing",
+      "title": "项目简报",
+      "description": "提炼项目背景、里程碑进展、风险与下一步行动",
+      "icon": "file-text",
+      "action": {
+        "type": "composer.insertText",
+        "text": "请整理一份结构清晰的项目简报，包含：1）目标与背景；2）本周关键进展；3）风险与阻塞；4）下阶段行动计划：\n\n原始素材：\n"
+      }
+    },
+    {
+      "id": "daily-sync",
+      "title": "每日同步",
+      "description": "按办公日报口径整理今日产出、阻塞与明日重点",
+      "icon": "clipboard-list",
+      "action": {
+        "type": "composer.insertText",
+        "text": "请按办公日报口径整理今日同步：已完成事项、需协作阻塞项与明日优先目标：\n\n工作记录：\n"
+      }
+    },
+    {
+      "id": "meeting-notes",
+      "title": "整理会议纪要",
+      "description": "从讨论记录提取决议、责任人与截止时间",
+      "icon": "list-checks",
+      "action": {
+        "type": "composer.insertText",
+        "text": "请将以下会议记录整理为结构化纪要，明确区分已达成决议、行动项（事项/责任人/截止时间）与待确认事项：\n\n会议记录：\n"
+      }
+    },
+    {
+      "id": "status-update",
+      "title": "撰写进度更新",
+      "description": "起草面向管理层或合作方的简明进度同步邮件",
+      "icon": "mail",
+      "action": {
+        "type": "composer.insertText",
+        "text": "请帮我起草一封面向【目标读者】的进度更新说明，先给三行核心结论，再补充关键数据与后续安排：\n\n当前进展：\n"
+      }
+    }
+  ],
+  "contributes": {
+    "homeSections": [
+      {
+        "id": "office-featured",
+        "title": "办公推荐任务",
+        "commands": ["briefing", "daily-sync"]
+      },
+      {
+        "id": "office-more",
+        "title": "日常文档协作",
+        "commands": ["meeting-notes", "status-update"]
+      }
+    ],
+    "homeLayouts": [
+      {
+        "id": "office-centered",
+        "title": "办公居中首页",
+        "layout": "centered",
+        "hero": {
+          "title": "欢迎使用办公工作台",
+          "description": "快速起草简报、同步进度与整理会议纪要",
+          "image": {
+            "path": "assets/brand.png",
+            "sha256": "66fbc87faf70160adb13c3049ac550685ae0bf9a157822be87da878cfb0ee0c6"
+          }
+        },
+        "sections": ["hero", "composer", "featured", "sharedCards", "builtIn"],
+        "featured": "office-featured"
+      }
+    ],
+    "applicationMenus": [
+      {
+        "id": "office-actions",
+        "title": "办公快捷操作",
+        "commands": ["briefing", "daily-sync", "meeting-notes", "status-update"]
+      }
+    ]
+  }
+}

@@ -162,6 +162,17 @@ test('the extension manual separates templates, gated Skill confirmation and rec
   assert.match(extensions, /恢复旧备份.*无法识别.*勿重发/);
 });
 
+test('the extension manual covers hostApiVersion 7 homes, brand images, application menus, organization, and Create & Verify', () => {
+  const extensions = own('extensions');
+  assert.match(extensions, /hostApiVersion: 7/);
+  assert.match(extensions, /homeSections/);
+  assert.match(extensions, /homeLayouts.*centered.*compact/);
+  assert.match(extensions, /assets\/brand\.png.*512 KiB.*1024px/);
+  assert.match(extensions, /applicationMenus.*更多扩展/);
+  assert.match(extensions, /恢复默认首页.*恢复极简.*显示扩展入口/);
+  assert.match(extensions, /新建并核对.*只创建一个空会话|新建并核对.*至多创建一个空会话/);
+});
+
 test('the manual describes the Full access ask, the Auto reviewer model and MiniMax models', () => {
   assert.match(own('permissions'), /Full access 下删除重要文件夹/);
   assert.match(own('permissions'), /Full access 下这两个目录直接写入/);

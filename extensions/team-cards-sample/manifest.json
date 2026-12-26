@@ -1,0 +1,81 @@
+{
+  "formatVersion": 1,
+  "hostApiVersion": 7,
+  "id": "kodax.team-cards-sample",
+  "name": "Team Cards Sample",
+  "description": "第三方卡片与应用菜单独立 v7 示例扩展（不含首页布局），包含与办公示例同名的“每日同步”命令以验证来源区分且不按标题合并。",
+  "version": "0.1.0",
+  "requiredHostCapabilities": [
+    "spaceUiQuickActionsV1",
+    "spaceHomeV1",
+    "spaceApplicationMenuV1"
+  ],
+  "commands": [
+    {
+      "id": "team-daily-sync",
+      "title": "每日同步",
+      "description": "按团队站会口径汇总跨成员依赖、阻塞与支援需求",
+      "icon": "message-square",
+      "action": {
+        "type": "composer.insertText",
+        "text": "请按团队跨组站会口径整理每日同步，重点列出依赖项、阻塞责任人与需要支援的事项：\n\n成员更新：\n"
+      }
+    },
+    {
+      "id": "client-handoff",
+      "title": "客户交接清单",
+      "description": "梳理客户背景、交付物状态、待办与联系人信息",
+      "icon": "clipboard-list",
+      "action": {
+        "type": "composer.insertText",
+        "text": "请整理一份客户交接清单，涵盖项目背景、已交付成果、未决问题与后续对接人：\n\n交接背景：\n"
+      }
+    },
+    {
+      "id": "retro-notes",
+      "title": "迭代复盘模板",
+      "description": "归纳本周期做得好的点、待改进项与可落地改进行动",
+      "icon": "lightbulb",
+      "action": {
+        "type": "composer.insertText",
+        "text": "请基于以下团队反馈整理一份迭代复盘，分「亮点 / 待改进 / 可落地行动项」三部分输出：\n\n团队反馈：\n"
+      }
+    },
+    {
+      "id": "risk-check",
+      "title": "发布风险核对",
+      "description": "发布前逐项核对回滚预案、监控告警与依赖变更",
+      "icon": "shield-check",
+      "action": {
+        "type": "composer.insertText",
+        "text": "请对照以下发布内容逐项核对上线风险，检查回滚预案、外部依赖、权限影响与验证清单：\n\n发布内容：\n"
+      }
+    }
+  ],
+  "contributes": {
+    "homeSections": [
+      {
+        "id": "team-shared",
+        "title": "团队协作卡片",
+        "commands": [
+          "team-daily-sync",
+          "client-handoff",
+          "retro-notes",
+          "risk-check"
+        ]
+      }
+    ],
+    "applicationMenus": [
+      {
+        "id": "team-menu",
+        "title": "团队协作",
+        "commands": [
+          "team-daily-sync",
+          "client-handoff",
+          "retro-notes",
+          "risk-check"
+        ]
+      }
+    ]
+  }
+}

@@ -337,3 +337,66 @@ test('bundles validated assets/brand.png for v7 hero.image and rejects missing, 
     /unexpected|undeclared/i,
   );
 });
+
+test('builds the three standalone v7 sample packs cleanly with validated brand.png and zero Skill dependencies', async (t) => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'space-decl-ext-v7-samples-'));
+  t.after(() => fs.rm(tmpDir, { recursive: true, force: true }));
+  const outDir = path.join(tmpDir, 'out');
+
+  const office = await buildDeclarativeExtension({
+    sourceDir: path.join(repoRoot, 'extensions', 'office-home-sample'),
+    outDir,
+  });
+  const developer = await buildDeclarativeExtension({
+    sourceDir: path.join(repoRoot, 'extensions', 'developer-home-sample'),
+    outDir,
+  });
+  const team = await buildDeclarativeExtension({
+    sourceDir: path.join(repoRoot, 'extensions', 'team-cards-sample'),
+    outDir,
+  });
+
+  assert.equal(office.manifest.id, 'kodax.office-home-sample');
+  assert.equal(developer.manifest.id, 'kodax.developer-home-sample');
+  assert.equal(team.manifest.id, 'kodax.team-cards-sample');
+  assert.equal(office.manifest.contributes.homeLayouts?.[0]?.layout, 'centered');
+  assert.equal(developer.manifest.contributes.homeLayouts?.[0]?.layout, 'compact');
+  assert.equal(team.manifest.contributes.homeLayouts?.length ?? 0, 0);
+
+  // Verify deliberately shared command title for multi-pack source disambiguation
+  const officeDaily = office.manifest.commands.find((c) => c.id === 'daily-sync');
+  const teamDaily = team.manifest.commands.find((c) => c.id === 'team-daily-sync');
+  assert.equal(officeDaily?.title, '每日同步');
+  assert.equal(teamDaily?.title, '每日同步');
+  assert.notEqual(officeDaily?.action.text, teamDaily?.action.text);
+
+  // Verify zip contents, zero forbidden keys, and template-only commands
+  for (const [built, expectedFiles] of [
+    [office, ['assets/brand.png', 'manifest.json']],
+    [developer, ['manifest.json']],
+    [team, ['manifest.json']],
+  ]) {
+    assert.equal(built.manifest.hostApiVersion, 7);
+    assert.equal(
+      built.manifest.commands.every((cmd) => cmd.action.type === 'composer.insertText'),
+      true,
+    );
+    const zip = await JSZip.loadAsync(await fs.readFile(built.archivePath));
+    assert.deepEqual(Object.keys(zip.files).sort(), expectedFiles);
+    const raw = JSON.parse(await zip.file('manifest.json').async('string'));
+    assert.equal(raw.hostApiVersion, 7);
+    assert.equal('ui' in raw, false);
+    assert.equal('experts' in raw, false);
+    assert.equal('connectors' in raw, false);
+    spaceExtensionManifestSchema.parse(raw);
+  }
+
+  // Verify office brand.png matches declared SHA-256 and decodes within bounds
+  const officeZip = await JSZip.loadAsync(await fs.readFile(office.archivePath));
+  const brandBytes = await officeZip.file('assets/brand.png').async('nodebuffer');
+  const declaredSha = office.manifest.contributes.homeLayouts?.[0]?.hero?.image?.sha256;
+  assert.equal(createHash('sha256').update(brandBytes).digest('hex'), declaredSha);
+  const decoded = PNG.sync.read(brandBytes, { checkCRC: true });
+  assert.ok(decoded.width > 0 && decoded.width <= 1024);
+  assert.ok(decoded.height > 0 && decoded.height <= 1024);
+});
