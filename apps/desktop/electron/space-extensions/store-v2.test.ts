@@ -681,3 +681,80 @@ test('v7 homeSections lifecycle: inspect, install disabled, enable projects uiCa
   assert.equal(afterTamper?.status, 'invalid');
   assert.deepEqual(await store.listUiCatalog(), []);
 });
+
+test('v7 zero-command homeLayouts pack installs, exposes manifestSha256 and homeLayoutCount, and rejects assets/brand.png in T3', async (t) => {
+  const { directory, rootDir } = await fixture(t);
+  const store = new SpaceExtensionStore(rootDir);
+
+  const brandArchive = await makeV7Archive(directory, 'brand-home-v7.space-extension', {
+    id: 'example.brand-home',
+    name: '办公品牌首页',
+    requiredHostCapabilities: ['spaceHomeV1'],
+    commands: [],
+    contributes: {
+      homeLayouts: [
+        {
+          id: 'office-centered',
+          title: '办公居中首页',
+          layout: 'centered',
+          hero: { title: '欢迎使用办公工作台', description: '专注文档与协作' },
+          sections: ['hero', 'composer', 'sharedCards', 'builtIn'],
+          surfaces: ['partner'],
+        },
+      ],
+    },
+  });
+
+  const installed = await installConfirmed(store, brandArchive);
+  assert.equal(installed.commandCount, 0);
+  assert.equal(installed.hasView, false);
+  assert.equal(installed.homeLayoutCount, 1);
+  assert.match(installed.manifestSha256 ?? '', /^[a-f0-9]{64}$/);
+  assert.equal(installed.status, 'disabled');
+
+  const enabled = await store.setEnabled(installed.id, true, installed.installationId);
+  assert.equal(enabled.status, 'active');
+  assert.equal(enabled.commandCount, 0);
+  assert.equal(enabled.homeLayoutCount, 1);
+
+  const catalog = await store.listUiCatalog();
+  assert.equal(catalog.length, 1);
+  assert.equal(catalog[0]?.extensionId, 'example.brand-home');
+  assert.equal(catalog[0]?.manifestSha256, enabled.manifestSha256);
+  assert.deepEqual(catalog[0]?.commands, []);
+  assert.equal(catalog[0]?.contributes.homeLayouts?.length, 1);
+  assert.equal(catalog[0]?.contributes.homeLayouts?.[0]?.id, 'office-centered');
+
+  // assets/brand.png is still explicitly rejected in T3 until T4
+  const zipWithBrand = new JSZip();
+  zipWithBrand.file(
+    'manifest.json',
+    JSON.stringify({
+      formatVersion: 1,
+      hostApiVersion: 7,
+      id: 'example.brand-img',
+      name: '品牌图',
+      version: '1.0.0',
+      requiredHostCapabilities: ['spaceHomeV1'],
+      commands: [],
+      contributes: {
+        homeLayouts: [
+          {
+            id: 'l1',
+            title: '首页',
+            layout: 'centered',
+            hero: { title: 'Hi' },
+            sections: ['hero', 'composer', 'sharedCards'],
+          },
+        ],
+      },
+    }),
+  );
+  zipWithBrand.file('assets/brand.png', Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  const assetArchive = path.join(directory, 'brand-with-asset.space-extension');
+  await fs.writeFile(
+    assetArchive,
+    await zipWithBrand.generateAsync({ type: 'nodebuffer', platform: 'UNIX', compression: 'STORE' }),
+  );
+  await assert.rejects(store.inspectArchive(assetArchive), /Unexpected archive entry/);
+});

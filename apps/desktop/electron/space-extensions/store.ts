@@ -326,6 +326,7 @@ export class SpaceExtensionStore {
           extensionVersion: item.summary.version,
           firstInstalledAt: item.summary.firstInstalledAt,
           installedAt: item.summary.installedAt,
+          ...(item.v2Entry ? { manifestSha256: item.v2Entry.manifestSha256 } : {}),
           commands: item.manifest.commands,
           contributes: item.manifest.contributes,
         }));
@@ -905,6 +906,10 @@ export class SpaceExtensionStore {
         installedAt: entry.installedAt,
         hasView: entry.hasView,
         commandCount: entry.commandCount,
+        ...(manifest?.contributes.homeLayouts?.length
+          ? { homeLayoutCount: manifest.contributes.homeLayouts.length }
+          : {}),
+        manifestSha256: entry.manifestSha256,
         ...declaredSkills(manifest),
         expertCount: entry.expertCount,
         connectorCount: entry.connectorCount,

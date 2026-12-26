@@ -44,7 +44,13 @@ import { CommandToolbar, type PopoutKind } from './CommandToolbar.js';
 import { BottomBar } from './BottomBar.js';
 import { WindowControls } from './WindowControls.js';
 import { ConversationStreamV2 } from './ConversationStreamV2.js';
+import { WelcomeDashboard } from './WelcomeDashboard.js';
 import { ExtensionHomeSections } from '../features/extensions/ExtensionHomeSections.js';
+import {
+  ExtensionHomeAfterComposer,
+  ExtensionHomeBeforeComposer,
+  useLiveHomeComposition,
+} from '../features/extensions/ExtensionHomeLayout.js';
 import { isNewConversationHomeState } from '../features/extensions/extensionHome.js';
 import { useProductSessionTranscript } from '../store/productSessionView.js';
 import { sessionLiveProjectionHasActivity } from '../store/runtimeProjectionState.js';
@@ -410,6 +416,17 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
       hasMessages: coderDraftHasLocalItems || (coderDraftTranscript?.items.length ?? 0) > 0,
       isStreaming: coderDraftStreaming,
     });
+  const [coderComposerComposing, setCoderComposerComposing] = useState(false);
+  const [coderShowBuiltInOverride, setCoderShowBuiltInOverride] = useState(false);
+  const { composition: coderHomeComposition, resetDefault: resetCoderHomeDefault } =
+    useLiveHomeComposition('code', coderComposerComposing);
+  useEffect(() => {
+    setCoderShowBuiltInOverride(false);
+  }, [
+    coderHomeComposition.activeLayout?.installationId,
+    coderHomeComposition.activeLayout?.layoutId,
+    coderHomeVisible,
+  ]);
   const currentProjectPathForPartnerDetail = useAppStore((s) => s.currentProjectPath);
   const { snapshot: extensionCatalog } = useSpaceExtensions();
   const [extensionSelection, setExtensionSelection] = useState<ExtensionViewSelection | null>(null);
@@ -1326,6 +1343,8 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
   // v0.1.9 fix: 同步到 store activePopoutKind,让 RightSidebar Section 的 ⤢ 按钮能判断
   // 当前是否已激活 → 实现 "再点关闭" toggle 行为 (用户反馈 ⤢ 应当 toggle 不是 one-way)。
   const [activePopout, setActivePopoutRaw] = useState<PopoutKind | null>(null);
+  const isCustomCoderHome =
+    coderHomeVisible && activePopout === null && coderHomeComposition.mode !== 'default';
   const setActivePopoutKindInStore = useAppStore((s) => s.setActivePopoutKind);
   const activePopoutKindFromStore = useAppStore((s) => s.activePopoutKind);
   const openFilesInLeftSidebar = useCallback((): void => {
@@ -1770,56 +1789,111 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
                   />
                 </div>
 
-                <div ref={popoutBoundsRef} className="relative flex flex-1 min-h-0 flex-col">
-                  <PinnedTaskSummary />
-                  <RuntimeStartupStatus />
-                  {currentHistoryWarning !== undefined && (
-                    <div
-                      role="status"
-                      aria-live="polite"
-                      data-testid="conversation-history-warning"
-                      className="flex flex-shrink-0 items-start gap-2 border-b border-warning/25 bg-warning/10 px-3 py-2 text-[11px] text-fg-secondary"
-                    >
-                      <Info className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 text-warning" />
-                      <span>
-                        {t(
-                          currentHistoryWarning === 'ambiguous'
-                            ? 'session.historyAmbiguousWarning'
-                            : 'session.historyPartialWarning',
-                        )}
-                      </span>
+                <div
+                  data-testid="coder-home-container"
+                  data-home-mode={coderHomeVisible ? coderHomeComposition.mode : 'session'}
+                  className={`flex flex-1 min-h-0 flex-col ${
+                    isCustomCoderHome
+                      ? coderHomeComposition.mode === 'compact'
+                        ? 'overflow-y-auto py-2'
+                        : 'overflow-y-auto py-4'
+                      : 'overflow-hidden'
+                  }`}
+                >
+                  {/* Slot 0: Always before composer */}
+                  <div
+                    ref={popoutBoundsRef}
+                    className={
+                      isCustomCoderHome
+                        ? 'relative flex shrink-0 flex-col'
+                        : 'relative flex flex-1 min-h-0 flex-col'
+                    }
+                  >
+                    <PinnedTaskSummary />
+                    <RuntimeStartupStatus />
+                    {currentHistoryWarning !== undefined && (
+                      <div
+                        role="status"
+                        aria-live="polite"
+                        data-testid="conversation-history-warning"
+                        className="flex flex-shrink-0 items-start gap-2 border-b border-warning/25 bg-warning/10 px-3 py-2 text-[11px] text-fg-secondary"
+                      >
+                        <Info className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 text-warning" />
+                        <span>
+                          {t(
+                            currentHistoryWarning === 'ambiguous'
+                              ? 'session.historyAmbiguousWarning'
+                              : 'session.historyPartialWarning',
+                          )}
+                        </span>
+                      </div>
+                    )}
+                    {isCustomCoderHome ? (
+                      <ExtensionHomeBeforeComposer
+                        surface="code"
+                        composition={coderHomeComposition}
+                      />
+                    ) : (
+                      <ConversationStreamV2
+                        key={
+                          currentSessionIdForPlan === welcomeDraftSessionId
+                            ? 'no-session'
+                            : (currentSessionIdForPlan ?? 'no-session')
+                        }
+                      />
+                    )}
+
+                    {activePopout !== null && (
+                      <PopoutOverlay
+                        suspended={settingsOpen || automationsOpen}
+                        kind={activePopout}
+                        boundsRef={popoutBoundsRef}
+                        onClose={() => setActivePopout(null)}
+                        focused={fullscreenRead}
+                        onToggleFocus={() => setFullscreenRead((value) => !value)}
+                      />
+                    )}
+                  </div>
+
+                  {/* Slot 1: Persistent single <BottomBar /> instance (never unmounted on layout change or wiki popout) */}
+                  <div
+                    className={
+                      activePopout === 'wiki'
+                        ? 'hidden'
+                        : isCustomCoderHome
+                          ? 'mx-auto w-full max-w-[784px] shrink-0'
+                          : 'shrink-0'
+                    }
+                    onCompositionStartCapture={() => setCoderComposerComposing(true)}
+                    onCompositionEndCapture={() => setCoderComposerComposing(false)}
+                  >
+                    <BottomBar />
+                  </div>
+
+                  {/* Slot 2: Always after composer */}
+                  {coderHomeVisible && activePopout !== 'wiki' && (
+                    <div className="shrink-0">
+                      {isCustomCoderHome ? (
+                        <ExtensionHomeAfterComposer
+                          surface="code"
+                          composition={coderHomeComposition}
+                          builtInContent={<WelcomeDashboard />}
+                          showBuiltInOverride={coderShowBuiltInOverride}
+                          onToggleBuiltInOverride={() =>
+                            setCoderShowBuiltInOverride((prev) => !prev)
+                          }
+                          onResetDefault={resetCoderHomeDefault}
+                        />
+                      ) : (
+                        <ExtensionHomeSections
+                          surface="code"
+                          sections={coderHomeComposition.sharedSections}
+                          className="shrink-0 max-h-[38vh] overflow-y-auto border-t border-border-default/60 px-5 pb-4 pt-3"
+                        />
+                      )}
                     </div>
                   )}
-                  <ConversationStreamV2
-                    key={
-                      currentSessionIdForPlan === welcomeDraftSessionId
-                        ? 'no-session'
-                        : (currentSessionIdForPlan ?? 'no-session')
-                    }
-                  />
-
-                  {activePopout !== null && (
-                    <PopoutOverlay
-                      suspended={settingsOpen || automationsOpen}
-                      kind={activePopout}
-                      boundsRef={popoutBoundsRef}
-                      onClose={() => setActivePopout(null)}
-                      focused={fullscreenRead}
-                      onToggleFocus={() => setFullscreenRead((value) => !value)}
-                    />
-                  )}
                 </div>
-
-                {/* Keep the draft mounted while the knowledge base takes over the conversation area. */}
-                <div className={activePopout === 'wiki' ? 'hidden' : 'contents'}>
-                  <BottomBar />
-                </div>
-                {coderHomeVisible && activePopout !== 'wiki' && (
-                  <ExtensionHomeSections
-                    surface="code"
-                    className="shrink-0 max-h-[38vh] overflow-y-auto border-t border-border-default/60 px-5 pb-4 pt-3"
-                  />
-                )}
               </div>
             )}
 

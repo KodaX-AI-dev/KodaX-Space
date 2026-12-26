@@ -39,6 +39,10 @@ import {
   spaceExtensionsProposalApplyChannel,
   spaceExtensionsProposalDismissChannel,
   spaceExtensionsProposalUpdatedChannel,
+  extensionHomePrefsGetChannel,
+  extensionHomePrefsSetChannel,
+  extensionHomePrefsResetDefaultChannel,
+  extensionHomePrefsChangedChannel,
 } from './space-extension.js';
 import {
   spaceExtensionsCatalogChannel,
@@ -367,6 +371,9 @@ const extensionInvokeChannels = {
   [spaceExtensionsProposalListChannel.name]: spaceExtensionsProposalListChannel,
   [spaceExtensionsProposalApplyChannel.name]: spaceExtensionsProposalApplyChannel,
   [spaceExtensionsProposalDismissChannel.name]: spaceExtensionsProposalDismissChannel,
+  [extensionHomePrefsGetChannel.name]: extensionHomePrefsGetChannel,
+  [extensionHomePrefsSetChannel.name]: extensionHomePrefsSetChannel,
+  [extensionHomePrefsResetDefaultChannel.name]: extensionHomePrefsResetDefaultChannel,
   [spaceExtensionsCatalogChannel.name]: spaceExtensionsCatalogChannel,
   [spaceExtensionsResolveExpertChannel.name]: spaceExtensionsResolveExpertChannel,
   [spaceExtensionsExpertSaveChannel.name]: spaceExtensionsExpertSaveChannel,
@@ -640,6 +647,7 @@ export const pushChannels = {
   ...connectorPushChannels,
   [spaceExtensionsChangedChannel.name]: spaceExtensionsChangedChannel,
   [spaceExtensionsProposalUpdatedChannel.name]: spaceExtensionsProposalUpdatedChannel,
+  [extensionHomePrefsChangedChannel.name]: extensionHomePrefsChangedChannel,
   [sessionPartnerExpertChangedChannel.name]: sessionPartnerExpertChangedChannel,
   [runtimeConnectionChangedChannel.name]: runtimeConnectionChangedChannel,
   [runtimeProfileChangedChannel.name]: runtimeProfileChangedChannel,

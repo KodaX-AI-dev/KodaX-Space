@@ -21,9 +21,9 @@ export function buildEditExtensionPrompt(
 }
 
 export function isDeclarativeEditableExtension(
-  extension: Pick<SpaceExtensionT, 'hasView' | 'commandCount'>,
+  extension: Pick<SpaceExtensionT, 'hasView' | 'commandCount' | 'homeLayoutCount'>,
 ): boolean {
-  return !extension.hasView && extension.commandCount > 0;
+  return !extension.hasView && (extension.commandCount > 0 || (extension.homeLayoutCount ?? 0) > 0);
 }
 
 /**

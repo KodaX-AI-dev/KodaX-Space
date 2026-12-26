@@ -112,7 +112,42 @@ test('builds a hostApiVersion 7 homeSections pack strictly and rejects unimpleme
   assert.equal('connectors' in rawManifest, false);
   assert.equal(rawManifest.contributes.homeSections[0].id, 'leads');
 
-  // Unimplemented homeLayouts must fail packaging cleanly
+  // Zero-command v7 homeLayouts brand pack builds strictly with manifest.json only
+  const brandDir = path.join(tmpDir, 'brand-layout-v7');
+  await fs.mkdir(brandDir, { recursive: true });
+  await fs.writeFile(
+    path.join(brandDir, 'manifest.json'),
+    JSON.stringify({
+      formatVersion: 1,
+      hostApiVersion: 7,
+      id: 'example.brand-home',
+      name: '品牌首页',
+      version: '1.0.0',
+      requiredHostCapabilities: ['spaceHomeV1'],
+      commands: [],
+      contributes: {
+        homeLayouts: [
+          {
+            id: 'office-home',
+            title: '办公居中首页',
+            layout: 'centered',
+            hero: { title: '欢迎使用办公工作台', description: '专注文档与协作' },
+            sections: ['hero', 'composer', 'sharedCards'],
+          },
+        ],
+      },
+    }),
+  );
+  const builtBrand = await buildDeclarativeExtension({ sourceDir: brandDir, outDir });
+  assert.equal(builtBrand.manifest.commands.length, 0);
+  assert.equal(builtBrand.manifest.contributes.homeLayouts?.length, 1);
+  const brandZip = await JSZip.loadAsync(await fs.readFile(builtBrand.archivePath));
+  assert.deepEqual(Object.keys(brandZip.files).sort(), ['manifest.json']);
+  const rawBrand = JSON.parse(await brandZip.file('manifest.json').async('string'));
+  assert.deepEqual(rawBrand.commands, []);
+  assert.equal(rawBrand.contributes.homeLayouts[0].id, 'office-home');
+
+  // Unimplemented hero.image and applicationMenus must fail packaging cleanly in T3
   const badDir = path.join(tmpDir, 'bad-v7');
   await fs.mkdir(badDir, { recursive: true });
   await fs.writeFile(
@@ -121,7 +156,37 @@ test('builds a hostApiVersion 7 homeSections pack strictly and rejects unimpleme
       formatVersion: 1,
       hostApiVersion: 7,
       id: 'example.bad-layout',
-      name: '未实现布局',
+      name: '未实现品牌图',
+      version: '1.0.0',
+      requiredHostCapabilities: ['spaceHomeV1'],
+      commands: [],
+      contributes: {
+        homeLayouts: [
+          {
+            id: 'l1',
+            title: 'L1',
+            layout: 'centered',
+            hero: {
+              title: 'Hi',
+              image: { path: 'assets/brand.png', sha256: 'a'.repeat(64) },
+            },
+            sections: ['hero', 'composer', 'sharedCards'],
+          },
+        ],
+      },
+    }),
+  );
+  await assert.rejects(buildDeclarativeExtension({ sourceDir: badDir, outDir }));
+
+  const badMenuDir = path.join(tmpDir, 'bad-v7-menu');
+  await fs.mkdir(badMenuDir, { recursive: true });
+  await fs.writeFile(
+    path.join(badMenuDir, 'manifest.json'),
+    JSON.stringify({
+      formatVersion: 1,
+      hostApiVersion: 7,
+      id: 'example.bad-menu',
+      name: '未实现菜单',
       version: '1.0.0',
       requiredHostCapabilities: ['spaceUiQuickActionsV1', 'spaceHomeV1'],
       commands: [
@@ -133,9 +198,9 @@ test('builds a hostApiVersion 7 homeSections pack strictly and rejects unimpleme
       ],
       contributes: {
         homeSections: [{ id: 'leads', title: '销售工作', commands: ['follow-up'] }],
-        homeLayouts: [{ id: 'l1', title: 'L1', layout: 'centered', sections: ['composer', 'sharedCards'] }],
+        applicationMenus: [{ id: 'm1', title: 'M1', commands: ['follow-up'] }],
       },
     }),
   );
-  await assert.rejects(buildDeclarativeExtension({ sourceDir: badDir, outDir }));
+  await assert.rejects(buildDeclarativeExtension({ sourceDir: badMenuDir, outDir }));
 });

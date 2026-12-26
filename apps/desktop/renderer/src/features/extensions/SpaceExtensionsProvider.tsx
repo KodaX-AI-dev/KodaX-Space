@@ -16,8 +16,15 @@ import {
   type ExtensionCatalogApi,
   type ExtensionInstallParams,
 } from './extensionCatalog.js';
+import {
+  createHomePrefsStore,
+  EMPTY_HOME_PREFS,
+  type HomePrefsApi,
+  type HomePrefsStore,
+} from './extensionHomePrefs.js';
 
 const ExtensionCatalogContext = createContext<ExtensionCatalog | null>(null);
+const HomePrefsContext = createContext<HomePrefsStore | null>(null);
 
 export async function invokeExtensionHost<C extends InvokeChannelName>(
   channel: C,
@@ -64,17 +71,55 @@ function desktopApi(): ExtensionCatalogApi {
   };
 }
 
+function desktopHomePrefsApi(): HomePrefsApi {
+  return {
+    get: async () => {
+      const bridge = window.kodaxSpace;
+      if (!bridge) return EMPTY_HOME_PREFS;
+      const result = await invokeWithTimeout(bridge, 'extension.homePrefs.get', {});
+      if (!result.ok) {
+        if (
+          String(result.error.code) === 'ERR_TEST_UNAVAILABLE' ||
+          result.error.code === 'UNKNOWN_CHANNEL'
+        ) {
+          return EMPTY_HOME_PREFS;
+        }
+        throw new Error(result.error.message);
+      }
+      return result.data.prefs;
+    },
+    set: (surface, expectedRevision, selectedHomeLayout) =>
+      invokeExtensionHost('extension.homePrefs.set', {
+        surface,
+        expectedRevision,
+        selectedHomeLayout,
+      }),
+    resetDefault: (surface, expectedRevision) =>
+      invokeExtensionHost('extension.homePrefs.resetDefault', {
+        surface,
+        expectedRevision,
+      }),
+    subscribe: (listener) =>
+      window.kodaxSpace?.on('extension.homePrefs.changed', (payload) => listener(payload)) ??
+      (() => undefined),
+  };
+}
+
 function checkSkills(scope: ChannelInput<'space.extensions.skillStatus'>) {
   return invokeExtensionHost('space.extensions.skillStatus', scope);
 }
 
 function CatalogRoot({ children }: { readonly children: ReactNode }): JSX.Element {
   const [catalog] = useState(() => createExtensionCatalog(desktopApi()));
+  const [homePrefs] = useState(() => createHomePrefsStore(desktopHomePrefsApi()));
   const snapshot = useSyncExternalStore(catalog.subscribe, catalog.getSnapshot, catalog.getSnapshot);
   useEffect(() => catalog.connect(), [catalog]);
+  useEffect(() => homePrefs.connect(), [homePrefs]);
   return (
     <ExtensionCatalogContext.Provider value={catalog}>
-      <SkillStatusProvider snapshot={snapshot} check={checkSkills}>{children}</SkillStatusProvider>
+      <HomePrefsContext.Provider value={homePrefs}>
+        <SkillStatusProvider snapshot={snapshot} check={checkSkills}>{children}</SkillStatusProvider>
+      </HomePrefsContext.Provider>
     </ExtensionCatalogContext.Provider>
   );
 }
@@ -91,25 +136,37 @@ export function SpaceExtensionsProvider({
 
 export function useSpaceExtensions() {
   const catalog = useContext(ExtensionCatalogContext);
-  if (!catalog) throw new Error('SpaceExtensionsProvider is required');
+  const homePrefs = useContext(HomePrefsContext);
+  if (!catalog || !homePrefs) throw new Error('SpaceExtensionsProvider is required');
   const snapshot = useSyncExternalStore(
     catalog.subscribe,
     catalog.getSnapshot,
     catalog.getSnapshot,
   );
-  return { catalog, snapshot };
+  const homePrefsSnapshot = useSyncExternalStore(
+    homePrefs.subscribe,
+    homePrefs.getSnapshot,
+    homePrefs.getSnapshot,
+  );
+  return { catalog, snapshot, homePrefs, homePrefsSnapshot };
 }
 
 /** Optional hook for shared Shell components (e.g. BottomBar, CommandPalette) that may mount without a provider in isolated tests. */
 export function useOptionalSpaceExtensions(): ReturnType<typeof useSpaceExtensions> | null {
   const catalog = useContext(ExtensionCatalogContext);
+  const homePrefs = useContext(HomePrefsContext);
   const snapshot = useSyncExternalStore(
     catalog ? catalog.subscribe : () => () => undefined,
     catalog ? catalog.getSnapshot : () => null,
     catalog ? catalog.getSnapshot : () => null,
   );
-  if (!catalog || !snapshot) return null;
-  return { catalog, snapshot };
+  const homePrefsSnapshot = useSyncExternalStore(
+    homePrefs ? homePrefs.subscribe : () => () => undefined,
+    homePrefs ? homePrefs.getSnapshot : () => null,
+    homePrefs ? homePrefs.getSnapshot : () => null,
+  );
+  if (!catalog || !snapshot || !homePrefs || !homePrefsSnapshot) return null;
+  return { catalog, snapshot, homePrefs, homePrefsSnapshot };
 }
 
 export function readExtensionView(

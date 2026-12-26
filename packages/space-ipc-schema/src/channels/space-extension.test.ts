@@ -8,6 +8,10 @@ import {
   spaceExtensionsSkillStatusChannel,
   spaceExtensionsSendSkillChannel,
   spaceExtensionsInspectChannel,
+  extensionHomePrefsGetChannel,
+  extensionHomePrefsSetChannel,
+  extensionHomePrefsResetDefaultChannel,
+  extensionHomePrefsChangedChannel,
 } from './space-extension.js';
 
 test('Skill send accepts only the original scope, draft, exact text and operation', () => {
@@ -756,7 +760,7 @@ test('host API v7 enforces exact capabilities, unimplemented-declaration rejecti
       },
     ],
     [
-      'zero-command pack rejected in T2',
+      'zero-command pack without homeLayouts rejected',
       {
         requiredHostCapabilities: ['spaceHomeV1'],
         commands: [],
@@ -764,11 +768,22 @@ test('host API v7 enforces exact capabilities, unimplemented-declaration rejecti
       },
     ],
     [
-      'unimplemented homeLayouts rejected',
+      'unimplemented hero.image rejected in T3',
       {
         contributes: {
           homeSections: [{ id: 'leads', title: '销售工作', commands: ['follow-up'] }],
-          homeLayouts: [{ id: 'l1', title: 'L1', layout: 'centered', sections: ['composer', 'sharedCards'] }],
+          homeLayouts: [
+            {
+              id: 'l1',
+              title: 'L1',
+              layout: 'centered',
+              hero: {
+                title: 'Brand',
+                image: { path: 'assets/brand.png', sha256: 'a'.repeat(64) },
+              },
+              sections: ['hero', 'composer', 'sharedCards'],
+            },
+          ],
         },
       },
     ],
@@ -1005,5 +1020,390 @@ test('host API v7 validates homeSections capacity, uniqueness, surface intersect
       }),
     ).success,
     false,
+  );
+});
+
+test('host API v7 accepts zero-command homeLayouts packs and combined homeSections + homeLayouts packs, serializing strictly', () => {
+  // Zero-command brand/layout pack: commands = [], only spaceHomeV1 required (NOT spaceUiQuickActionsV1)
+  const brandOnly = spaceExtensionManifestSchema.parse({
+    formatVersion: 1,
+    hostApiVersion: 7,
+    id: 'example.brand-home',
+    name: '办公品牌首页',
+    version: '1.0.0',
+    requiredHostCapabilities: ['spaceHomeV1'],
+    commands: [],
+    contributes: {
+      homeLayouts: [
+        {
+          id: 'office-centered',
+          title: '办公居中首页',
+          layout: 'centered',
+          hero: {
+            title: '欢迎使用办公工作台',
+            description: '专注文档、汇报与协作',
+          },
+          sections: ['hero', 'composer', 'sharedCards', 'builtIn'],
+          surfaces: ['partner'],
+        },
+        {
+          id: 'dev-compact',
+          title: '紧凑研发首页',
+          layout: 'compact',
+          hero: { title: '研发工作台' },
+          sections: ['hero', 'composer', 'sharedCards'],
+          surfaces: ['code'],
+        },
+      ],
+    },
+  });
+  assert.equal(brandOnly.commands.length, 0);
+  assert.equal(brandOnly.contributes.homeLayouts?.length, 2);
+
+  const serializedBrand = serializeExtensionManifest(brandOnly);
+  assert.equal('ui' in serializedBrand, false);
+  assert.equal('experts' in serializedBrand, false);
+  assert.equal('connectors' in serializedBrand, false);
+  assert.deepEqual(
+    (serializedBrand.contributes as { homeLayouts?: unknown }).homeLayouts,
+    brandOnly.contributes.homeLayouts,
+  );
+  assert.equal(
+    'homeLayouts' in (serializeExtensionManifest(spaceExtensionManifestSchema.parse(validV5Manifest())).contributes as Record<string, unknown>),
+    false,
+  );
+
+  // Combined homeSections + homeLayouts with featured before and after composer
+  const combined = spaceExtensionManifestSchema.parse(
+    validV7Manifest({
+      contributes: {
+        homeSections: [{ id: 'leads', title: '销售工作', commands: ['follow-up'] }],
+        homeLayouts: [
+          {
+            id: 'sales-compact',
+            title: '销售工作台',
+            layout: 'compact',
+            hero: { title: '今天跟进哪位客户？', description: '准备下一次沟通' },
+            sections: ['hero', 'featured', 'composer', 'sharedCards', 'builtIn'],
+            featured: 'leads',
+          },
+          {
+            id: 'sales-centered',
+            title: '销售居中首页',
+            layout: 'centered',
+            sections: ['composer', 'featured', 'sharedCards'],
+            featured: 'leads',
+          },
+        ],
+      },
+    }),
+  );
+  assert.equal(combined.contributes.homeLayouts?.length, 2);
+});
+
+test('host API v7 enforces homeLayouts capacity, section ordering, hero/featured pairing, surface coverage, and capability rules', () => {
+  const layoutBase = {
+    id: 'l1',
+    title: '办公首页',
+    layout: 'centered' as const,
+    sections: ['composer', 'sharedCards'] as const,
+  };
+
+  const invalidCases: Array<[string, Record<string, unknown>]> = [
+    [
+      'zero-command pack falsely claiming spaceUiQuickActionsV1',
+      {
+        requiredHostCapabilities: ['spaceUiQuickActionsV1', 'spaceHomeV1'],
+        commands: [],
+        contributes: { homeLayouts: [layoutBase] },
+      },
+    ],
+    [
+      '3 homeLayouts exceeds max 2',
+      {
+        requiredHostCapabilities: ['spaceHomeV1'],
+        commands: [],
+        contributes: {
+          homeLayouts: [
+            { ...layoutBase, id: 'l1' },
+            { ...layoutBase, id: 'l2' },
+            { ...layoutBase, id: 'l3' },
+          ],
+        },
+      },
+    ],
+    [
+      'duplicate homeLayout IDs',
+      {
+        requiredHostCapabilities: ['spaceHomeV1'],
+        commands: [],
+        contributes: {
+          homeLayouts: [layoutBase, { ...layoutBase, title: '第二个' }],
+        },
+      },
+    ],
+    [
+      'duplicate section marker',
+      {
+        requiredHostCapabilities: ['spaceHomeV1'],
+        commands: [],
+        contributes: {
+          homeLayouts: [{ ...layoutBase, sections: ['composer', 'composer', 'sharedCards'] }],
+        },
+      },
+    ],
+    [
+      'missing composer',
+      {
+        requiredHostCapabilities: ['spaceHomeV1'],
+        commands: [],
+        contributes: {
+          homeLayouts: [{ ...layoutBase, hero: { title: 'Hi' }, sections: ['hero', 'sharedCards'] }],
+        },
+      },
+    ],
+    [
+      'missing sharedCards',
+      {
+        requiredHostCapabilities: ['spaceHomeV1'],
+        commands: [],
+        contributes: {
+          homeLayouts: [{ ...layoutBase, hero: { title: 'Hi' }, sections: ['hero', 'composer'] }],
+        },
+      },
+    ],
+    [
+      'sharedCards before composer',
+      {
+        requiredHostCapabilities: ['spaceHomeV1'],
+        commands: [],
+        contributes: {
+          homeLayouts: [{ ...layoutBase, sections: ['sharedCards', 'composer'] }],
+        },
+      },
+    ],
+    [
+      'hero not at index 0',
+      {
+        requiredHostCapabilities: ['spaceHomeV1'],
+        commands: [],
+        contributes: {
+          homeLayouts: [
+            { ...layoutBase, hero: { title: 'Hi' }, sections: ['composer', 'hero', 'sharedCards'] },
+          ],
+        },
+      },
+    ],
+    [
+      'builtIn before composer',
+      {
+        requiredHostCapabilities: ['spaceHomeV1'],
+        commands: [],
+        contributes: {
+          homeLayouts: [{ ...layoutBase, sections: ['builtIn', 'composer', 'sharedCards'] }],
+        },
+      },
+    ],
+    [
+      'hero in sections without hero object',
+      {
+        requiredHostCapabilities: ['spaceHomeV1'],
+        commands: [],
+        contributes: {
+          homeLayouts: [{ ...layoutBase, sections: ['hero', 'composer', 'sharedCards'] }],
+        },
+      },
+    ],
+    [
+      'hero object without hero in sections',
+      {
+        requiredHostCapabilities: ['spaceHomeV1'],
+        commands: [],
+        contributes: {
+          homeLayouts: [{ ...layoutBase, hero: { title: 'Hi' }, sections: ['composer', 'sharedCards'] }],
+        },
+      },
+    ],
+    [
+      'hero title > 64 chars',
+      {
+        requiredHostCapabilities: ['spaceHomeV1'],
+        commands: [],
+        contributes: {
+          homeLayouts: [
+            { ...layoutBase, hero: { title: 'a'.repeat(65) }, sections: ['hero', 'composer', 'sharedCards'] },
+          ],
+        },
+      },
+    ],
+    [
+      'hero description > 160 chars',
+      {
+        requiredHostCapabilities: ['spaceHomeV1'],
+        commands: [],
+        contributes: {
+          homeLayouts: [
+            {
+              ...layoutBase,
+              hero: { title: 'Hi', description: 'b'.repeat(161) },
+              sections: ['hero', 'composer', 'sharedCards'],
+            },
+          ],
+        },
+      },
+    ],
+    [
+      'hero title contains BiDi override',
+      {
+        requiredHostCapabilities: ['spaceHomeV1'],
+        commands: [],
+        contributes: {
+          homeLayouts: [
+            { ...layoutBase, hero: { title: 'Hi\u202E' }, sections: ['hero', 'composer', 'sharedCards'] },
+          ],
+        },
+      },
+    ],
+    [
+      'layout title contains control char',
+      {
+        requiredHostCapabilities: ['spaceHomeV1'],
+        commands: [],
+        contributes: {
+          homeLayouts: [{ ...layoutBase, title: 'Bad\u0007Title' }],
+        },
+      },
+    ],
+    [
+      'featured in sections without featured string',
+      {
+        contributes: {
+          homeSections: [{ id: 'leads', title: '销售', commands: ['follow-up'] }],
+          homeLayouts: [{ ...layoutBase, sections: ['composer', 'featured', 'sharedCards'] }],
+        },
+      },
+    ],
+    [
+      'featured string without featured in sections',
+      {
+        contributes: {
+          homeSections: [{ id: 'leads', title: '销售', commands: ['follow-up'] }],
+          homeLayouts: [{ ...layoutBase, featured: 'leads', sections: ['composer', 'sharedCards'] }],
+        },
+      },
+    ],
+    [
+      'featured references nonexistent homeSection',
+      {
+        contributes: {
+          homeSections: [{ id: 'leads', title: '销售', commands: ['follow-up'] }],
+          homeLayouts: [
+            { ...layoutBase, featured: 'other-pack-section', sections: ['composer', 'featured', 'sharedCards'] },
+          ],
+        },
+      },
+    ],
+    [
+      'featured section only covers partner while layout applies to both surfaces',
+      {
+        contributes: {
+          homeSections: [
+            { id: 'leads', title: '销售', surfaces: ['partner'], commands: ['follow-up'] },
+          ],
+          homeLayouts: [
+            {
+              ...layoutBase,
+              featured: 'leads',
+              sections: ['composer', 'featured', 'sharedCards'],
+            },
+          ],
+        },
+      },
+    ],
+    [
+      'featured section command only covers partner while section and layout apply to both surfaces',
+      {
+        commands: [
+          {
+            id: 'follow-up',
+            title: '客户跟进',
+            surfaces: ['partner'],
+            action: { type: 'composer.insertText', text: '跟进' },
+          },
+        ],
+        contributes: {
+          homeSections: [{ id: 'leads', title: '销售', commands: ['follow-up'] }],
+          homeLayouts: [
+            {
+              ...layoutBase,
+              featured: 'leads',
+              sections: ['composer', 'featured', 'sharedCards'],
+            },
+          ],
+        },
+      },
+    ],
+  ];
+
+  for (const [label, patch] of invalidCases) {
+    assert.equal(
+      spaceExtensionManifestSchema.safeParse(validV7Manifest(patch)).success,
+      false,
+      `expected rejection for: ${label}`,
+    );
+  }
+
+  // v5 MUST reject homeLayouts
+  assert.equal(
+    spaceExtensionManifestSchema.safeParse(
+      validV5Manifest({
+        contributes: {
+          composerQuickActions: [{ command: 'weekly-report' }],
+          homeLayouts: [layoutBase],
+        },
+      }),
+    ).success,
+    false,
+  );
+});
+
+test('extension.homePrefs IPC channel schemas validate per-surface selections, optimistic revision, and reject arbitrary layout payloads', () => {
+  assert.equal(extensionHomePrefsGetChannel.name, 'extension.homePrefs.get');
+  assert.equal(extensionHomePrefsSetChannel.name, 'extension.homePrefs.set');
+  assert.equal(extensionHomePrefsResetDefaultChannel.name, 'extension.homePrefs.resetDefault');
+  assert.equal(extensionHomePrefsChangedChannel.name, 'extension.homePrefs.changed');
+
+  const ref = {
+    installationId: '11111111-1111-4111-8111-111111111111',
+    extensionId: 'example.brand-home',
+    layoutId: 'office-centered',
+    manifestSha256: 'a'.repeat(64),
+  };
+
+  assert.equal(extensionHomePrefsGetChannel.input.safeParse({}).success, true);
+  assert.equal(extensionHomePrefsGetChannel.input.safeParse({ surface: 'partner' }).success, true);
+  assert.equal(
+    extensionHomePrefsSetChannel.input.safeParse({
+      surface: 'partner',
+      expectedRevision: 0,
+      selectedHomeLayout: ref,
+    }).success,
+    true,
+  );
+  // Renderer cannot pass arbitrary layout payload (hero/sections) over IPC
+  assert.equal(
+    extensionHomePrefsSetChannel.input.safeParse({
+      surface: 'partner',
+      expectedRevision: 0,
+      selectedHomeLayout: { ...ref, hero: { title: 'forged' } },
+    }).success,
+    false,
+  );
+  assert.equal(
+    extensionHomePrefsResetDefaultChannel.input.safeParse({
+      surface: 'code',
+      expectedRevision: 2,
+    }).success,
+    true,
   );
 });

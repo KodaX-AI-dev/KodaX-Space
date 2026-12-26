@@ -492,3 +492,139 @@ test('replacing a connector-bearing extension does not deadlock with active getM
     /archive changed/i,
   );
 });
+
+test('extension.homePrefs IPC channels enforce main-frame sender, verify live layout, reject stale revision, broadcast changes, and never auto-switch on install/enable', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'space-home-prefs-ipc-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const store = new SpaceExtensionStore(path.join(dir, 'extensions'));
+  const { SpaceExtensionHomePrefsStore } = await import('../space-extensions/home-prefs.js');
+  const homePrefs = new SpaceExtensionHomePrefsStore(
+    path.join(dir, 'space', 'extension-home-prefs.json'),
+    store,
+  );
+  const broadcasts: Array<{ surface: string; revision: number }> = [];
+  const handlers = new Map<
+    string,
+    (input: unknown, event: IpcMainInvokeEvent) => Promise<unknown>
+  >();
+
+  registerSpaceExtensionChannels(
+    ((channel: string, handler: (input: unknown, event: IpcMainInvokeEvent) => Promise<unknown>) => {
+      handlers.set(channel, handler);
+    }) as never,
+    {
+      store,
+      homePrefs,
+      publishChanged: async () => undefined,
+      publishHomePrefsChanged: (payload) => {
+        broadcasts.push({ surface: payload.surface, revision: payload.revision });
+      },
+    },
+  );
+
+  const mainFrame = { url: 'app://space/index.html' } as WebFrameMain;
+  const sender = { id: 730, mainFrame, isDestroyed: () => false } as WebContents;
+  setRendererTarget(() => sender);
+  t.after(() => setRendererTarget(() => null));
+  const event = { sender, senderFrame: mainFrame } as IpcMainInvokeEvent;
+
+  const zip = new JSZip();
+  zip.file(
+    'manifest.json',
+    JSON.stringify({
+      formatVersion: 1,
+      hostApiVersion: 7,
+      id: 'example.brand-home',
+      name: '品牌首页',
+      version: '1.0.0',
+      requiredHostCapabilities: ['spaceHomeV1'],
+      commands: [],
+      contributes: {
+        homeLayouts: [
+          {
+            id: 'office-home',
+            title: '办公居中首页',
+            layout: 'centered',
+            hero: { title: '欢迎使用' },
+            sections: ['hero', 'composer', 'sharedCards'],
+          },
+        ],
+      },
+    }),
+  );
+  const archivePath = path.join(dir, 'brand.space-extension');
+  await fs.writeFile(
+    archivePath,
+    await zip.generateAsync({ type: 'nodebuffer', platform: 'UNIX', compression: 'STORE' }),
+  );
+
+  const install = handlers.get('space.extensions.install')!;
+  const setEnabled = handlers.get('space.extensions.setEnabled')!;
+  const prefsGet = handlers.get('extension.homePrefs.get')!;
+  const prefsSet = handlers.get('extension.homePrefs.set')!;
+  const prefsReset = handlers.get('extension.homePrefs.resetDefault')!;
+
+  // Child iframe rejected
+  await assert.rejects(
+    prefsGet(
+      {},
+      { ...event, senderFrame: { url: 'app://space/__space-extension-frame' } as WebFrameMain },
+    ),
+    /primary application/,
+  );
+
+  // Install & enable -> zero preference change, zero broadcast
+  const installed = (await install({ filePath: archivePath }, event)) as {
+    extension: { id: string; installationId: string; manifestSha256: string };
+  };
+  await setEnabled(
+    {
+      extensionId: installed.extension.id,
+      installationId: installed.extension.installationId,
+      enabled: true,
+    },
+    event,
+  );
+  const initial = (await prefsGet({}, event)) as {
+    prefs: {
+      code: { revision: number; selectedHomeLayout: unknown };
+      partner: { revision: number; selectedHomeLayout: unknown };
+    };
+  };
+  assert.equal(initial.prefs.code.selectedHomeLayout, null);
+  assert.equal(initial.prefs.partner.selectedHomeLayout, null);
+  assert.deepEqual(broadcasts, []);
+
+  // Apply to partner -> broadcasts revision 1 for partner
+  const ref = {
+    installationId: installed.extension.installationId,
+    extensionId: installed.extension.id,
+    layoutId: 'office-home',
+    manifestSha256: installed.extension.manifestSha256,
+  };
+  const setRes = (await prefsSet(
+    { surface: 'partner', expectedRevision: 0, selectedHomeLayout: ref },
+    event,
+  )) as { surfacePrefs: { revision: number; selectedHomeLayout: unknown } };
+  assert.equal(setRes.surfacePrefs.revision, 1);
+  assert.deepEqual(setRes.surfacePrefs.selectedHomeLayout, ref);
+  assert.deepEqual(broadcasts, [{ surface: 'partner', revision: 1 }]);
+
+  // Stale expectedRevision rejected with no broadcast
+  await assert.rejects(
+    prefsSet({ surface: 'partner', expectedRevision: 0, selectedHomeLayout: null }, event),
+    /revision conflict/i,
+  );
+  assert.deepEqual(broadcasts, [{ surface: 'partner', revision: 1 }]);
+
+  // Reset default -> broadcasts revision 2
+  const resetRes = (await prefsReset({ surface: 'partner', expectedRevision: 1 }, event)) as {
+    surfacePrefs: { revision: number; selectedHomeLayout: unknown };
+  };
+  assert.equal(resetRes.surfacePrefs.revision, 2);
+  assert.equal(resetRes.surfacePrefs.selectedHomeLayout, null);
+  assert.deepEqual(broadcasts, [
+    { surface: 'partner', revision: 1 },
+    { surface: 'partner', revision: 2 },
+  ]);
+});

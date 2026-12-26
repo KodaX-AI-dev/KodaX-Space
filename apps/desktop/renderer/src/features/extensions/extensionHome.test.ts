@@ -8,10 +8,14 @@ import {
 } from './extensionCommands.js';
 import {
   computeHomeCardColumns,
+  DEFAULT_MAX_VISIBLE_FEATURED_ROWS,
   isNewConversationHomeState,
   projectHomeSections,
+  reconcileComposingHomeComposition,
+  resolveHomeComposition,
   sliceVisibleHomeSections,
 } from './extensionHome.js';
+import { isDeclarativeEditableExtension } from './extensionAuthoringPrompt.js';
 
 const salesV7: SpaceExtensionUiCatalogEntryT = {
   installationId: 'aaaa1111-1111-4111-8111-111111111111',
@@ -316,4 +320,203 @@ test('unified command seam resolves and dispatches homeSections placement and en
   });
   assert.equal(dispatched.ok, true);
   assert.deepEqual(inserted, ['请整理以下客户沟通记录：\n']);
+});
+
+const layoutPackDigest = 'a'.repeat(64);
+const officeLayoutPack: SpaceExtensionUiCatalogEntryT = {
+  installationId: 'dddd4444-4444-4444-8444-444444444444',
+  extensionId: 'example.office-home',
+  extensionName: '办公工作台',
+  extensionVersion: '1.0.0',
+  firstInstalledAt: 300,
+  installedAt: 300,
+  manifestSha256: layoutPackDigest,
+  commands: [
+    {
+      id: 'weekly',
+      title: '周报起草',
+      description: '生成周报大纲',
+      action: { type: 'composer.insertText', text: '周报大纲：\n' },
+    },
+    {
+      id: 'memo',
+      title: '通知公告',
+      action: { type: 'composer.insertText', text: '起草通知：\n' },
+    },
+  ],
+  contributes: {
+    composerQuickActions: [],
+    composerMenus: [],
+    commandPalette: [],
+    homeSections: [
+      { id: 'office-featured', title: '常用办公', commands: ['weekly'] },
+      { id: 'office-extra', title: '行政公告', commands: ['memo'] },
+    ],
+    homeLayouts: [
+      {
+        id: 'office-centered',
+        title: '办公居中首页',
+        layout: 'centered',
+        hero: { title: '今天处理哪项办公任务？', description: '文档、汇报与协作' },
+        sections: ['hero', 'composer', 'featured', 'sharedCards', 'builtIn'],
+        featured: 'office-featured',
+        surfaces: ['partner'],
+      },
+      {
+        id: 'dev-compact',
+        title: '紧凑工作台',
+        layout: 'compact',
+        hero: { title: '研发工作台' },
+        sections: ['hero', 'featured', 'composer', 'sharedCards'],
+        featured: 'office-featured',
+        surfaces: ['code'],
+      },
+    ],
+  },
+};
+
+test('resolveHomeComposition promotes featured once, deduplicates from sharedSections, preserves third-party cards, and falls back to default on disable/replace/mismatch', () => {
+  assert.equal(DEFAULT_MAX_VISIBLE_FEATURED_ROWS, 1);
+
+  // 1. Null preference -> default mode with all sections in sharedSections
+  const def = resolveHomeComposition({
+    surface: 'partner',
+    uiCatalog: [earlierV7, officeLayoutPack],
+    preference: null,
+  });
+  assert.equal(def.mode, 'default');
+  assert.equal(def.activeLayout, null);
+  assert.equal(def.hero, null);
+  assert.equal(def.featuredSection, null);
+  assert.equal(def.showBuiltIn, true);
+  assert.equal(def.fellBackToDefault, false);
+  assert.deepEqual(
+    def.sharedSections.map((s) => `${s.extensionId}:${s.sectionId}`),
+    ['example.alpha:daily', 'example.office-home:office-featured', 'example.office-home:office-extra'],
+  );
+
+  // 2. Centered layout on partner -> promotes office-featured once, removes it from sharedSections, keeps office-extra & earlierV7!
+  const partnerPref = {
+    installationId: officeLayoutPack.installationId,
+    extensionId: officeLayoutPack.extensionId,
+    layoutId: 'office-centered',
+    manifestSha256: layoutPackDigest,
+  };
+  const centered = resolveHomeComposition({
+    surface: 'partner',
+    uiCatalog: [earlierV7, officeLayoutPack],
+    preference: partnerPref,
+  });
+  assert.equal(centered.mode, 'centered');
+  assert.equal(centered.hero?.title, '今天处理哪项办公任务？');
+  assert.equal(centered.hero?.description, '文档、汇报与协作');
+  assert.equal(centered.featuredSection?.qualifiedId, 'example.office-home:office-featured');
+  assert.deepEqual(
+    centered.sharedSections.map((s) => `${s.extensionId}:${s.sectionId}`),
+    ['example.alpha:daily', 'example.office-home:office-extra'],
+  );
+  assert.equal(centered.showBuiltIn, true);
+  assert.equal(centered.fellBackToDefault, false);
+
+  // 3. Compact layout on code -> featured before composer, builtIn omitted (showBuiltIn: false)
+  const compact = resolveHomeComposition({
+    surface: 'code',
+    uiCatalog: [earlierV7, officeLayoutPack],
+    preference: {
+      installationId: officeLayoutPack.installationId,
+      extensionId: officeLayoutPack.extensionId,
+      layoutId: 'dev-compact',
+      manifestSha256: layoutPackDigest,
+    },
+  });
+  assert.equal(compact.mode, 'compact');
+  assert.deepEqual(compact.sections, ['hero', 'featured', 'composer', 'sharedCards']);
+  assert.equal(compact.showBuiltIn, false);
+  assert.equal(compact.featuredSection?.sectionId, 'office-featured');
+  assert.deepEqual(
+    compact.sharedSections.map((s) => `${s.extensionId}:${s.sectionId}`),
+    ['example.alpha:daily', 'example.office-home:office-extra'],
+  );
+
+  // 4. Fallback to default on disable/uninstall (pack removed from catalog)
+  const afterDisable = resolveHomeComposition({
+    surface: 'partner',
+    uiCatalog: [earlierV7],
+    preference: partnerPref,
+  });
+  assert.equal(afterDisable.mode, 'default');
+  assert.equal(afterDisable.fellBackToDefault, true);
+  assert.equal(afterDisable.hero, null);
+  assert.equal(afterDisable.featuredSection, null);
+  assert.deepEqual(
+    afterDisable.sharedSections.map((s) => `${s.extensionId}:${s.sectionId}`),
+    ['example.alpha:daily'],
+  );
+
+  // 5. Fallback to default on replacement (manifestSha256 mismatch)
+  const afterReplace = resolveHomeComposition({
+    surface: 'partner',
+    uiCatalog: [earlierV7, { ...officeLayoutPack, manifestSha256: 'b'.repeat(64) }],
+    preference: partnerPref,
+  });
+  assert.equal(afterReplace.mode, 'default');
+  assert.equal(afterReplace.fellBackToDefault, true);
+
+  // 6. Fallback to default on surface mismatch (partner-only layout evaluated on code)
+  const wrongSurface = resolveHomeComposition({
+    surface: 'code',
+    uiCatalog: [earlierV7, officeLayoutPack],
+    preference: partnerPref,
+  });
+  assert.equal(wrongSurface.mode, 'default');
+  assert.equal(wrongSurface.fellBackToDefault, true);
+});
+
+test('reconcileComposingHomeComposition defers layout reflow during IME composition while immediately stripping disabled brand and commands', () => {
+  const partnerPref = {
+    installationId: officeLayoutPack.installationId,
+    extensionId: officeLayoutPack.extensionId,
+    layoutId: 'office-centered',
+    manifestSha256: layoutPackDigest,
+  };
+  const activeCentered = resolveHomeComposition({
+    surface: 'partner',
+    uiCatalog: [earlierV7, officeLayoutPack],
+    preference: partnerPref,
+  });
+  const afterDisable = resolveHomeComposition({
+    surface: 'partner',
+    uiCatalog: [earlierV7],
+    preference: partnerPref,
+  });
+
+  // While composing: layout mode/sections reflow is deferred, BUT invalidated hero & disabled pack's cards are immediately stripped!
+  const duringIme = reconcileComposingHomeComposition(activeCentered, afterDisable, true);
+  assert.equal(duringIme.mode, 'centered');
+  assert.deepEqual(duringIme.sections, activeCentered.sections);
+  assert.equal(duringIme.hero, null);
+  assert.equal(duringIme.activeLayout, null);
+  assert.equal(duringIme.featuredSection, null);
+  // Third-party valid cards stay intact; disabled pack's office-extra is immediately removed
+  assert.deepEqual(
+    duringIme.sharedSections.map((s) => `${s.extensionId}:${s.sectionId}`),
+    ['example.alpha:daily'],
+  );
+
+  // Once composition ends (isComposing=false): incoming default composition commits immediately
+  const afterIme = reconcileComposingHomeComposition(duringIme, afterDisable, false);
+  assert.equal(afterIme, afterDisable);
+});
+
+test('isDeclarativeEditableExtension includes zero-command v7 homeLayouts packs while excluding legacy views and corrupt entries', () => {
+  assert.equal(
+    isDeclarativeEditableExtension({ hasView: false, commandCount: 0, homeLayoutCount: 1 }),
+    true,
+  );
+  assert.equal(
+    isDeclarativeEditableExtension({ hasView: false, commandCount: 3, homeLayoutCount: 0 }),
+    true,
+  );
+  assert.equal(isDeclarativeEditableExtension({ hasView: false, commandCount: 0 }), false);
+  assert.equal(isDeclarativeEditableExtension({ hasView: true, commandCount: 0 }), false);
 });

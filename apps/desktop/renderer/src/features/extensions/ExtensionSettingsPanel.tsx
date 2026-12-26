@@ -1,16 +1,27 @@
 import { ConnectorComponentsPanel } from './ConnectorComponentsPanel.js';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { AlertTriangle, Loader2, PackageOpen, Plus, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
 import type {
   SpaceExtensionArchiveInspectionT,
+  SpaceExtensionHomePrefsSnapshotT,
+  SpaceExtensionSelectedHomeLayoutT,
   SpaceExtensionT,
+  Surface,
 } from '@kodax-space/space-ipc-schema';
 import { useI18n } from '../../i18n/I18nProvider.js';
 import { useSkillStatus } from './SkillStatusProvider.js';
 import { useAppStore } from '../../store/appStore.js';
 import { requestConfirm } from '../../store/confirmStore.js';
+import { pushToast } from '../../store/toastStore.js';
 import { invokeExtensionHost, useSpaceExtensions } from './SpaceExtensionsProvider.js';
 import type { ExtensionCatalogSnapshot } from './extensionCatalog.js';
+import { EMPTY_HOME_PREFS } from './extensionHomePrefs.js';
+import { projectHomeLayoutOptions, type ProjectedHomeLayoutOption } from './extensionHome.js';
+import {
+  ExtensionHomeLayoutControls,
+  ExtensionHomeLayoutPreview,
+  HomeLayoutSummaryCard,
+} from './ExtensionHomeLayoutSettings.js';
 import {
   buildCreateExtensionPrompt,
   buildEditExtensionPrompt,
@@ -22,6 +33,7 @@ type Translator = ReturnType<typeof useI18n>['t'];
 
 interface ExtensionSettingsContentProps {
   readonly snapshot: ExtensionCatalogSnapshot;
+  readonly homePrefs?: SpaceExtensionHomePrefsSnapshotT;
   readonly busy: string | null;
   readonly actionError: string | null;
   readonly onInstall: () => void;
@@ -30,6 +42,12 @@ interface ExtensionSettingsContentProps {
   readonly onRefresh: () => void;
   readonly onSetEnabled: (extension: SpaceExtensionT) => void;
   readonly onUninstall: (extension: SpaceExtensionT) => void;
+  readonly onApplyHomeLayout?: (
+    surface: Surface,
+    ref: SpaceExtensionSelectedHomeLayoutT,
+    title: string,
+  ) => void;
+  readonly onResetHomeDefault?: (surface: Surface) => void;
 }
 
 type SkillDeclaration = NonNullable<SpaceExtensionT['skillBindings']>[number];
@@ -108,7 +126,7 @@ export function ExtensionSettingsPanel({
   readonly onCloseSettings?: () => void;
 }): JSX.Element {
   const { t } = useI18n();
-  const { catalog, snapshot } = useSpaceExtensions();
+  const { catalog, snapshot, homePrefs, homePrefsSnapshot } = useSpaceExtensions();
   const [busy, setBusy] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -174,8 +192,9 @@ export function ExtensionSettingsPanel({
     <>
       <ExtensionSettingsContent
         snapshot={snapshot}
+        homePrefs={homePrefsSnapshot.prefs}
         busy={busy}
-        actionError={actionError}
+        actionError={actionError ?? homePrefsSnapshot.error}
         onInstall={() => void run('install', installWithConfirmation)}
         onCreateWithAi={() =>
           launchExtensionAuthoringFlow(buildCreateExtensionPrompt(t), { onCloseSettings })
@@ -183,13 +202,51 @@ export function ExtensionSettingsPanel({
         onEditWithAi={(extension) =>
           launchExtensionAuthoringFlow(buildEditExtensionPrompt(extension, t), { onCloseSettings })
         }
-        onRefresh={() => void run('refresh', catalog.refresh)}
+        onRefresh={() =>
+          void run('refresh', async () => {
+            await catalog.refresh();
+            await homePrefs.refresh();
+          })
+        }
         onSetEnabled={(extension) =>
           void run(extension.installationId, () =>
             catalog.setEnabled(extension.id, !extension.enabled, extension.installationId),
           )
         }
         onUninstall={(extension) => void uninstall(extension)}
+        onApplyHomeLayout={(surface, ref, title) =>
+          void run(`layout:${surface}:${ref.installationId}:${ref.layoutId}`, async () => {
+            await homePrefs.applyLayout(surface, ref);
+            pushToast(
+              t('extensions.home.layoutApplied', {
+                title,
+                surface: t(
+                  surface === 'code'
+                    ? 'extensions.home.surfaceCode'
+                    : 'extensions.home.surfacePartner',
+                ),
+              }),
+              'info',
+              2500,
+            );
+          })
+        }
+        onResetHomeDefault={(surface) =>
+          void run(`reset-home:${surface}`, async () => {
+            await homePrefs.resetDefault(surface);
+            pushToast(
+              t('extensions.home.resetDefaultDone', {
+                surface: t(
+                  surface === 'code'
+                    ? 'extensions.home.surfaceCode'
+                    : 'extensions.home.surfacePartner',
+                ),
+              }),
+              'info',
+              2500,
+            );
+          })
+        }
       />
       <ConnectorComponentsPanel active={active} />
     </>
@@ -270,16 +327,28 @@ function ExtensionSettingsHeader({
 
 function ExtensionListItem({
   extension,
+  layoutOptions,
+  homePrefs,
   busy,
   onEditWithAi,
   onSetEnabled,
   onUninstall,
+  onPreviewLayout,
+  onApplyLayout,
 }: {
   readonly extension: SpaceExtensionT;
+  readonly layoutOptions: readonly ProjectedHomeLayoutOption[];
+  readonly homePrefs: SpaceExtensionHomePrefsSnapshotT;
   readonly busy: string | null;
   readonly onEditWithAi?: (extension: SpaceExtensionT) => void;
   readonly onSetEnabled: (extension: SpaceExtensionT) => void;
   readonly onUninstall: (extension: SpaceExtensionT) => void;
+  readonly onPreviewLayout?: (option: ProjectedHomeLayoutOption) => void;
+  readonly onApplyLayout?: (
+    surface: Surface,
+    ref: SpaceExtensionSelectedHomeLayoutT,
+    title: string,
+  ) => void;
 }): JSX.Element {
   const { t } = useI18n();
   const badge = statusBadgeLabel(extension, t);
@@ -305,6 +374,11 @@ function ExtensionListItem({
             {extension.commandCount > 0 && (
               <span className="rounded bg-surface-3 px-1.5 py-0.5 text-[10px] text-fg-muted">
                 {t('extensions.commandCount', { count: extension.commandCount })}
+              </span>
+            )}
+            {(extension.homeLayoutCount ?? 0) > 0 && (
+              <span className="rounded bg-surface-3 px-1.5 py-0.5 text-[10px] text-fg-muted">
+                {t('extensions.home.layoutCount', { count: extension.homeLayoutCount ?? 0 })}
               </span>
             )}
           </div>
@@ -348,6 +422,15 @@ function ExtensionListItem({
         </div>
         <span className={`rounded border px-1.5 py-0.5 text-[10px] ${badge.tone}`}>{badge.text}</span>
       </div>
+      {onPreviewLayout && onApplyLayout && layoutOptions.length > 0 && (
+        <ExtensionHomeLayoutControls
+          options={layoutOptions}
+          prefs={homePrefs}
+          busy={busy}
+          onPreview={onPreviewLayout}
+          onApply={onApplyLayout}
+        />
+      )}
       <div className="mt-3 flex justify-end gap-2">
         {onEditWithAi && isDeclarativeEditableExtension(extension) && (
           <button
@@ -389,6 +472,7 @@ function ExtensionListItem({
 
 export function ExtensionSettingsContent({
   snapshot,
+  homePrefs = EMPTY_HOME_PREFS,
   busy,
   actionError,
   onInstall,
@@ -397,10 +481,36 @@ export function ExtensionSettingsContent({
   onRefresh,
   onSetEnabled,
   onUninstall,
+  onApplyHomeLayout,
+  onResetHomeDefault,
 }: ExtensionSettingsContentProps): JSX.Element {
   const { t } = useI18n();
+  const [previewKey, setPreviewKey] = useState<string | null>(null);
   const error = actionError ?? snapshot.error;
   const hasDeclarative = snapshot.extensions.some(isDeclarativeEditableExtension);
+  const allLayoutOptions = useMemo(
+    () => projectHomeLayoutOptions(snapshot.uiCatalog),
+    [snapshot.uiCatalog],
+  );
+  const layoutsByInstallation = useMemo(() => {
+    const map = new Map<string, ProjectedHomeLayoutOption[]>();
+    for (const option of allLayoutOptions) {
+      const list = map.get(option.installationId) ?? [];
+      list.push(option);
+      map.set(option.installationId, list);
+    }
+    return map;
+  }, [allLayoutOptions]);
+  const previewOption = useMemo(
+    () =>
+      previewKey
+        ? (allLayoutOptions.find(
+            (opt) => `${opt.installationId}:${opt.layout.id}` === previewKey,
+          ) ?? null)
+        : null,
+    [allLayoutOptions, previewKey],
+  );
+
   return (
     <div className="space-y-5 p-5" data-testid="extension-settings">
       <ExtensionSettingsHeader
@@ -414,6 +524,23 @@ export function ExtensionSettingsContent({
         <div role="alert" className="rounded-lg border border-danger/30 bg-danger/5 p-3 text-xs text-danger">
           {error}
         </div>
+      )}
+      {onResetHomeDefault && (
+        <HomeLayoutSummaryCard
+          uiCatalog={snapshot.uiCatalog}
+          prefs={homePrefs}
+          busy={busy}
+          onResetDefault={onResetHomeDefault}
+        />
+      )}
+      {previewOption && onApplyHomeLayout && (
+        <ExtensionHomeLayoutPreview
+          option={previewOption}
+          prefs={homePrefs}
+          busy={busy}
+          onClose={() => setPreviewKey(null)}
+          onApply={onApplyHomeLayout}
+        />
       )}
       {onCreateWithAi && !snapshot.loading && !hasDeclarative && (
         <div
@@ -459,10 +586,16 @@ export function ExtensionSettingsContent({
             <ExtensionListItem
               key={extension.installationId}
               extension={extension}
+              layoutOptions={layoutsByInstallation.get(extension.installationId) ?? []}
+              homePrefs={homePrefs}
               busy={busy}
               onEditWithAi={onEditWithAi}
               onSetEnabled={onSetEnabled}
               onUninstall={onUninstall}
+              onPreviewLayout={(option) =>
+                setPreviewKey(`${option.installationId}:${option.layout.id}`)
+              }
+              onApplyLayout={onApplyHomeLayout}
             />
           ))}
         </div>

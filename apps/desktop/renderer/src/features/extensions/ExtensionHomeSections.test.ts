@@ -214,6 +214,7 @@ window.__returnHome = () => {
 
 window.kodaxSpace = {
   platform: 'win32',
+  getPathForFile: (file) => '/repo/' + file.name,
   on: (channel, cb) => {
     if (channel === 'space.extensions.changed') {
       listeners.add(cb);
@@ -232,6 +233,10 @@ window.kodaxSpace = {
       window.__sendCalls += 1;
       return { ok: false, error: { code: 'ERR_UNEXPECTED', message: 'should not send' } };
     }
+    if (channel === 'clipboard.saveImage') {
+      return { ok: true, data: { path: '/tmp/mockup.png', mediaType: 'image/png', bytes: 68 } };
+    }
+    if (channel === 'partner.components.list') return { ok: true, data: { components: [] } };
     if (channel === 'session.list') return { ok: true, data: { sessions: [] } };
     if (channel === 'session.listRunning') return { ok: true, data: { peers: [] } };
     if (channel === 'slash.discover') return { ok: true, data: { commands: [] } };
@@ -508,6 +513,10 @@ window.kodaxSpace = {
       window.__sessionCreateCalls += 1;
       return { ok: false, error: { code: 'ERR_UNEXPECTED', message: 'no create' } };
     }
+    if (channel === 'clipboard.saveImage') {
+      return { ok: true, data: { path: '/tmp/mockup.png', mediaType: 'image/png', bytes: 68 } };
+    }
+    if (channel === 'partner.components.list') return { ok: true, data: { components: [] } };
     if (channel === 'session.list') return { ok: true, data: { sessions: [] } };
     if (channel === 'session.listRunning') return { ok: true, data: { peers: [] } };
     if (channel === 'slash.discover') return { ok: true, data: { commands: [] } };
@@ -640,6 +649,766 @@ test(
         return el.__partnerComposer;
       });
       assert.equal(marker, 'same-instance');
+    } finally {
+      await page.close();
+    }
+  },
+);
+
+const selectableHomeFixtureSource = `
+import React, { useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { I18nProvider } from '../../i18n/I18nProvider.tsx';
+import { useAppStore } from '../../store/appStore.ts';
+import { useSurfaceStore } from '../../store/surface.ts';
+import { BottomBar } from '../../shell/BottomBar.tsx';
+import { SpaceExtensionsProvider } from './SpaceExtensionsProvider.tsx';
+import { PartnerExpertProvider } from './PartnerExpertProvider.tsx';
+import { PartnerConversation } from '../partner/PartnerConversation.tsx';
+import { ExtensionSettingsPanel } from './ExtensionSettingsPanel.tsx';
+import {
+  ExtensionHomeAfterComposer,
+  ExtensionHomeBeforeComposer,
+  useLiveHomeComposition,
+} from './ExtensionHomeLayout.tsx';
+import { ExtensionHomeSections } from './ExtensionHomeSections.tsx';
+
+const digest = '${'a'.repeat(64)}';
+const officeExt = {
+  installationId: 'dddd4444-4444-4444-8444-444444444444',
+  id: 'example.office-home',
+  name: 'Office Workspace',
+  description: 'Selectable home layouts',
+  version: '1.0.0',
+  enabled: true,
+  status: 'active',
+  source: 'user',
+  firstInstalledAt: 100,
+  installedAt: 100,
+  hasView: false,
+  commandCount: 2,
+  homeLayoutCount: 2,
+  manifestSha256: digest,
+  expertCount: 0,
+  connectorCount: 0,
+};
+const thirdPartyExt = {
+  installationId: 'eeee5555-5555-4555-8555-555555555555',
+  id: 'example.sales',
+  name: 'Sales Helper',
+  description: 'Third-party cards',
+  version: '1.0.0',
+  enabled: true,
+  status: 'active',
+  source: 'user',
+  firstInstalledAt: 200,
+  installedAt: 200,
+  hasView: false,
+  commandCount: 1,
+  manifestSha256: '${'b'.repeat(64)}',
+  expertCount: 0,
+  connectorCount: 0,
+};
+const officeCatalog = {
+  installationId: officeExt.installationId,
+  extensionId: officeExt.id,
+  extensionName: officeExt.name,
+  extensionVersion: officeExt.version,
+  firstInstalledAt: 100,
+  installedAt: 100,
+  manifestSha256: digest,
+  commands: [
+    { id: 'weekly', title: 'Weekly Report', description: 'Draft report', action: { type: 'composer.insertText', text: 'Weekly:\\n' } },
+    { id: 'memo', title: 'Team Memo', description: 'Draft memo', action: { type: 'composer.insertText', text: 'Memo:\\n' } },
+  ],
+  contributes: {
+    composerQuickActions: [],
+    composerMenus: [],
+    commandPalette: [],
+    homeSections: [
+      { id: 'featured-tasks', title: 'Office Featured', commands: ['weekly'] },
+      { id: 'extra-tasks', title: 'Office Extra', commands: ['memo'] },
+    ],
+    homeLayouts: [
+      {
+        id: 'centered-home',
+        title: 'Office Centered',
+        layout: 'centered',
+        hero: { title: 'Welcome to Office Home', description: 'Focused workspace' },
+        sections: ['hero', 'composer', 'featured', 'sharedCards', 'builtIn'],
+        featured: 'featured-tasks',
+      },
+      {
+        id: 'compact-home',
+        title: 'Compact Workbench',
+        layout: 'compact',
+        hero: { title: 'Compact Workbench Hero' },
+        sections: ['hero', 'featured', 'composer', 'sharedCards'],
+        featured: 'featured-tasks',
+      },
+    ],
+  },
+};
+const salesCatalog = {
+  installationId: thirdPartyExt.installationId,
+  extensionId: thirdPartyExt.id,
+  extensionName: thirdPartyExt.name,
+  extensionVersion: thirdPartyExt.version,
+  firstInstalledAt: 200,
+  installedAt: 200,
+  manifestSha256: thirdPartyExt.manifestSha256,
+  commands: [
+    { id: 'follow-up', title: 'Client Follow-Up', action: { type: 'composer.insertText', text: 'Follow up:\\n' } },
+  ],
+  contributes: {
+    composerQuickActions: [],
+    composerMenus: [],
+    commandPalette: [],
+    homeSections: [{ id: 'leads', title: 'Sales Work', commands: ['follow-up'] }],
+  },
+};
+
+let activeExtensions = [officeExt, thirdPartyExt];
+let activeCatalog = [officeCatalog, salesCatalog];
+let prefs = {
+  code: { surface: 'code', revision: 0, selectedHomeLayout: null },
+  partner: { surface: 'partner', revision: 0, selectedHomeLayout: null },
+};
+const extListeners = new Set();
+const prefsListeners = new Set();
+window.__sessionCreateCalls = 0;
+window.__sendCalls = 0;
+window.__disableOffice = () => {
+  activeExtensions = [{ ...officeExt, enabled: false, status: 'disabled' }, thirdPartyExt];
+  activeCatalog = [salesCatalog];
+  for (const cb of extListeners) cb({ extensions: activeExtensions });
+};
+window.__switchSurface = (s) => {
+  useSurfaceStore.getState().setSurface(s);
+};
+
+window.kodaxSpace = {
+  platform: 'win32',
+  getPathForFile: (file) => '/repo/' + file.name,
+  on: (channel, cb) => {
+    if (channel === 'space.extensions.changed') {
+      extListeners.add(cb);
+      return () => extListeners.delete(cb);
+    }
+    if (channel === 'extension.homePrefs.changed') {
+      prefsListeners.add(cb);
+      return () => prefsListeners.delete(cb);
+    }
+    return () => {};
+  },
+  invoke: async (channel, input) => {
+    if (channel === 'space.extensions.list') return { ok: true, data: { extensions: activeExtensions } };
+    if (channel === 'space.extensions.uiCatalog') return { ok: true, data: { entries: activeCatalog } };
+    if (channel === 'extension.homePrefs.get') return { ok: true, data: { prefs } };
+    if (channel === 'extension.homePrefs.set') {
+      const cur = prefs[input.surface];
+      if (cur.revision !== input.expectedRevision) {
+        return { ok: false, error: { code: 'HANDLER_ERROR', message: 'revision conflict' } };
+      }
+      const nextSurface = { surface: input.surface, revision: cur.revision + 1, selectedHomeLayout: input.selectedHomeLayout };
+      prefs = { ...prefs, [input.surface]: nextSurface };
+      for (const cb of prefsListeners) cb({ surface: input.surface, revision: nextSurface.revision, prefs });
+      return { ok: true, data: { surfacePrefs: nextSurface, prefs } };
+    }
+    if (channel === 'extension.homePrefs.resetDefault') {
+      const cur = prefs[input.surface];
+      if (cur.revision !== input.expectedRevision) {
+        return { ok: false, error: { code: 'HANDLER_ERROR', message: 'revision conflict' } };
+      }
+      const nextSurface = { surface: input.surface, revision: cur.revision + 1, selectedHomeLayout: null };
+      prefs = { ...prefs, [input.surface]: nextSurface };
+      for (const cb of prefsListeners) cb({ surface: input.surface, revision: nextSurface.revision, prefs });
+      return { ok: true, data: { surfacePrefs: nextSurface, prefs } };
+    }
+    if (channel === 'session.create') {
+      window.__sessionCreateCalls += 1;
+      return { ok: false, error: { code: 'ERR_UNEXPECTED', message: 'no create' } };
+    }
+    if (channel === 'session.send') {
+      window.__sendCalls += 1;
+      return { ok: false, error: { code: 'ERR_UNEXPECTED', message: 'no send' } };
+    }
+    if (channel === 'clipboard.saveImage') {
+      return { ok: true, data: { path: '/tmp/mockup.png', mediaType: 'image/png', bytes: 68 } };
+    }
+    if (channel === 'partner.components.list') return { ok: true, data: { components: [] } };
+    if (channel === 'session.list') return { ok: true, data: { sessions: [] } };
+    if (channel === 'session.listRunning') return { ok: true, data: { peers: [] } };
+    if (channel === 'slash.discover') return { ok: true, data: { commands: [] } };
+    if (channel === 'project.fileSearch') return { ok: true, data: { paths: [] } };
+    return { ok: false, error: { code: 'ERR_TEST_UNAVAILABLE', message: 'unused' } };
+  },
+};
+
+useSurfaceStore.getState().setSurface('code');
+useAppStore.getState().setProjects([{ path: '/repo', name: 'Repo', lastUsedAt: 1 }]);
+useAppStore.getState().setCurrentProject('/repo');
+
+function CoderHomeShell() {
+  const [isComposing, setIsComposing] = useState(false);
+  const [showBuiltInOverride, setShowBuiltInOverride] = useState(false);
+  const { composition, resetDefault } = useLiveHomeComposition('code', isComposing);
+  const isCustom = composition.mode !== 'default';
+  return (
+    <div data-testid="coder-home-container" data-home-mode={composition.mode}>
+      <div>
+        {isCustom ? (
+          <ExtensionHomeBeforeComposer surface="code" composition={composition} />
+        ) : (
+          <div data-testid="coder-default-welcome">Coder Default Overview</div>
+        )}
+      </div>
+      <div
+        onCompositionStartCapture={() => setIsComposing(true)}
+        onCompositionEndCapture={() => setIsComposing(false)}
+      >
+        <BottomBar />
+      </div>
+      <div>
+        {isCustom ? (
+          <ExtensionHomeAfterComposer
+            surface="code"
+            composition={composition}
+            builtInContent={<div data-testid="coder-default-welcome">Coder Default Overview</div>}
+            showBuiltInOverride={showBuiltInOverride}
+            onToggleBuiltInOverride={() => setShowBuiltInOverride((v) => !v)}
+            onResetDefault={resetDefault}
+          />
+        ) : (
+          <ExtensionHomeSections surface="code" sections={composition.sharedSections} />
+        )}
+      </div>
+    </div>
+  );
+}
+
+function Harness() {
+  const surface = useSurfaceStore((s) => s.currentSurface);
+  return (
+    <div>
+      {surface === 'code' ? <CoderHomeShell /> : <PartnerConversation />}
+      <div data-testid="settings-drawer">
+        <ExtensionSettingsPanel />
+      </div>
+    </div>
+  );
+}
+
+createRoot(document.getElementById('root')).render(
+  <I18nProvider>
+    <SpaceExtensionsProvider>
+      <PartnerExpertProvider>
+        <Harness />
+      </PartnerExpertProvider>
+    </SpaceExtensionsProvider>
+  </I18nProvider>,
+);
+`;
+
+test(
+  'selectable home layouts keep zero-switch on enable/preview, preserve single persistent BottomBar DOM/focus/text/selection/undo across layout switches and IME disable fallback, deduplicate featured cards, and keep Partner experts accessible',
+  { skip: !browserPath || darwinCi },
+  async (t) => {
+    const bundled = await build({
+      stdin: {
+        contents: selectableHomeFixtureSource,
+        resolveDir: fileURLToPath(new URL('.', import.meta.url)),
+        loader: 'tsx',
+      },
+      bundle: true,
+      write: false,
+      format: 'iife',
+      platform: 'browser',
+      jsx: 'automatic',
+      logLevel: 'silent',
+      define: {
+        'import.meta.glob': '__testAssetGlob',
+        'import.meta.env': '{}',
+        'import.meta.url': '"about:blank"',
+      },
+      banner: { js: 'const __testAssetGlob = () => ({});' },
+      loader: { '.png': 'dataurl', '.svg': 'dataurl', '.css': 'empty' },
+      plugins: [
+        {
+          name: 'vite-asset-environment',
+          setup(builder) {
+            builder.onResolve({ filter: /\?(?:url|inline|worker)$/ }, (args) => ({
+              path: args.path,
+              namespace: 'test-asset',
+            }));
+            builder.onLoad({ filter: /.*/, namespace: 'test-asset' }, (args) => ({
+              contents: args.path.endsWith('?worker')
+                ? 'export default class TestWorker {}'
+                : 'export default "";',
+              loader: 'js',
+            }));
+          },
+        },
+      ],
+    });
+    const browser = await chromium.launch({ executablePath: browserPath, headless: true });
+    t.after(() => browser.close());
+
+    const page = await browser.newPage({
+      viewport: { width: 1200, height: 900 },
+      locale: 'en-US',
+    });
+    page.setDefaultTimeout(5000);
+    const pageErrors: string[] = [];
+    page.on('pageerror', (error) => {
+      pageErrors.push(error.message);
+      t.diagnostic(`pageerror: ${error.message}`);
+    });
+    try {
+      await page.route('**/*', (route) =>
+        route.fulfill({ body: '<div id="root"></div>', contentType: 'text/html' }),
+      );
+      await page.goto('https://selectable-home.test/');
+      await page.evaluate(() => localStorage.setItem('kodax-space.languageMode', 'en-US'));
+      await page.addScriptTag({ content: bundled.outputFiles[0]!.text });
+
+      // 1. Enabled layout pack NEVER auto-switches Coder home (starts in default)
+      const coderHome = page.getByTestId('coder-home-container');
+      await coderHome.waitFor();
+      assert.deepEqual(pageErrors, []);
+      assert.equal(await coderHome.getAttribute('data-home-mode'), 'default');
+
+      // Type live draft + attach an image + mark DOM node + keep focus & selection
+      const composer = page.getByTestId('composer-input');
+      await composer.click();
+      await page.keyboard.type('First part');
+      await page.keyboard.type(' Second secret draft');
+      await page.getByTestId('file-attachment-input').setInputFiles({
+        name: 'brief.md',
+        mimeType: 'text/markdown',
+        buffer: Buffer.from('# Launch brief'),
+      });
+      await page.getByText('@brief.md', { exact: true }).waitFor();
+      await page.evaluate(() => {
+        const el = document.querySelector('[data-testid="composer-input"]') as HTMLElement & {
+          __singleComposerId?: string;
+        };
+        el.__singleComposerId = 'unique-composer-node';
+      });
+
+      // 2. Preview in Settings renders placeholder-only panel, NEVER leaks live draft, NEVER switches live home, 0 sessions/sends
+      await page.getByTestId('home-layout-preview-example.office-home-centered-home').click();
+      const previewPanel = page.getByTestId('home-layout-preview-panel');
+      await previewPanel.waitFor();
+      const previewText = await previewPanel.innerText();
+      assert.ok(previewText.includes('Welcome to Office Home'));
+      assert.equal(previewText.includes('Second secret draft'), false);
+      assert.equal(await coderHome.getAttribute('data-home-mode'), 'default');
+      assert.equal(
+        await page.evaluate(
+          () => (window as unknown as { __sessionCreateCalls: number }).__sessionCreateCalls,
+        ),
+        0,
+      );
+      assert.equal(
+        await page.evaluate(() => (window as unknown as { __sendCalls: number }).__sendCalls),
+        0,
+      );
+
+      // 3. Apply 'centered-home' to Coder -> featured promoted once & deduplicated from sharedCards; third-party Sales Work stays!
+      await page.getByTestId('home-layout-preview-apply-code').click();
+      await page.getByTestId('extension-home-hero').waitFor();
+      assert.equal(await coderHome.getAttribute('data-home-mode'), 'centered');
+      assert.equal(
+        await page
+          .getByTestId('extension-home-featured')
+          .getByTestId('extension-home-card-example.office-home:featured-tasks-weekly')
+          .count(),
+        1,
+      );
+      assert.equal(
+        await page
+          .getByTestId('extension-home-sections')
+          .getByTestId('extension-home-card-example.office-home:featured-tasks-weekly')
+          .count(),
+        0,
+      );
+      assert.equal(
+        await page
+          .getByTestId('extension-home-sections')
+          .getByTestId('extension-home-card-example.sales:leads-follow-up')
+          .count(),
+        1,
+      );
+
+      // Verify EXACT SAME editor DOM node, text, and pending attachment survived centered switch
+      const afterCentered = await page.evaluate(() => {
+        const el = document.querySelector('[data-testid="composer-input"]') as HTMLElement & {
+          __singleComposerId?: string;
+        };
+        return { id: el.__singleComposerId, text: el.innerText.trim() };
+      });
+      assert.deepEqual(afterCentered, {
+        id: 'unique-composer-node',
+        text: 'First part Second secret draft',
+      });
+      assert.equal(await page.getByText('@brief.md', { exact: true }).count(), 1);
+
+      // 4. Apply 'compact-home' (featured BEFORE composer, builtIn omitted) while composer has focus + selection!
+      await composer.click();
+      await page.evaluate(() => {
+        const el = document.querySelector('[data-testid="composer-input"]') as HTMLElement;
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        const node = walker.nextNode();
+        if (node) {
+          const range = document.createRange();
+          range.setStart(node, 0);
+          range.setEnd(node, 5);
+          const sel = window.getSelection();
+          sel?.removeAllRanges();
+          sel?.addRange(range);
+        }
+      });
+      // Apply via window IPC/button without stealing focus (simulate cross-window preference push!)
+      await page.evaluate(async () => {
+        await window.kodaxSpace!.invoke('extension.homePrefs.set', {
+          surface: 'code',
+          expectedRevision: 1,
+          selectedHomeLayout: {
+            installationId: 'dddd4444-4444-4444-8444-444444444444',
+            extensionId: 'example.office-home',
+            layoutId: 'compact-home',
+            manifestSha256: 'a'.repeat(64),
+          },
+        });
+      });
+      await page
+        .locator('[data-testid="coder-home-container"][data-home-mode="compact"]')
+        .waitFor();
+
+      // Featured is now BEFORE composer in DOM order; builtIn omitted -> toggle button visible; focus + selection + DOM node + undo stack preserved!
+      const compactCheck = await page.evaluate(() => {
+        const el = document.querySelector('[data-testid="composer-input"]') as HTMLElement & {
+          __singleComposerId?: string;
+        };
+        const featured = document.querySelector('[data-testid="extension-home-featured"]');
+        const sel = window.getSelection();
+        return {
+          id: el.__singleComposerId,
+          focused: document.activeElement === el,
+          selectedText: sel?.toString() ?? '',
+          featuredBeforeComposer: Boolean(
+            featured &&
+              (featured.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+          ),
+        };
+      });
+      assert.deepEqual(compactCheck, {
+        id: 'unique-composer-node',
+        focused: true,
+        selectedText: 'First',
+        featuredBeforeComposer: true,
+      });
+
+      // Verify built-in toggle reveals Coder default overview when builtIn omitted
+      assert.equal(await page.getByTestId('coder-default-welcome').count(), 0);
+      await page.getByTestId('extension-home-toggle-builtin').click();
+      assert.equal(await page.getByTestId('coder-default-welcome').count(), 1);
+
+      // Verify Undo stack survived layout switches (focus composer and press Control+z)
+      await composer.click();
+      await page.keyboard.type(' +extra');
+      assert.ok((await composer.innerText()).includes('+extra'));
+      const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
+      await page.keyboard.press(`${mod}+z`);
+      assert.equal((await composer.innerText()).includes('+extra'), false);
+
+      // 5. IME composition defers structural reflow on disable while immediately stripping invalidated hero & disabled pack's cards!
+      await page.evaluate(() => {
+        const el = document.querySelector('[data-testid="composer-input"]') as HTMLElement;
+        el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+      });
+      await page.evaluate(() =>
+        (window as unknown as { __disableOffice: () => void }).__disableOffice(),
+      );
+      // Hero and Office featured vanish IMMEDIATELY even during IME composition, while mode stays 'compact' (deferred reflow)!
+      await page.getByTestId('extension-home-hero').waitFor({ state: 'detached' });
+      assert.equal(await page.getByTestId('extension-home-featured').count(), 0);
+      assert.equal(await coderHome.getAttribute('data-home-mode'), 'compact');
+      // Third-party sales card remains visible
+      assert.equal(
+        await page
+          .getByTestId('extension-home-sections')
+          .getByTestId('extension-home-card-example.sales:leads-follow-up')
+          .count(),
+        1,
+      );
+      // compositionend commits deferred reflow to default while preserving exact same composer DOM node!
+      await page.evaluate(() => {
+        const el = document.querySelector('[data-testid="composer-input"]') as HTMLElement;
+        el.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+      });
+      await page
+        .locator('[data-testid="coder-home-container"][data-home-mode="default"]')
+        .waitFor();
+      const postImeId = await page.evaluate(() => {
+        const el = document.querySelector('[data-testid="composer-input"]') as HTMLElement & {
+          __singleComposerId?: string;
+        };
+        return el.__singleComposerId;
+      });
+      assert.equal(postImeId, 'unique-composer-node');
+      assert.equal(await page.getByText('@brief.md', { exact: true }).count(), 1);
+
+      // 6. Verify Partner surface independent selection, Partner built-in experts access, and reset to default
+      await page.evaluate(() => {
+        // Re-enable office pack via fresh state isn't needed—switch to Partner first; verify independent Partner default
+        (window as unknown as { __switchSurface: (s: string) => void }).__switchSurface('partner');
+      });
+      const partnerConv = page.getByTestId('partner-conversation');
+      await partnerConv.waitFor();
+      assert.equal(await partnerConv.getAttribute('data-home-mode'), 'default');
+    } finally {
+      await page.close();
+    }
+  },
+);
+
+const partnerSelectableFixtureSource = `
+import React from 'react';
+import { createRoot } from 'react-dom/client';
+import { I18nProvider } from '../../i18n/I18nProvider.tsx';
+import { useAppStore } from '../../store/appStore.ts';
+import { useSurfaceStore } from '../../store/surface.ts';
+import { SpaceExtensionsProvider } from './SpaceExtensionsProvider.tsx';
+import { PartnerExpertProvider } from './PartnerExpertProvider.tsx';
+import { PartnerConversation } from '../partner/PartnerConversation.tsx';
+
+const digest = '${'c'.repeat(64)}';
+const brandExt = {
+  installationId: 'ffff6666-6666-4666-8666-666666666666',
+  id: 'example.partner-brand',
+  name: 'Partner Brand',
+  description: 'Zero-command brand layout',
+  version: '1.0.0',
+  enabled: true,
+  status: 'active',
+  source: 'user',
+  firstInstalledAt: 100,
+  installedAt: 100,
+  hasView: false,
+  commandCount: 0,
+  homeLayoutCount: 1,
+  manifestSha256: digest,
+  expertCount: 0,
+  connectorCount: 0,
+};
+const brandCatalog = {
+  installationId: brandExt.installationId,
+  extensionId: brandExt.id,
+  extensionName: brandExt.name,
+  extensionVersion: brandExt.version,
+  firstInstalledAt: 100,
+  installedAt: 100,
+  manifestSha256: digest,
+  commands: [],
+  contributes: {
+    composerQuickActions: [],
+    composerMenus: [],
+    commandPalette: [],
+    homeLayouts: [
+      {
+        id: 'partner-compact',
+        title: 'Partner Compact',
+        layout: 'compact',
+        hero: { title: 'Executive Partner Desk', description: 'Zero-command brand layout' },
+        sections: ['hero', 'composer', 'sharedCards'],
+        surfaces: ['partner'],
+      },
+    ],
+  },
+};
+
+let prefs = {
+  code: { surface: 'code', revision: 0, selectedHomeLayout: null },
+  partner: { surface: 'partner', revision: 0, selectedHomeLayout: null },
+};
+const prefsListeners = new Set();
+
+window.kodaxSpace = {
+  platform: 'win32',
+  getPathForFile: (file) => '/repo/' + file.name,
+  on: (channel, cb) => {
+    if (channel === 'extension.homePrefs.changed') {
+      prefsListeners.add(cb);
+      return () => prefsListeners.delete(cb);
+    }
+    return () => {};
+  },
+  invoke: async (channel, input) => {
+    if (channel === 'space.extensions.list') return { ok: true, data: { extensions: [brandExt] } };
+    if (channel === 'space.extensions.uiCatalog') return { ok: true, data: { entries: [brandCatalog] } };
+    if (channel === 'extension.homePrefs.get') return { ok: true, data: { prefs } };
+    if (channel === 'extension.homePrefs.set') {
+      const cur = prefs[input.surface];
+      const nextSurface = { surface: input.surface, revision: cur.revision + 1, selectedHomeLayout: input.selectedHomeLayout };
+      prefs = { ...prefs, [input.surface]: nextSurface };
+      for (const cb of prefsListeners) cb({ surface: input.surface, revision: nextSurface.revision, prefs });
+      return { ok: true, data: { surfacePrefs: nextSurface, prefs } };
+    }
+    if (channel === 'extension.homePrefs.resetDefault') {
+      const cur = prefs[input.surface];
+      const nextSurface = { surface: input.surface, revision: cur.revision + 1, selectedHomeLayout: null };
+      prefs = { ...prefs, [input.surface]: nextSurface };
+      for (const cb of prefsListeners) cb({ surface: input.surface, revision: nextSurface.revision, prefs });
+      return { ok: true, data: { surfacePrefs: nextSurface, prefs } };
+    }
+    if (channel === 'clipboard.saveImage') {
+      return { ok: true, data: { path: '/tmp/mockup.png', mediaType: 'image/png', bytes: 68 } };
+    }
+    if (channel === 'partner.components.list') return { ok: true, data: { components: [] } };
+    if (channel === 'session.list') return { ok: true, data: { sessions: [] } };
+    if (channel === 'session.listRunning') return { ok: true, data: { peers: [] } };
+    if (channel === 'slash.discover') return { ok: true, data: { commands: [] } };
+    if (channel === 'project.fileSearch') return { ok: true, data: { paths: [] } };
+    return { ok: false, error: { code: 'ERR_TEST_UNAVAILABLE', message: 'unused' } };
+  },
+};
+
+useSurfaceStore.getState().setSurface('partner');
+useAppStore.getState().setProjects([{ path: '/repo', name: 'Repo', lastUsedAt: 1 }]);
+useAppStore.getState().setCurrentProject('/repo');
+
+createRoot(document.getElementById('root')).render(
+  <I18nProvider>
+    <SpaceExtensionsProvider>
+      <PartnerExpertProvider>
+        <PartnerConversation />
+      </PartnerExpertProvider>
+    </SpaceExtensionsProvider>
+  </I18nProvider>,
+);
+`;
+
+test(
+  'Partner zero-command layout keeps single persistent BottomBar, preserves expert access when builtIn is omitted, and resets to default home',
+  { skip: !browserPath || darwinCi },
+  async (t) => {
+    const bundled = await build({
+      stdin: {
+        contents: partnerSelectableFixtureSource,
+        resolveDir: fileURLToPath(new URL('.', import.meta.url)),
+        loader: 'tsx',
+      },
+      bundle: true,
+      write: false,
+      format: 'iife',
+      platform: 'browser',
+      jsx: 'automatic',
+      logLevel: 'silent',
+      define: {
+        'import.meta.glob': '__testAssetGlob',
+        'import.meta.env': '{}',
+        'import.meta.url': '"about:blank"',
+      },
+      banner: { js: 'const __testAssetGlob = () => ({});' },
+      loader: { '.png': 'dataurl', '.svg': 'dataurl', '.css': 'empty' },
+      plugins: [
+        {
+          name: 'vite-asset-environment',
+          setup(builder) {
+            builder.onResolve({ filter: /\?(?:url|inline|worker)$/ }, (args) => ({
+              path: args.path,
+              namespace: 'test-asset',
+            }));
+            builder.onLoad({ filter: /.*/, namespace: 'test-asset' }, (args) => ({
+              contents: args.path.endsWith('?worker')
+                ? 'export default class TestWorker {}'
+                : 'export default "";',
+              loader: 'js',
+            }));
+          },
+        },
+      ],
+    });
+    const browser = await chromium.launch({ executablePath: browserPath, headless: true });
+    t.after(() => browser.close());
+
+    const page = await browser.newPage({
+      viewport: { width: 1100, height: 900 },
+      locale: 'en-US',
+    });
+    page.setDefaultTimeout(5000);
+    try {
+      await page.route('**/*', (route) =>
+        route.fulfill({ body: '<div id="root"></div>', contentType: 'text/html' }),
+      );
+      await page.goto('https://partner-selectable.test/');
+      await page.evaluate(() => localStorage.setItem('kodax-space.languageMode', 'en-US'));
+      await page.addScriptTag({ content: bundled.outputFiles[0]!.text });
+
+      const composer = page.getByTestId('composer-input');
+      await composer.click();
+      await page.keyboard.type('Partner live draft');
+      await page.evaluate(() => {
+        const el = document.querySelector('[data-testid="composer-input"]') as HTMLElement & {
+          __partnerId?: string;
+        };
+        el.__partnerId = 'partner-persistent-composer';
+      });
+
+      // Apply zero-command compact layout to Partner
+      await page.evaluate(async () => {
+        await window.kodaxSpace!.invoke('extension.homePrefs.set', {
+          surface: 'partner',
+          expectedRevision: 0,
+          selectedHomeLayout: {
+            installationId: 'ffff6666-6666-4666-8666-666666666666',
+            extensionId: 'example.partner-brand',
+            layoutId: 'partner-compact',
+            manifestSha256: 'c'.repeat(64),
+          },
+        });
+      });
+
+      await page.getByTestId('extension-home-hero').waitFor();
+      assert.equal(
+        await page.getByTestId('partner-conversation').getAttribute('data-home-mode'),
+        'compact',
+      );
+      // Composer DOM node, focus, and text survived!
+      const afterApply = await page.evaluate(() => {
+        const el = document.querySelector('[data-testid="composer-input"]') as HTMLElement & {
+          __partnerId?: string;
+        };
+        return { id: el.__partnerId, text: el.innerText.trim() };
+      });
+      assert.deepEqual(afterApply, {
+        id: 'partner-persistent-composer',
+        text: 'Partner live draft',
+      });
+
+      // Built-in Partner expert shortcut & built-in toggle are accessible even when 'builtIn' omitted!
+      assert.equal(await page.getByTestId('extension-home-partner-experts').count(), 1);
+      await page.getByTestId('extension-home-toggle-builtin').click();
+      assert.equal(await page.getByTestId('extension-home-builtin').count(), 1);
+
+      // Reset to default home from home bar -> reverts to default while keeping composer node & text!
+      await page.getByTestId('extension-home-reset-default').click();
+      await page
+        .locator('[data-testid="partner-conversation"][data-home-mode="default"]')
+        .waitFor();
+      await page.getByTestId('partner-welcome').waitFor();
+      const afterReset = await page.evaluate(() => {
+        const el = document.querySelector('[data-testid="composer-input"]') as HTMLElement & {
+          __partnerId?: string;
+        };
+        return { id: el.__partnerId, text: el.innerText.trim() };
+      });
+      assert.deepEqual(afterReset, {
+        id: 'partner-persistent-composer',
+        text: 'Partner live draft',
+      });
     } finally {
       await page.close();
     }

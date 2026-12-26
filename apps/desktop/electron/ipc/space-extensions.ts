@@ -1,14 +1,17 @@
 import type { IpcMainInvokeEvent } from 'electron';
+import type { PushPayload } from '@kodax-space/space-ipc-schema';
 import { runWithCoderAdmission, type CoderAdmissionOptions } from '../kodax/coder-admission.js';
 import {
+  getSpaceExtensionHomePrefsStore,
   getSpaceExtensionProposalService,
   getSpaceExtensionStore,
   getSpaceExpertCatalog,
 } from '../space-extensions/runtime.js';
+import type { SpaceExtensionHomePrefsStore } from '../space-extensions/home-prefs.js';
 import type { SpaceExtensionProposalService } from '../space-extensions/proposals.js';
 import type { SpaceExtensionStore } from '../space-extensions/store.js';
 import { isSpaceExtensionFrameUrl } from '../window/space-extension-frame.js';
-import { isRendererTarget, pushToRenderer } from './push.js';
+import { isRendererTarget, pushToAllWindows, pushToRenderer } from './push.js';
 import { registerChannelWithEvent } from './register.js';
 import { getPartnerConnectorService } from '../partner-connectors/runtime.js';
 import { getSkillHost, type SkillHost } from '../kodax/skill-host.js';
@@ -26,6 +29,7 @@ export { getSpaceExtensionStore } from '../space-extensions/runtime.js';
 
 export interface SpaceExtensionIpcDeps extends CoderAdmissionOptions {
   readonly store?: SpaceExtensionStore;
+  readonly homePrefs?: SpaceExtensionHomePrefsStore;
   readonly proposals?: SpaceExtensionProposalService;
   readonly skillHost?: SkillHost;
   readonly deactivateConnector?: <T>(
@@ -33,6 +37,9 @@ export interface SpaceExtensionIpcDeps extends CoderAdmissionOptions {
     operation: () => Promise<T>,
   ) => Promise<T>;
   readonly publishChanged?: () => Promise<void>;
+  readonly publishHomePrefsChanged?: (
+    payload: PushPayload<'extension.homePrefs.changed'>,
+  ) => Promise<void> | void;
   readonly chooseArchive?: () => Promise<string | undefined>;
 }
 
@@ -65,6 +72,7 @@ export function registerSpaceExtensionChannels(
   deps: SpaceExtensionIpcDeps = {},
 ): void {
   const store = () => deps.store ?? getSpaceExtensionStore();
+  const homePrefs = () => deps.homePrefs ?? getSpaceExtensionHomePrefsStore();
   const deactivateConnector = <T>(
     extensionId: string,
     operation: () => Promise<T>,
@@ -78,6 +86,15 @@ export function registerSpaceExtensionChannels(
       return;
     }
     pushToRenderer('space.extensions.changed', { extensions: await store().list() });
+  };
+  const publishHomePrefs = async (
+    payload: PushPayload<'extension.homePrefs.changed'>,
+  ): Promise<void> => {
+    if (deps.publishHomePrefsChanged) {
+      await deps.publishHomePrefsChanged(payload);
+      return;
+    }
+    pushToAllWindows('extension.homePrefs.changed', payload);
   };
   const pickArchive = (): Promise<string | undefined> =>
     deps.chooseArchive ? deps.chooseArchive() : chooseExtensionArchive();
@@ -206,6 +223,37 @@ export function registerSpaceExtensionChannels(
   register('space.extensions.proposal.dismiss', async (input, event) => {
     assertSpaceExtensionSender(event);
     return { dismissed: await proposals().dismiss(input.proposalId) };
+  });
+
+  register('extension.homePrefs.get', async (_input, event) => {
+    assertSpaceExtensionSender(event);
+    return { prefs: await homePrefs().get() };
+  });
+
+  register('extension.homePrefs.set', async (input, event) => {
+    assertSpaceExtensionSender(event);
+    const result = await homePrefs().setSelectedHomeLayout(
+      input.surface,
+      input.expectedRevision,
+      input.selectedHomeLayout,
+    );
+    await publishHomePrefs({
+      surface: input.surface,
+      revision: result.surfacePrefs.revision,
+      prefs: result.prefs,
+    });
+    return result;
+  });
+
+  register('extension.homePrefs.resetDefault', async (input, event) => {
+    assertSpaceExtensionSender(event);
+    const result = await homePrefs().resetDefault(input.surface, input.expectedRevision);
+    await publishHomePrefs({
+      surface: input.surface,
+      revision: result.surfacePrefs.revision,
+      prefs: result.prefs,
+    });
+    return result;
   });
 }
 

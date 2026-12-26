@@ -4,6 +4,7 @@
 // 我们维护一个 "current webContents getter"，main.ts 在 createMainWindow 时调
 // setRendererTarget(getter) 注入，handler/host 用 pushToRenderer 走这个 getter 间接拿当前 webContents。
 
+import { createRequire } from 'node:module';
 import {
   PUSH_CHANNEL_NAMES,
   getPushChannel,
@@ -95,5 +96,64 @@ export function pushToRenderer<C extends PushChannelName>(
     // wc.send 在 webContents 进入异常状态时会 throw；不让一次 push 失败拖垮整个事件流
     const msg = err instanceof Error ? err.message : String(err);
     console.error(`[push] ${channel} wc.send threw: ${msg}`);
+  }
+}
+
+/**
+ * Broadcasts a validated push event to all open BrowserWindows (used for cross-window preference sync).
+ * Falls back to `pushToRenderer` when running outside an Electron runtime (e.g. unit tests).
+ */
+export function pushToAllWindows<C extends PushChannelName>(
+  channel: C,
+  payload: PushPayload<C>,
+): void {
+  if (!PUSH_CHANNEL_NAMES.has(channel)) {
+    console.error(`[push] channel not in PUSH_CHANNEL_NAMES: ${channel}`);
+    return;
+  }
+  const def = getPushChannel(channel);
+  if (!def) {
+    console.error(`[push] no schema for channel: ${channel}`);
+    return;
+  }
+  const parsed = def.payload.safeParse(payload);
+  if (!parsed.success) {
+    const paths = parsed.error.issues.map((i) => i.path.join('.')).join(', ');
+    console.error(`[push] ${channel} payload schema invalid at: ${paths}`);
+    return;
+  }
+
+  let windows: readonly { readonly isDestroyed: () => boolean; readonly webContents: WebContents }[] =
+    [];
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const meta = typeof require !== 'undefined' ? null : (import.meta as any);
+    const req = meta ? createRequire(meta.url) : require;
+    const electronMod = req('electron') as {
+      readonly BrowserWindow?: {
+        readonly getAllWindows: () => Array<{
+          readonly isDestroyed: () => boolean;
+          readonly webContents: WebContents;
+        }>;
+      };
+    };
+    windows = electronMod.BrowserWindow?.getAllWindows() ?? [];
+  } catch {
+    windows = [];
+  }
+
+  if (windows.length === 0) {
+    pushToRenderer(channel, parsed.data as PushPayload<C>);
+    return;
+  }
+
+  for (const win of windows) {
+    if (win.isDestroyed() || win.webContents.isDestroyed()) continue;
+    try {
+      win.webContents.send(channel, parsed.data);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error(`[push] ${channel} broadcast send threw: ${msg}`);
+    }
   }
 }

@@ -166,6 +166,67 @@ export type SpaceExtensionHomeSectionContributionT = z.infer<
   typeof spaceExtensionHomeSectionContributionSchema
 >;
 
+export const spaceExtensionHomeLayoutKindSchema = z.enum(['centered', 'compact']);
+export type SpaceExtensionHomeLayoutKindT = z.infer<typeof spaceExtensionHomeLayoutKindSchema>;
+
+export const spaceExtensionHomeLayoutSectionKindSchema = z.enum([
+  'hero',
+  'composer',
+  'featured',
+  'sharedCards',
+  'builtIn',
+]);
+export type SpaceExtensionHomeLayoutSectionKindT = z.infer<
+  typeof spaceExtensionHomeLayoutSectionKindSchema
+>;
+
+export const spaceExtensionHomeLayoutHeroSchema = z
+  .object({
+    title: z
+      .string()
+      .trim()
+      .min(1)
+      .max(64)
+      .refine(
+        (value) => !CONTROL_OR_BIDI_RE.test(value),
+        'Hero title cannot contain control or bidirectional override characters',
+      ),
+    description: z
+      .string()
+      .trim()
+      .max(160)
+      .refine(
+        (value) => !CONTROL_OR_BIDI_RE.test(value),
+        'Hero description cannot contain control or bidirectional override characters',
+      )
+      .optional(),
+  })
+  .strict();
+export type SpaceExtensionHomeLayoutHeroT = z.infer<typeof spaceExtensionHomeLayoutHeroSchema>;
+
+export const spaceExtensionHomeLayoutContributionSchema = z
+  .object({
+    id: spaceExtensionLocalIdSchema,
+    title: z
+      .string()
+      .trim()
+      .min(1)
+      .max(32)
+      .refine(
+        (value) => !CONTROL_OR_BIDI_RE.test(value),
+        'Home layout title cannot contain control or bidirectional override characters',
+      ),
+    layout: spaceExtensionHomeLayoutKindSchema,
+    sections: z.array(spaceExtensionHomeLayoutSectionKindSchema).min(2).max(5),
+    surfaces: spaceExtensionSurfaceScopeSchema.optional(),
+    hero: spaceExtensionHomeLayoutHeroSchema.optional(),
+    featured: spaceExtensionLocalIdSchema.optional(),
+  })
+  .strict();
+export type SpaceExtensionHomeLayoutContributionT = z.infer<
+  typeof spaceExtensionHomeLayoutContributionSchema
+>;
+
 const emptyContributes = {
   composerQuickActions: [] as SpaceExtensionQuickActionContributionT[],
   composerMenus: [] as SpaceExtensionMenuContributionT[],
@@ -178,6 +239,7 @@ export const spaceExtensionContributesSchema = z
     composerMenus: z.array(spaceExtensionMenuContributionSchema).max(4).default([]),
     commandPalette: z.array(spaceExtensionQuickActionContributionSchema).max(32).default([]),
     homeSections: z.array(spaceExtensionHomeSectionContributionSchema).max(4).optional(),
+    homeLayouts: z.array(spaceExtensionHomeLayoutContributionSchema).max(2).optional(),
   })
   .strict();
 export type SpaceExtensionContributesT = z.infer<typeof spaceExtensionContributesSchema>;
@@ -239,6 +301,113 @@ function validateV7DisplayText(
   );
 }
 
+function validateV7HomeLayouts(
+  homeLayouts: readonly SpaceExtensionHomeLayoutContributionT[],
+  homeSectionById: ReadonlyMap<string, SpaceExtensionHomeSectionContributionT>,
+  commandById: ReadonlyMap<string, SpaceExtensionCommandT>,
+  ctx: z.RefinementCtx,
+): void {
+  const layoutIds = new Set<string>();
+  homeLayouts.forEach((layout, index) => {
+    const basePath: (string | number)[] = ['contributes', 'homeLayouts', index];
+    if (layoutIds.has(layout.id)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `Duplicate homeLayout ID "${layout.id}" within extension`,
+        path: [...basePath, 'id'],
+      });
+    }
+    layoutIds.add(layout.id);
+
+    const seenSections = new Set<SpaceExtensionHomeLayoutSectionKindT>();
+    for (const sec of layout.sections) {
+      if (seenSections.has(sec)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `homeLayouts[${index}] contains duplicate section "${sec}"`,
+          path: [...basePath, 'sections'],
+        });
+      }
+      seenSections.add(sec);
+    }
+
+    const composerIdx = layout.sections.indexOf('composer');
+    const sharedIdx = layout.sections.indexOf('sharedCards');
+    const heroIdx = layout.sections.indexOf('hero');
+    const builtInIdx = layout.sections.indexOf('builtIn');
+    const hasFeaturedSection = seenSections.has('featured');
+
+    if (composerIdx < 0 || sharedIdx < 0 || sharedIdx <= composerIdx) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `homeLayouts[${index}] sections must contain "composer" followed by "sharedCards"`,
+        path: [...basePath, 'sections'],
+      });
+    }
+    if (heroIdx > 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `homeLayouts[${index}] "hero" section must be at index 0 when present`,
+        path: [...basePath, 'sections'],
+      });
+    }
+    if (builtInIdx >= 0 && (composerIdx < 0 || builtInIdx <= composerIdx)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `homeLayouts[${index}] "builtIn" section must appear after "composer"`,
+        path: [...basePath, 'sections'],
+      });
+    }
+    if ((layout.hero !== undefined) !== (heroIdx >= 0)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `homeLayouts[${index}] "hero" object must appear if and only if "hero" is in sections`,
+        path: [...basePath, 'hero'],
+      });
+    }
+    if ((layout.featured !== undefined) !== hasFeaturedSection) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `homeLayouts[${index}] "featured" must appear if and only if "featured" is in sections`,
+        path: [...basePath, 'featured'],
+      });
+    }
+
+    if (layout.featured !== undefined) {
+      const targetSection = homeSectionById.get(layout.featured);
+      if (!targetSection) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `homeLayouts[${index}] featured section "${layout.featured}" must exist in the same pack`,
+          path: [...basePath, 'featured'],
+        });
+      } else {
+        const layoutSurfaces = layout.surfaces ?? ALL_SURFACES;
+        const sectionSurfaces = targetSection.surfaces ?? ALL_SURFACES;
+        for (const surface of layoutSurfaces) {
+          const sectionCoversSurface = sectionSurfaces.includes(surface);
+          const hasCommandForSurface =
+            sectionCoversSurface &&
+            targetSection.commands.some((cmdId) => {
+              const cmd = commandById.get(cmdId);
+              return (
+                cmd !== undefined &&
+                intersectSurfaces(cmd.surfaces, targetSection.surfaces).includes(surface)
+              );
+            });
+          if (!hasCommandForSurface) {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              message: `homeLayouts[${index}] featured section "${layout.featured}" must have at least one command on surface "${surface}"`,
+              path: [...basePath, 'featured'],
+            });
+          }
+        }
+      }
+    }
+  });
+}
+
 function validateV7HomeAndReachability(
   manifest: {
     readonly commands: readonly SpaceExtensionCommandT[];
@@ -249,18 +418,20 @@ function validateV7HomeAndReachability(
   ctx: z.RefinementCtx,
 ): void {
   const homeSections = manifest.contributes.homeSections ?? [];
-  if (homeSections.length === 0) {
+  const homeLayouts = manifest.contributes.homeLayouts ?? [];
+  if (homeSections.length === 0 && homeLayouts.length === 0) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
-      message: 'Host API v7 extensions must declare at least one v7 contribution (homeSections)',
-      path: ['contributes', 'homeSections'],
+      message:
+        'Host API v7 extensions must declare at least one v7 contribution (homeSections or homeLayouts)',
+      path: ['contributes'],
     });
   }
 
   const hasSkill = manifest.commands.some((cmd) => cmd.action.type === 'composer.prepareSkill');
   const expectedCaps = new Set<SpaceExtensionHostCapabilityT>();
   if (manifest.commands.length > 0) expectedCaps.add('spaceUiQuickActionsV1');
-  if (homeSections.length > 0) expectedCaps.add('spaceHomeV1');
+  if (homeSections.length > 0 || homeLayouts.length > 0) expectedCaps.add('spaceHomeV1');
   if (hasSkill) expectedCaps.add('spaceSkillDraftV1');
   const declaredCaps = new Set(manifest.requiredHostCapabilities);
   const capsMatch =
@@ -307,20 +478,20 @@ function validateV7HomeAndReachability(
     });
   });
 
-  const sectionIds = new Set<string>();
+  const sectionById = new Map<string, SpaceExtensionHomeSectionContributionT>();
   const seenBySurface: Record<'code' | 'partner', Set<string>> = {
     code: new Set(),
     partner: new Set(),
   };
   homeSections.forEach((section, index) => {
-    if (sectionIds.has(section.id)) {
+    if (sectionById.has(section.id)) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         message: `Duplicate homeSection ID "${section.id}" within extension`,
         path: ['contributes', 'homeSections', index, 'id'],
       });
     }
-    sectionIds.add(section.id);
+    sectionById.set(section.id, section);
     const seenInGroup = new Set<string>();
     for (const cmdId of section.commands) {
       if (!commandById.has(cmdId)) {
@@ -358,6 +529,8 @@ function validateV7HomeAndReachability(
       }
     }
   });
+
+  validateV7HomeLayouts(homeLayouts, sectionById, commandById, ctx);
 
   for (const cmd of manifest.commands) {
     if (!reachable.has(cmd.id)) {
@@ -429,13 +602,21 @@ export const spaceExtensionManifestSchema = z
           path: ['contributes', 'homeSections'],
         });
       }
+      if (manifest.contributes.homeLayouts !== undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'homeLayouts requires host API version 7',
+          path: ['contributes', 'homeLayouts'],
+        });
+      }
     }
     const hasQuickActionsCap = manifest.requiredHostCapabilities.includes('spaceUiQuickActionsV1');
     const hasAnyContributes =
       manifest.contributes.composerQuickActions.length > 0 ||
       manifest.contributes.composerMenus.length > 0 ||
       manifest.contributes.commandPalette.length > 0 ||
-      (manifest.contributes.homeSections?.length ?? 0) > 0;
+      (manifest.contributes.homeSections?.length ?? 0) > 0 ||
+      (manifest.contributes.homeLayouts?.length ?? 0) > 0;
 
     if (isDeclarative) {
       if (manifest.ui !== undefined) {
@@ -459,14 +640,14 @@ export const spaceExtensionManifestSchema = z
           path: ['connectors'],
         });
       }
-      if (manifest.commands.length === 0) {
+      if (!isV7 && manifest.commands.length === 0) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           message: 'Declarative quick-action extensions must declare at least one command',
           path: ['commands'],
         });
       }
-      if (!hasQuickActionsCap) {
+      if (!isV7 && !hasQuickActionsCap) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           message: 'Declarative quick-action extensions require spaceUiQuickActionsV1',
@@ -706,6 +887,9 @@ export function serializeExtensionManifest(
         ...(manifest.contributes.homeSections !== undefined
           ? { homeSections: manifest.contributes.homeSections }
           : {}),
+        ...(manifest.contributes.homeLayouts !== undefined
+          ? { homeLayouts: manifest.contributes.homeLayouts }
+          : {}),
       },
     };
   }
@@ -764,6 +948,8 @@ export const spaceExtensionSchema = z
     installedAt: z.number().int().nonnegative(),
     hasView: z.boolean(),
     commandCount: z.number().int().min(0).max(32),
+    homeLayoutCount: z.number().int().min(0).max(2).optional(),
+    manifestSha256: z.string().regex(/^[a-f0-9]{64}$/).optional(),
     skillBindings: declaredSkillsSchema.optional(),
     expertCount: z.number().int().min(0).max(128),
     connectorCount: z.number().int().min(0).max(64),
@@ -780,6 +966,7 @@ export const spaceExtensionUiCatalogEntrySchema = z
     extensionVersion: z.string().min(1).max(64),
     firstInstalledAt: z.number().int().nonnegative(),
     installedAt: z.number().int().nonnegative(),
+    manifestSha256: z.string().regex(/^[a-f0-9]{64}$/).optional(),
     commands: z.array(spaceExtensionCommandSchema).max(32),
     contributes: spaceExtensionContributesSchema,
   })
@@ -1081,4 +1268,91 @@ export const spaceExtensionsProposalUpdatedChannel = {
   name: 'space.extensions.proposal.updated',
   direction: 'push',
   payload: proposalsPayload,
+} as const;
+
+export const spaceExtensionSelectedHomeLayoutSchema = z
+  .object({
+    installationId: z.string().uuid(),
+    extensionId: spaceExtensionIdSchema,
+    layoutId: spaceExtensionLocalIdSchema,
+    manifestSha256: z.string().regex(/^[a-f0-9]{64}$/),
+  })
+  .strict();
+export type SpaceExtensionSelectedHomeLayoutT = z.infer<
+  typeof spaceExtensionSelectedHomeLayoutSchema
+>;
+
+export const spaceExtensionSurfaceHomePrefsSchema = z
+  .object({
+    surface: z.enum(['code', 'partner']),
+    revision: z.number().int().nonnegative(),
+    selectedHomeLayout: spaceExtensionSelectedHomeLayoutSchema.nullable(),
+  })
+  .strict();
+export type SpaceExtensionSurfaceHomePrefsT = z.infer<
+  typeof spaceExtensionSurfaceHomePrefsSchema
+>;
+
+export const spaceExtensionHomePrefsSnapshotSchema = z
+  .object({
+    code: spaceExtensionSurfaceHomePrefsSchema,
+    partner: spaceExtensionSurfaceHomePrefsSchema,
+  })
+  .strict();
+export type SpaceExtensionHomePrefsSnapshotT = z.infer<
+  typeof spaceExtensionHomePrefsSnapshotSchema
+>;
+
+export const extensionHomePrefsGetChannel = {
+  name: 'extension.homePrefs.get',
+  direction: 'invoke',
+  input: z.object({ surface: z.enum(['code', 'partner']).optional() }).strict(),
+  output: z.object({ prefs: spaceExtensionHomePrefsSnapshotSchema }).strict(),
+} as const;
+
+export const extensionHomePrefsSetChannel = {
+  name: 'extension.homePrefs.set',
+  direction: 'invoke',
+  input: z
+    .object({
+      surface: z.enum(['code', 'partner']),
+      expectedRevision: z.number().int().nonnegative(),
+      selectedHomeLayout: spaceExtensionSelectedHomeLayoutSchema.nullable(),
+    })
+    .strict(),
+  output: z
+    .object({
+      surfacePrefs: spaceExtensionSurfaceHomePrefsSchema,
+      prefs: spaceExtensionHomePrefsSnapshotSchema,
+    })
+    .strict(),
+} as const;
+
+export const extensionHomePrefsResetDefaultChannel = {
+  name: 'extension.homePrefs.resetDefault',
+  direction: 'invoke',
+  input: z
+    .object({
+      surface: z.enum(['code', 'partner']),
+      expectedRevision: z.number().int().nonnegative(),
+    })
+    .strict(),
+  output: z
+    .object({
+      surfacePrefs: spaceExtensionSurfaceHomePrefsSchema,
+      prefs: spaceExtensionHomePrefsSnapshotSchema,
+    })
+    .strict(),
+} as const;
+
+export const extensionHomePrefsChangedChannel = {
+  name: 'extension.homePrefs.changed',
+  direction: 'push',
+  payload: z
+    .object({
+      surface: z.enum(['code', 'partner']),
+      revision: z.number().int().nonnegative(),
+      prefs: spaceExtensionHomePrefsSnapshotSchema,
+    })
+    .strict(),
 } as const;

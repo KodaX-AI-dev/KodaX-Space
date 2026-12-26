@@ -4,6 +4,8 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { I18nProvider } from '../../i18n/I18nProvider.js';
 import { ExtensionSettingsContent } from './ExtensionSettingsPanel.js';
+import { ExtensionHomeLayoutPreview } from './ExtensionHomeLayoutSettings.js';
+import { EMPTY_HOME_PREFS } from './extensionHomePrefs.js';
 import { ExtensionFrame } from './PartnerExtensionView.js';
 import { SPACE_EXTENSION_FRAME_URL } from '@kodax-space/space-ipc-schema';
 
@@ -179,4 +181,144 @@ test('AI authoring buttons render Create with AI, onboarding banner when no decl
   assert.doesNotMatch(mixedHtml, /data-testid="extensions-ai-banner"/);
   const editButtons = mixedHtml.match(/data-testid="extension-edit-with-ai"/g) ?? [];
   assert.equal(editButtons.length, 1);
+});
+
+test('settings render homeLayouts summary, per-surface apply/reset controls, and static placeholder-only preview', () => {
+  const digest = 'a'.repeat(64);
+  const installationId = '33333333-3333-4333-8333-333333333333';
+  const html = renderToStaticMarkup(
+    createElement(
+      I18nProvider,
+      null,
+      createElement(ExtensionSettingsContent, {
+        snapshot: {
+          extensions: [
+            {
+              installationId,
+              id: 'example.brand-home',
+              name: 'Brand Home',
+              description: 'Zero-command brand layout',
+              version: '1.0.0',
+              enabled: true,
+              status: 'active',
+              source: 'user',
+              firstInstalledAt: 1,
+              installedAt: 1,
+              hasView: false,
+              commandCount: 0,
+              homeLayoutCount: 2,
+              manifestSha256: digest,
+              expertCount: 0,
+              connectorCount: 0,
+            },
+          ],
+          uiCatalog: [
+            {
+              installationId,
+              extensionId: 'example.brand-home',
+              extensionName: 'Brand Home',
+              extensionVersion: '1.0.0',
+              firstInstalledAt: 1,
+              installedAt: 1,
+              manifestSha256: digest,
+              commands: [],
+              contributes: {
+                composerQuickActions: [],
+                composerMenus: [],
+                commandPalette: [],
+                homeLayouts: [
+                  {
+                    id: 'office-centered',
+                    title: 'Office Centered',
+                    layout: 'centered',
+                    hero: { title: 'Welcome to Office', description: 'Docs & collaboration' },
+                    sections: ['hero', 'composer', 'sharedCards', 'builtIn'],
+                    surfaces: ['partner'],
+                  },
+                  {
+                    id: 'dev-compact',
+                    title: 'Dev Compact',
+                    layout: 'compact',
+                    hero: { title: 'Engineering Home' },
+                    sections: ['hero', 'composer', 'sharedCards'],
+                    surfaces: ['code'],
+                  },
+                ],
+              },
+            },
+          ],
+          loading: false,
+          error: null,
+        },
+        homePrefs: {
+          code: { surface: 'code', revision: 0, selectedHomeLayout: null },
+          partner: {
+            surface: 'partner',
+            revision: 1,
+            selectedHomeLayout: {
+              installationId,
+              extensionId: 'example.brand-home',
+              layoutId: 'office-centered',
+              manifestSha256: digest,
+            },
+          },
+        },
+        busy: null,
+        actionError: null,
+        ...actions,
+        onEditWithAi: () => undefined,
+        onApplyHomeLayout: () => undefined,
+        onResetHomeDefault: () => undefined,
+      }),
+    ),
+  );
+
+  // Summary bar shows per-surface status and reset buttons
+  assert.match(html, /data-testid="home-layout-summary"/);
+  assert.match(html, /data-testid="home-layout-reset-code"/);
+  assert.match(html, /data-testid="home-layout-reset-partner"/);
+  // Zero-command layout pack gets Edit with AI button
+  assert.match(html, /data-testid="extension-edit-with-ai"/);
+  // Per-layout preview & surface-scoped Apply buttons
+  assert.match(html, /data-testid="home-layout-preview-example\.brand-home-office-centered"/);
+  assert.match(html, /data-testid="home-layout-apply-partner-example\.brand-home-office-centered"/);
+  assert.doesNotMatch(html, /data-testid="home-layout-apply-code-example\.brand-home-office-centered"/);
+  assert.match(html, /data-testid="home-layout-apply-code-example\.brand-home-dev-compact"/);
+  assert.doesNotMatch(html, /data-testid="home-layout-apply-partner-example\.brand-home-dev-compact"/);
+
+  // Static placeholder-only preview renders wireframe without live draft or business data
+  const previewHtml = renderToStaticMarkup(
+    createElement(
+      I18nProvider,
+      null,
+      createElement(ExtensionHomeLayoutPreview, {
+        option: {
+          installationId,
+          extensionId: 'example.brand-home',
+          extensionName: 'Brand Home',
+          manifestSha256: digest,
+          layout: {
+            id: 'office-centered',
+            title: 'Office Centered',
+            layout: 'centered',
+            hero: { title: 'Welcome to Office', description: 'Docs & collaboration' },
+            sections: ['hero', 'composer', 'sharedCards', 'builtIn'],
+            surfaces: ['partner'],
+          },
+          featuredCardCount: 0,
+          surfaces: ['partner'],
+        },
+        prefs: EMPTY_HOME_PREFS,
+        busy: null,
+        onClose: () => undefined,
+        onApply: () => undefined,
+      }),
+    ),
+  );
+  assert.match(previewHtml, /data-testid="home-layout-preview-panel"/);
+  assert.match(previewHtml, /data-testid="preview-section-hero"/);
+  assert.match(previewHtml, /data-testid="preview-section-composer"/);
+  assert.match(previewHtml, /data-testid="preview-section-sharedCards"/);
+  assert.match(previewHtml, /data-testid="preview-section-builtIn"/);
+  assert.match(previewHtml, /Welcome to Office/);
 });

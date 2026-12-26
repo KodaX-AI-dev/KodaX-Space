@@ -131,12 +131,24 @@ export interface ExtensionHomeSectionsProps {
   readonly surface: Surface;
   /** Optional explicit catalog override (defaults to live SpaceExtensionsProvider snapshot). */
   readonly uiCatalog?: readonly SpaceExtensionUiCatalogEntryT[];
+  /** Optional pre-resolved sections (used by home composition for featured & deduplicated sharedCards). */
+  readonly sections?: readonly ProjectedHomeSection[];
+  /** Maximum visible card rows before the keyboard-accessible expand toggle (defaults to 2). */
+  readonly maxRows?: number;
+  readonly regionLabel?: string;
+  readonly testId?: string;
+  readonly toggleTestId?: string;
   readonly className?: string;
 }
 
 export function ExtensionHomeSections({
   surface,
   uiCatalog,
+  sections: explicitSections,
+  maxRows = DEFAULT_MAX_VISIBLE_HOME_ROWS,
+  regionLabel,
+  testId = 'extension-home-sections',
+  toggleTestId = 'extension-home-toggle-all',
   className,
 }: ExtensionHomeSectionsProps): JSX.Element | null {
   const { t } = useI18n();
@@ -149,36 +161,31 @@ export function ExtensionHomeSections({
   const catalogRef = useRef(effectiveCatalog);
   catalogRef.current = effectiveCatalog;
 
-  const projection = useMemo(
-    () => projectHomeSections(effectiveCatalog, surface),
-    [effectiveCatalog, surface],
-  );
+  const projection = useMemo(() => {
+    if (explicitSections !== undefined) {
+      return {
+        hasAny: explicitSections.length > 0,
+        sections: explicitSections,
+        totalCardCount: explicitSections.reduce((sum, sec) => sum + sec.cards.length, 0),
+      };
+    }
+    return projectHomeSections(effectiveCatalog, surface);
+  }, [explicitSections, effectiveCatalog, surface]);
   const containerRef = useRef<HTMLElement | null>(null);
   const measuredWidth = useMeasuredWidth(containerRef, projection.hasAny);
   const columns = computeHomeCardColumns(measuredWidth);
 
   const [expanded, setExpanded] = useState(false);
   const collapsedSlice = useMemo(
-    () =>
-      sliceVisibleHomeSections(
-        projection.sections,
-        columns,
-        DEFAULT_MAX_VISIBLE_HOME_ROWS,
-        false,
-      ),
-    [projection.sections, columns],
+    () => sliceVisibleHomeSections(projection.sections, columns, maxRows, false),
+    [projection.sections, columns, maxRows],
   );
   const activeSlice = useMemo(
     () =>
       expanded
-        ? sliceVisibleHomeSections(
-            projection.sections,
-            columns,
-            DEFAULT_MAX_VISIBLE_HOME_ROWS,
-            true,
-          )
+        ? sliceVisibleHomeSections(projection.sections, columns, maxRows, true)
         : collapsedSlice,
-    [expanded, projection.sections, columns, collapsedSlice],
+    [expanded, projection.sections, columns, maxRows, collapsedSlice],
   );
 
   useEffect(() => {
@@ -216,8 +223,8 @@ export function ExtensionHomeSections({
   return (
     <section
       ref={containerRef}
-      aria-label={t('extensions.home.regionLabel')}
-      data-testid="extension-home-sections"
+      aria-label={regionLabel ?? t('extensions.home.regionLabel')}
+      data-testid={testId}
       data-surface={surface}
       className={className ?? 'mx-auto w-full max-w-[760px] shrink-0 px-4 pb-6 pt-1'}
     >
@@ -236,7 +243,7 @@ export function ExtensionHomeSections({
             <button
               type="button"
               aria-expanded={expanded}
-              data-testid="extension-home-toggle-all"
+              data-testid={toggleTestId}
               onClick={() => setExpanded((prev) => !prev)}
               className="inline-flex items-center gap-1 rounded-full border border-border-default bg-surface px-3 py-1 text-xs font-medium text-fg-secondary transition-colors hover:bg-hover-bg hover:text-fg-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-border"
             >
