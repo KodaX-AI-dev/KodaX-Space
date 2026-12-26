@@ -33,16 +33,22 @@ import type {
   Surface,
 } from '@kodax-space/space-ipc-schema';
 import { useI18n } from '../../i18n/I18nProvider.js';
+import { pushToast } from '../../store/toastStore.js';
+import { useOptionalSpaceExtensions } from './SpaceExtensionsProvider.js';
 import { useSkillStatus } from './SkillStatusProvider.js';
 import {
   buildCreateExtensionPrompt,
   launchExtensionAuthoringFlow,
 } from './extensionAuthoringPrompt.js';
 import {
+  dispatchExtensionCommand,
+  toExtensionCommandRef,
+  type ExtensionCommandPlacement,
+} from './extensionCommands.js';
+import {
   computeVisibleQuickActionCount,
   DEFAULT_MAX_VISIBLE_QUICK_ACTIONS,
   projectQuickActions,
-  triggerQuickAction,
   type ProjectedQuickAction,
   type ProjectedQuickActionMenu,
 } from './extensionQuickActions.js';
@@ -189,7 +195,10 @@ function QuickActionsOverflowMenu({
 }: {
   readonly overflowActions: readonly ProjectedQuickAction[];
   readonly menus: readonly ProjectedQuickActionMenu[];
-  readonly onTrigger: (action: ProjectedQuickAction) => void;
+  readonly onTrigger: (
+    action: ProjectedQuickAction,
+    placement: Exclude<ExtensionCommandPlacement, 'commandPalette'>,
+  ) => void;
   readonly onCustomizeWithAi: () => void;
 }): JSX.Element {
   const { t } = useI18n();
@@ -210,7 +219,7 @@ function QuickActionsOverflowMenu({
                   ? `${action.extensionName} · ${action.description}`
                   : action.extensionName
               }
-              onTrigger={onTrigger}
+              onTrigger={(item) => onTrigger(item, 'composerQuickActions')}
             />
           ))}
         </div>
@@ -220,7 +229,7 @@ function QuickActionsOverflowMenu({
           key={menu.qualifiedId}
           menu={menu}
           divided={index > 0 || overflowActions.length > 0}
-          onTrigger={onTrigger}
+          onTrigger={(item) => onTrigger(item, 'composerMenus')}
         />
       ))}
       <div className="mt-1 border-t border-border-default pt-1">
@@ -326,7 +335,12 @@ export function ExtensionQuickActionsBar({
 }: ExtensionQuickActionsBarProps): JSX.Element | null {
   const { t } = useI18n();
   const [menuOpen, setMenuOpen] = useState(false);
+  const spaceExtensions = useOptionalSpaceExtensions();
   const skills = useSkillStatus();
+  const extensionsRef = useRef(spaceExtensions);
+  extensionsRef.current = spaceExtensions;
+  const uiCatalogRef = useRef(uiCatalog);
+  uiCatalogRef.current = uiCatalog;
   const rootRef = useRef<HTMLDivElement | null>(null);
   const rowRef = useRef<HTMLDivElement | null>(null);
   const moreButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -353,14 +367,20 @@ export function ExtensionQuickActionsBar({
   if (!projection.hasAny) return null;
 
   const hasOverflowOrMenus = projection.overflowActions.length > 0 || projection.menus.length > 0;
-  const triggerAction = (command: ProjectedQuickAction): void => {
+  const triggerAction = (
+    command: ProjectedQuickAction,
+    placement: Exclude<ExtensionCommandPlacement, 'commandPalette'>,
+  ): void => {
     setMenuOpen(false);
     if (disabled) return;
-    if (command.action.type === 'composer.prepareSkill') {
-      skills.prepare(command);
-      return;
-    }
-    triggerQuickAction(command, onInsertTemplate);
+    dispatchExtensionCommand({
+      getCatalog: () =>
+        extensionsRef.current?.catalog.getSnapshot() ?? { uiCatalog: uiCatalogRef.current },
+      ref: toExtensionCommandRef(command, surface, placement),
+      onInsertTemplate,
+      onPrepareSkill: (resolved) => skills.prepare(resolved),
+      onUnavailable: () => pushToast(t('extensions.quickActionUnavailable'), 'warning', 3500),
+    });
   };
 
   return (
@@ -378,7 +398,7 @@ export function ExtensionQuickActionsBar({
               key={action.qualifiedId}
               action={action}
               disabled={disabled}
-              onTrigger={triggerAction}
+              onTrigger={(item) => triggerAction(item, 'composerQuickActions')}
             />
           ))}
         {(compact || hasOverflowOrMenus) && (

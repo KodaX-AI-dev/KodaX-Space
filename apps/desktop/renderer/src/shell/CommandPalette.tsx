@@ -158,14 +158,7 @@ function CommandPalette({ open, onClose }: CommandPaletteProps): JSX.Element | n
     return buildExtensionPaletteCommands({
       uiCatalog: extensionUiCatalog,
       surface,
-      isStillActive: (installationId, installedAt) => {
-        const live = extensionsRef.current?.catalog.getSnapshot();
-        return (
-          live?.uiCatalog.some(
-            (entry) => entry.installationId === installationId && entry.installedAt === installedAt,
-          ) ?? false
-        );
-      },
+      getLiveCatalog: () => extensionsRef.current?.catalog.getSnapshot(),
       onInsertTemplate: (text) => emitInsertTemplate(text, t('commandPalette.insertNotReady')),
       skillDetail,
       onPrepareSkill,

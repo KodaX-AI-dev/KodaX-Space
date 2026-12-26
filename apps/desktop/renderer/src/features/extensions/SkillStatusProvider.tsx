@@ -7,7 +7,11 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import type { ChannelInput, ChannelOutput } from '@kodax-space/space-ipc-schema';
+import type {
+  ChannelInput,
+  ChannelOutput,
+  SpaceCoderConnectionProjectionT,
+} from '@kodax-space/space-ipc-schema';
 import { useAppStore } from '../../store/appStore.js';
 import { useSurfaceStore } from '../../store/surface.js';
 import {
@@ -21,13 +25,71 @@ import type { ExtensionCatalogSnapshot } from './extensionCatalog.js';
 
 type Scope = ChannelInput<'space.extensions.skillStatus'>;
 type Response = ChannelOutput<'space.extensions.skillStatus'>;
-type Status = Response['bindings'][number]['status'] | { state: 'checking' };
+export type SkillBindingStatus = Response['bindings'][number]['status'] | { state: 'checking' };
 type Command = { installationId: string; commandId: string };
 type Check = (scope: Scope) => Promise<Response>;
 
+export interface SkillScopeContext {
+  readonly sessionId: string;
+  readonly projectRoot: string;
+  readonly surface: Scope['surface'];
+  readonly permission: string | undefined;
+  readonly busy: boolean;
+  readonly runtimeId: SpaceCoderConnectionProjectionT['runtimeId'];
+  readonly state: SpaceCoderConnectionProjectionT['state'];
+  readonly stale: SpaceCoderConnectionProjectionT['stale'];
+}
+
+export interface SkillScopeToken {
+  readonly input: Scope;
+  readonly needed: boolean;
+  readonly busy: boolean;
+  readonly refreshId: number;
+}
+
+export function skillScopeContextChanged(
+  previous: SkillScopeContext,
+  next: SkillScopeContext,
+): boolean {
+  return (
+    previous.sessionId !== next.sessionId ||
+    previous.projectRoot !== next.projectRoot ||
+    previous.surface !== next.surface ||
+    previous.permission !== next.permission ||
+    previous.busy !== next.busy ||
+    previous.runtimeId !== next.runtimeId ||
+    previous.state !== next.state ||
+    previous.stale !== next.stale
+  );
+}
+
+export function resolveSkillBindingStatus(input: {
+  readonly scope: SkillScopeToken | null;
+  readonly connection: SpaceCoderConnectionProjectionT;
+  readonly snapshotError: string | null;
+  readonly result: { readonly scope: SkillScopeToken | null; readonly bindings: Response['bindings'] } | undefined;
+  readonly command: Command;
+  readonly now?: number;
+}): SkillBindingStatus {
+  const { scope, connection, snapshotError, result, command } = input;
+  const now = input.now ?? Date.now();
+  if (!scope) return { state: 'needs-context' };
+  if (!scope.needed || snapshotError || !runtimeConnectionHasFreshLiveAuthority(connection)) {
+    return { state: 'unavailable' };
+  }
+  if (scope !== result?.scope) return { state: 'checking' };
+  const found = result.bindings.find(
+    (binding) =>
+      binding.installationId === command.installationId && binding.commandId === command.commandId,
+  )?.status;
+  if (found?.state === 'ready' && found.expiresAt <= now) return { state: 'unavailable' };
+  if (found?.state === 'ready' && scope.busy) return { state: 'blocked' };
+  return found ?? { state: 'unavailable' };
+}
+
 const SkillStatus = createContext({
   scope: null as Scope | null,
-  status: (_command: Command): Status => ({ state: 'unsupported' }),
+  status: (_command: Command): SkillBindingStatus => ({ state: 'unsupported' }),
   refresh: (): void => undefined,
 });
 
@@ -130,17 +192,14 @@ export function SkillStatusProvider({
   const current = useSkillScope(snapshot, refreshId);
   const result = useBindings(current, check, snapshot.loading);
   const { scope, connection } = current;
-  const status = ({ installationId, commandId }: Command): Status => {
-    if (!scope) return { state: 'needs-context' };
-    if (!scope.needed || snapshot.error || !runtimeConnectionHasFreshLiveAuthority(connection))
-      return { state: 'unavailable' };
-    if (scope !== result?.scope) return { state: 'checking' };
-    const found = result.bindings.find(
-      (binding) => binding.installationId === installationId && binding.commandId === commandId,
-    )?.status;
-    if (found?.state === 'ready' && scope.busy) return { state: 'blocked' };
-    return found ?? { state: 'unavailable' };
-  };
+  const status = (command: Command): SkillBindingStatus =>
+    resolveSkillBindingStatus({
+      scope,
+      connection,
+      snapshotError: snapshot.error,
+      result,
+      command,
+    });
   return (
     <SkillStatus.Provider value={{ status, refresh, scope: scope?.input ?? null }}>
       {children}

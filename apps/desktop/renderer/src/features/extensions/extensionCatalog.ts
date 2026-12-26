@@ -34,6 +34,7 @@ export interface ExtensionCatalogSnapshot {
   readonly uiCatalog: readonly SpaceExtensionUiCatalogEntryT[];
   readonly loading: boolean;
   readonly error: string | null;
+  readonly generation?: number;
 }
 
 function sameInstallation(a: SpaceExtensionT, b: SpaceExtensionT): boolean {
@@ -50,9 +51,11 @@ export function createExtensionCatalog(api: ExtensionCatalogApi) {
     uiCatalog: [],
     loading: true,
     error: null,
+    generation: 0,
   };
   let revision = 0;
   let uiRevision = 0;
+  let generation = 0;
   const listeners = new Set<() => void>();
   const publish = (next: ExtensionCatalogSnapshot): void => {
     snapshot = next;
@@ -65,7 +68,7 @@ export function createExtensionCatalog(api: ExtensionCatalogApi) {
     try {
       const uiCatalog = await api.listUiCatalog();
       if (revision === expectedRevision && uiRevision === reqUiRev) {
-        publish({ ...snapshot, uiCatalog });
+        publish({ ...snapshot, uiCatalog, generation: ++generation });
       }
     } catch (error) {
       // Fail closed on UI catalog errors: clear stale quick actions and surface the error.
@@ -74,6 +77,7 @@ export function createExtensionCatalog(api: ExtensionCatalogApi) {
           ...snapshot,
           uiCatalog: [],
           error: error instanceof Error ? error.message : String(error),
+          generation: ++generation,
         });
       }
     }
@@ -93,7 +97,13 @@ export function createExtensionCatalog(api: ExtensionCatalogApi) {
     const prunedUi =
       uiCatalog ??
       snapshot.uiCatalog.filter((entry) => activeIds.has(entry.installationId ?? entry.extensionId));
-    publish({ extensions, uiCatalog: prunedUi, loading: false, error: null });
+    publish({
+      extensions,
+      uiCatalog: prunedUi,
+      loading: false,
+      error: null,
+      generation: ++generation,
+    });
     if (uiCatalog === undefined) {
       void refreshUiCatalog(currentRev);
     }
@@ -120,6 +130,7 @@ export function createExtensionCatalog(api: ExtensionCatalogApi) {
           uiCatalog: [],
           loading: false,
           error: uiError instanceof Error ? uiError.message : String(uiError),
+          generation: ++generation,
         });
       }
     } catch (error) {
@@ -128,6 +139,7 @@ export function createExtensionCatalog(api: ExtensionCatalogApi) {
         ...snapshot,
         loading: false,
         error: error instanceof Error ? error.message : String(error),
+        generation: ++generation,
       });
     }
   };
@@ -158,6 +170,7 @@ export function createExtensionCatalog(api: ExtensionCatalogApi) {
           uiCatalog: [],
           loading: false,
           error: error instanceof Error ? error.message : String(error),
+          generation: ++generation,
         });
         return () => undefined;
       }

@@ -1,11 +1,18 @@
 import type {
-  SpaceExtensionCommandIconT,
-  SpaceExtensionCommandT,
-  SpaceExtensionSurfaceScopeT,
   SpaceExtensionUiCatalogEntryT,
   Surface,
 } from '@kodax-space/space-ipc-schema';
 import type { CommandItem } from '../../shell/commandSources.js';
+import {
+  dispatchExtensionCommand,
+  isValidTextTemplateAction,
+  matchesExtensionSurface,
+  projectEntryCommands,
+  sortUiCatalogEntries,
+  toExtensionCommandRef,
+  type ExtensionCommandCatalogSource,
+  type ResolvedExtensionCommand,
+} from './extensionCommands.js';
 
 export const DEFAULT_MAX_VISIBLE_QUICK_ACTIONS = 4;
 
@@ -25,18 +32,7 @@ export function computeVisibleQuickActionCount(
   return 0;
 }
 
-export interface ProjectedQuickAction {
-  readonly qualifiedId: string;
-  readonly installationId: string;
-  readonly extensionId: string;
-  readonly extensionName: string;
-  readonly installedAt: number;
-  readonly commandId: string;
-  readonly title: string;
-  readonly description?: string;
-  readonly icon?: SpaceExtensionCommandIconT;
-  readonly action: SpaceExtensionCommandT['action'];
-}
+export type ProjectedQuickAction = ResolvedExtensionCommand;
 
 export interface ProjectedQuickActionMenu {
   readonly qualifiedId: string;
@@ -57,53 +53,11 @@ export type DraftTemplateInsertionResult =
   | { readonly kind: 'blocked-slash' }
   | { readonly kind: 'inserted'; readonly nextValue: string; readonly caretPos: number };
 
-function matchesSurface(
-  scope: SpaceExtensionSurfaceScopeT | undefined,
-  surface: Surface,
-): boolean {
-  return scope === undefined || scope.includes(surface);
-}
-
-function toProjectedAction(
-  entry: SpaceExtensionUiCatalogEntryT,
-  command: SpaceExtensionCommandT,
-): ProjectedQuickAction {
-  return {
-    qualifiedId: `${entry.extensionId}:${command.id}`,
-    installationId: entry.installationId,
-    extensionId: entry.extensionId,
-    extensionName: entry.extensionName,
-    installedAt: entry.installedAt,
-    commandId: command.id,
-    title: command.title,
-    ...(command.description ? { description: command.description } : {}),
-    ...(command.icon ? { icon: command.icon } : {}),
-    action: command.action,
-  };
-}
-
-function isTextTemplate(action: SpaceExtensionCommandT['action']): boolean {
-  return action?.type === 'composer.insertText' && typeof action.text === 'string';
-}
-
-function projectCommands(
-  entry: SpaceExtensionUiCatalogEntryT,
-  surface: Surface,
-): ReadonlyMap<string, ProjectedQuickAction> {
-  const commands = new Map<string, ProjectedQuickAction>();
-  for (const command of entry.commands) {
-    if (!matchesSurface(command.surfaces, surface)) continue;
-    if (!isTextTemplate(command.action) && command.action?.type !== 'composer.prepareSkill') continue;
-    commands.set(command.id, toProjectedAction(entry, command));
-  }
-  return commands;
-}
-
 export function triggerQuickAction(
   command: ProjectedQuickAction,
   onInsertTemplate: (text: string, command: ProjectedQuickAction) => void,
 ): boolean {
-  if (!isTextTemplate(command.action)) return false;
+  if (!isValidTextTemplateAction(command.action)) return false;
   onInsertTemplate(command.action.text, command);
   return true;
 }
@@ -113,24 +67,21 @@ export function projectQuickActions(
   surface: Surface,
   maxVisible = DEFAULT_MAX_VISIBLE_QUICK_ACTIONS,
 ): QuickActionsProjection {
-  const sorted = [...uiCatalog].sort(
-    (a, b) =>
-      a.firstInstalledAt - b.firstInstalledAt || a.extensionId.localeCompare(b.extensionId),
-  );
+  const sorted = sortUiCatalogEntries(uiCatalog);
 
   const allQuickActions: ProjectedQuickAction[] = [];
   const menus: ProjectedQuickActionMenu[] = [];
 
   for (const entry of sorted) {
-    const commandMap = projectCommands(entry, surface);
+    const commandMap = projectEntryCommands(entry, surface);
 
     for (const contrib of entry.contributes.composerQuickActions) {
       const cmd = commandMap.get(contrib.command);
-      if (cmd && matchesSurface(contrib.surfaces, surface)) allQuickActions.push(cmd);
+      if (cmd && matchesExtensionSurface(contrib.surfaces, surface)) allQuickActions.push(cmd);
     }
 
     for (const menu of entry.contributes.composerMenus) {
-      if (!matchesSurface(menu.surfaces, surface)) continue;
+      if (!matchesExtensionSurface(menu.surfaces, surface)) continue;
       const menuCommands: ProjectedQuickAction[] = [];
       for (const cmdId of menu.commands) {
         const cmd = commandMap.get(cmdId);
@@ -182,7 +133,8 @@ export function applyDraftTemplateInsertion(
   const before = currentValue.slice(0, insertAt);
   const after = currentValue.slice(insertAt);
   const needsLeadingBreak = before.length > 0 && !/[\s\n]$/.test(before);
-  const needsTrailingBreak = after.length > 0 && !/^[\s\n]/.test(after) && !/[\s\n]$/.test(templateText);
+  const needsTrailingBreak =
+    after.length > 0 && !/^[\s\n]/.test(after) && !/[\s\n]$/.test(templateText);
   const prefix = needsLeadingBreak ? '\n' : '';
   const suffix = needsTrailingBreak ? '\n' : '';
   const inserted = `${prefix}${templateText}${suffix}`;
@@ -194,7 +146,8 @@ export function applyDraftTemplateInsertion(
 export interface BuildExtensionPaletteCommandsOptions {
   readonly uiCatalog: readonly SpaceExtensionUiCatalogEntryT[];
   readonly surface: Surface;
-  readonly isStillActive: (installationId: string, installedAt: number) => boolean;
+  readonly getLiveCatalog?: () => ExtensionCommandCatalogSource | null | undefined;
+  readonly isStillActive?: (installationId: string, installedAt: number) => boolean;
   readonly onInsertTemplate: (text: string) => void;
   readonly skillDetail: (command: ProjectedQuickAction) => string;
   readonly onPrepareSkill: (command: ProjectedQuickAction) => void;
@@ -205,21 +158,19 @@ export interface BuildExtensionPaletteCommandsOptions {
 export function buildExtensionPaletteCommands(
   options: BuildExtensionPaletteCommandsOptions,
 ): readonly CommandItem[] {
-  const sorted = [...options.uiCatalog].sort(
-    (a, b) =>
-      a.firstInstalledAt - b.firstInstalledAt || a.extensionId.localeCompare(b.extensionId),
-  );
+  const sorted = sortUiCatalogEntries(options.uiCatalog);
 
   const items: CommandItem[] = [];
   for (const entry of sorted) {
-    const commandMap = projectCommands(entry, options.surface);
+    const commandMap = projectEntryCommands(entry, options.surface);
     for (const contrib of entry.contributes.commandPalette) {
       const cmd = commandMap.get(contrib.command);
-      if (!cmd || !matchesSurface(contrib.surfaces, options.surface)) continue;
+      if (!cmd || !matchesExtensionSurface(contrib.surfaces, options.surface)) continue;
       const { qualifiedId } = cmd;
       const skill = cmd.action.type === 'composer.prepareSkill';
       const detail = skill ? options.skillDetail(cmd) : cmd.description;
       const hint = detail ? `${entry.extensionName} · ${detail}` : entry.extensionName;
+      const ref = toExtensionCommandRef(cmd, options.surface, 'commandPalette');
       items.push({
         id: `extension:${qualifiedId}`,
         kind: 'extension',
@@ -229,10 +180,21 @@ export function buildExtensionPaletteCommands(
           `${cmd.title} ${cmd.description ?? ''} ${entry.extensionName} ${qualifiedId}`.trim(),
         onPick: () => {
           options.close();
-          if (!options.isStillActive(entry.installationId, entry.installedAt))
-            return options.onUnavailable();
-          if (skill) return options.onPrepareSkill(cmd);
-          if (!triggerQuickAction(cmd, options.onInsertTemplate)) options.onUnavailable();
+          if (
+            options.isStillActive &&
+            !options.isStillActive(entry.installationId, entry.installedAt)
+          ) {
+            options.onUnavailable();
+            return;
+          }
+          dispatchExtensionCommand({
+            getCatalog: () =>
+              options.getLiveCatalog ? options.getLiveCatalog() : { uiCatalog: options.uiCatalog },
+            ref,
+            onInsertTemplate: (text) => options.onInsertTemplate(text),
+            onPrepareSkill: (resolved) => options.onPrepareSkill(resolved),
+            onUnavailable: () => options.onUnavailable(),
+          });
         },
       });
     }
