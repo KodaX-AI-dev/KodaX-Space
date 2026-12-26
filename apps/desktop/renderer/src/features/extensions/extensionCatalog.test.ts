@@ -298,3 +298,63 @@ test('push-triggered uiCatalog refresh failure clears stale quick actions and re
   assert.equal(catalog.getSnapshot().error, 'ui refresh broke');
   stop();
 });
+
+test('confirmed same-ID replacement immediately evicts displaced installation from extensions and uiCatalog', async () => {
+  const { api, setUiEntries } = fixture();
+  const activeV1: SpaceExtensionT = {
+    ...extension,
+    installationId: uiEntry.installationId,
+    id: uiEntry.extensionId,
+    name: uiEntry.extensionName,
+    version: '1.0.0',
+    enabled: true,
+    status: 'active',
+    hasView: false,
+    commandCount: 1,
+  };
+  const replacedV2: SpaceExtensionT = {
+    ...activeV1,
+    installationId: '33333333-3333-4333-8333-333333333333',
+    version: '2.0.0',
+    enabled: false,
+    status: 'disabled',
+  };
+  api.list = async () => [activeV1];
+  setUiEntries([uiEntry]);
+  let resolveUiRefresh!: (entries: SpaceExtensionUiCatalogEntryT[]) => void;
+  let refreshStarted = false;
+  api.install = async () => {
+    setUiEntries([]);
+    api.listUiCatalog = () => {
+      refreshStarted = true;
+      return new Promise((resolve) => {
+        resolveUiRefresh = resolve;
+      });
+    };
+    return { extension: replacedV2 };
+  };
+
+  const catalog = createExtensionCatalog(api);
+  await catalog.refresh();
+  assert.equal(catalog.getSnapshot().uiCatalog.length, 1);
+
+  await catalog.install({
+    filePath: '/tmp/office-v2.space-extension',
+    replaceConfirmation: {
+      expectedArchiveSha256: 'a'.repeat(64),
+      expectedInstallationId: activeV1.installationId,
+      expectedVersion: '1.0.0',
+      expectedInstalledAt: activeV1.installedAt,
+    },
+  });
+  // Synchronously evicted BEFORE the background listUiCatalog refresh even resolves!
+  assert.equal(refreshStarted, true);
+  assert.deepEqual(
+    catalog.getSnapshot().extensions.map((item) => item.installationId),
+    [replacedV2.installationId],
+  );
+  assert.deepEqual(catalog.getSnapshot().uiCatalog, []);
+  resolveUiRefresh([]);
+  await Promise.resolve();
+  assert.deepEqual(catalog.getSnapshot().uiCatalog, []);
+});

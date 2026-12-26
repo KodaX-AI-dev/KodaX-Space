@@ -1,5 +1,8 @@
 import type { IpcMainInvokeEvent } from 'electron';
-import type { PushPayload } from '@kodax-space/space-ipc-schema';
+import type {
+  PushPayload,
+  SpaceExtensionUiCatalogEntryT,
+} from '@kodax-space/space-ipc-schema';
 import { runWithCoderAdmission, type CoderAdmissionOptions } from '../kodax/coder-admission.js';
 import {
   getSpaceExtensionHomePrefsStore,
@@ -82,16 +85,8 @@ export function registerSpaceExtensionChannels(
     deps.deactivateConnector
       ? deps.deactivateConnector(extensionId, operation)
       : getPartnerConnectorService().deactivate(extensionId, operation);
-  const publishExtensions = async (): Promise<void> => {
-    if (deps.publishChanged) {
-      await deps.publishChanged();
-    } else {
-      pushToRenderer('space.extensions.changed', { extensions: await store().list() });
-    }
-    if (deps.menuController) {
-      await deps.menuController.refreshCatalog();
-    }
-  };
+  const activeHomePrefs = (): SpaceExtensionHomePrefsStore | undefined =>
+    deps.homePrefs ?? (deps.store ? undefined : getSpaceExtensionHomePrefsStore());
   const publishHomePrefs = async (
     payload: PushPayload<'extension.homePrefs.changed'>,
   ): Promise<void> => {
@@ -102,6 +97,31 @@ export function registerSpaceExtensionChannels(
     }
     pushToAllWindows('extension.homePrefs.changed', payload);
   };
+  const reconcileHomePrefs = async (
+    activeCatalog?: readonly SpaceExtensionUiCatalogEntryT[],
+  ): Promise<void> => {
+    const prefsStore = activeHomePrefs();
+    if (!prefsStore) return;
+    const reconciled = await prefsStore.reconcileActiveLayouts(activeCatalog);
+    for (const surface of reconciled.changedSurfaces) {
+      await publishHomePrefs({
+        surface,
+        revision: reconciled.prefs[surface].revision,
+        prefs: reconciled.prefs,
+      });
+    }
+  };
+  const publishExtensions = async (): Promise<void> => {
+    await reconcileHomePrefs();
+    if (deps.publishChanged) {
+      await deps.publishChanged();
+    } else {
+      pushToRenderer('space.extensions.changed', { extensions: await store().list() });
+    }
+    if (deps.menuController) {
+      await deps.menuController.refreshCatalog();
+    }
+  };
   const pickArchive = (): Promise<string | undefined> =>
     deps.chooseArchive ? deps.chooseArchive() : chooseExtensionArchive();
 
@@ -109,12 +129,16 @@ export function registerSpaceExtensionChannels(
 
   register('space.extensions.list', async (_input, event) => {
     assertSpaceExtensionSender(event);
-    return { extensions: await store().list() };
+    const extensions = await store().list();
+    await reconcileHomePrefs();
+    return { extensions };
   });
 
   register('space.extensions.uiCatalog', async (_input, event) => {
     assertSpaceExtensionSender(event);
-    return { entries: await store().listUiCatalog() };
+    const entries = await store().listUiCatalog();
+    await reconcileHomePrefs(entries);
+    return { entries };
   });
 
   register('space.extensions.skillStatus', async (input, event) => {

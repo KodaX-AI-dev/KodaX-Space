@@ -278,6 +278,15 @@ function declaredSkills(manifest?: SpaceExtensionManifestT): Pick<SpaceExtension
 export class SpaceExtensionStore {
   private uiRevision = 0;
   private readonly activations = new Map<string, AbortController>();
+  private readonly deactivatedListeners = new Set<(installationId: string) => void>();
+
+  /** Subscribes to installation deactivation (disable, replace, uninstall, corruption, conflict). */
+  onDeactivated(listener: (installationId: string) => void): () => void {
+    this.deactivatedListeners.add(listener);
+    return () => {
+      this.deactivatedListeners.delete(listener);
+    };
+  }
 
   /** Only the affected installation loses its outstanding draft references. */
   activationSignal(installationId: string): AbortSignal {
@@ -289,6 +298,9 @@ export class SpaceExtensionStore {
   private endActivation(installationId: string): void {
     this.activations.get(installationId)?.abort();
     this.activations.delete(installationId);
+    for (const listener of this.deactivatedListeners) {
+      listener(installationId);
+    }
   }
 
   /** Invalidates ongoing read-only checks even if disable and re-enable restore the same catalog. */
@@ -856,6 +868,7 @@ export class SpaceExtensionStore {
       } catch (error) {
         statusCode = 'corrupt';
         statusReason = toSafeExtensionStatusReason(error);
+        this.endActivation(entry.directory);
       }
     }
     const status: SpaceExtensionHealthStatusT = statusCode === 'corrupt' ? 'invalid' : statusCode;
@@ -897,6 +910,7 @@ export class SpaceExtensionStore {
     if (entry.formatVersion !== 1 || entry.hostApiVersion > MAX_SUPPORTED_HOST_API_VERSION) {
       statusCode = 'incompatible';
       statusReason = `Requires KodaX Space host API v${entry.hostApiVersion}`;
+      this.endActivation(entry.installationId);
     } else if (entry.enabled || entry.hostApiVersion === 6 || entry.hostApiVersion === 7) {
       try {
         const verified = await this.readVerifiedV2Package(entry);
@@ -905,6 +919,7 @@ export class SpaceExtensionStore {
       } catch (error) {
         statusCode = 'corrupt';
         statusReason = toSafeExtensionStatusReason(error);
+        this.endActivation(entry.installationId);
       }
     }
     const status: SpaceExtensionHealthStatusT = statusCode === 'corrupt' ? 'invalid' : statusCode;
@@ -948,15 +963,17 @@ export class SpaceExtensionStore {
     for (const item of evaluated) {
       countsById.set(item.summary.id, (countsById.get(item.summary.id) ?? 0) + 1);
     }
-    return evaluated.map((item) =>
-      (countsById.get(item.summary.id) ?? 0) > 1
-        ? {
-            ...item,
-            statusCode: 'duplicate-id',
-            summary: { ...item.summary, status: 'invalid', statusReason: CONFLICT_REASON },
-          }
-        : item,
-    );
+    return evaluated.map((item) => {
+      if ((countsById.get(item.summary.id) ?? 0) > 1) {
+        this.endActivation(item.installationId);
+        return {
+          ...item,
+          statusCode: 'duplicate-id',
+          summary: { ...item.summary, status: 'invalid', statusReason: CONFLICT_REASON },
+        };
+      }
+      return item;
+    });
   }
 
   private packagePath(installationId: string): string {

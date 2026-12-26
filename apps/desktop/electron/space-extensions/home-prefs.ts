@@ -89,6 +89,11 @@ export interface HomePrefsMutationResult {
   readonly prefs: SpaceExtensionHomePrefsSnapshotT;
 }
 
+export interface HomePrefsReconcileResult {
+  readonly changedSurfaces: readonly Surface[];
+  readonly prefs: SpaceExtensionHomePrefsSnapshotT;
+}
+
 function defaultPersistedSurface() {
   return {
     revision: 0,
@@ -203,6 +208,19 @@ export function verifySelectedHomeLayoutInCatalog(
   }
 }
 
+function isSelectedHomeLayoutValidInCatalog(
+  catalog: readonly SpaceExtensionUiCatalogEntryT[],
+  surface: Surface,
+  ref: SpaceExtensionSelectedHomeLayoutT,
+): boolean {
+  try {
+    verifySelectedHomeLayoutInCatalog(catalog, surface, ref);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Persists per-surface home & menu preferences atomically under `<KODAX_HOME>/space/extension-home-prefs.json`.
  * Backwards-compatible with T3 version: 1 files; enforces monotonic optimistic revision checks.
@@ -210,6 +228,11 @@ export function verifySelectedHomeLayoutInCatalog(
 export class SpaceExtensionHomePrefsStore {
   private readonly filePath: string;
   private readonly extensionStore: SpaceExtensionStore;
+  private readonly pendingInvalidatedInstallations: Record<Surface, Set<string>> = {
+    code: new Set(),
+    partner: new Set(),
+  };
+  private readonly unsubscribeDeactivated: () => void;
 
   constructor(filePath: string, extensionStore: SpaceExtensionStore) {
     if (!path.isAbsolute(filePath)) {
@@ -217,10 +240,31 @@ export class SpaceExtensionHomePrefsStore {
     }
     this.filePath = path.resolve(filePath);
     this.extensionStore = extensionStore;
+    this.unsubscribeDeactivated = this.extensionStore.onDeactivated((installationId) => {
+      this.pendingInvalidatedInstallations.code.add(installationId);
+      this.pendingInvalidatedInstallations.partner.add(installationId);
+    });
+  }
+
+  dispose(): void {
+    this.unsubscribeDeactivated();
+    this.pendingInvalidatedInstallations.code.clear();
+    this.pendingInvalidatedInstallations.partner.clear();
   }
 
   get(): Promise<SpaceExtensionHomePrefsSnapshotT> {
-    return this.serialize(async () => toSnapshot(await this.readDocument()));
+    return this.serialize(async () => (await this.reconcileLocked()).prefs);
+  }
+
+  /**
+   * Invalidates any selectedHomeLayout whose source installation was deactivated (disabled,
+   * corrupted, replaced, uninstalled, or incompatible) so re-enabling or restoring files never
+   * resurrects an old layout selection. Preserves sibling surfaces and card/menu preferences.
+   */
+  reconcileActiveLayouts(
+    activeCatalog?: readonly SpaceExtensionUiCatalogEntryT[],
+  ): Promise<HomePrefsReconcileResult> {
+    return this.serialize(() => this.reconcileLocked(activeCatalog));
   }
 
   update(
@@ -251,6 +295,14 @@ export class SpaceExtensionHomePrefsStore {
       if (nextSelectedHomeLayout !== null && patch.selectedHomeLayout !== undefined) {
         const catalog = await this.extensionStore.listUiCatalog();
         verifySelectedHomeLayoutInCatalog(catalog, surface, nextSelectedHomeLayout);
+        this.pendingInvalidatedInstallations[surface].delete(nextSelectedHomeLayout.installationId);
+      } else if (
+        patch.selectedHomeLayout === undefined &&
+        nextSelectedHomeLayout !== null &&
+        this.pendingInvalidatedInstallations[surface].has(nextSelectedHomeLayout.installationId)
+      ) {
+        this.pendingInvalidatedInstallations[surface].delete(nextSelectedHomeLayout.installationId);
+        nextSelectedHomeLayout = null;
       }
 
       const nextHiddenEntries =
@@ -313,6 +365,52 @@ export class SpaceExtensionHomePrefsStore {
 
   resetDefault(surface: Surface, expectedRevision: number): Promise<HomePrefsMutationResult> {
     return this.setSelectedHomeLayout(surface, expectedRevision, null);
+  }
+
+  private async reconcileLocked(
+    activeCatalog?: readonly SpaceExtensionUiCatalogEntryT[],
+  ): Promise<HomePrefsReconcileResult> {
+    const doc = await this.readDocument();
+    const invalidated: Record<Surface, Set<string>> = {
+      code: new Set(this.pendingInvalidatedInstallations.code),
+      partner: new Set(this.pendingInvalidatedInstallations.partner),
+    };
+    this.pendingInvalidatedInstallations.code.clear();
+    this.pendingInvalidatedInstallations.partner.clear();
+    if (
+      doc.surfaces.code.selectedHomeLayout === null &&
+      doc.surfaces.partner.selectedHomeLayout === null
+    ) {
+      return { changedSurfaces: [], prefs: toSnapshot(doc) };
+    }
+
+    const catalog = activeCatalog ?? (await this.extensionStore.listUiCatalog());
+    const changedSurfaces: Surface[] = [];
+    const nextSurfaces = { ...doc.surfaces };
+
+    for (const surface of ['code', 'partner'] as const) {
+      const current = doc.surfaces[surface];
+      const selected = current.selectedHomeLayout;
+      if (selected === null) continue;
+      const stillValid =
+        !invalidated[surface].has(selected.installationId) &&
+        isSelectedHomeLayoutValidInCatalog(catalog, surface, selected);
+      if (!stillValid) {
+        nextSurfaces[surface] = {
+          ...current,
+          revision: current.revision + 1,
+          selectedHomeLayout: null,
+        };
+        changedSurfaces.push(surface);
+      }
+    }
+
+    if (changedSurfaces.length === 0) {
+      return { changedSurfaces: [], prefs: toSnapshot(doc) };
+    }
+    const nextDoc: PersistedHomePrefsFile = { version: 1, surfaces: nextSurfaces };
+    await this.writeDocument(nextDoc);
+    return { changedSurfaces, prefs: toSnapshot(nextDoc) };
   }
 
   private async readDocument(): Promise<PersistedHomePrefsFile> {

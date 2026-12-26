@@ -186,8 +186,19 @@ export function createExtensionCatalog(api: ExtensionCatalogApi) {
       const startedAtRevision = revision;
       const result = await api.install(params);
       if ('extension' in result) {
-        if (revision === startedAtRevision) upsert(result.extension);
-        else await refresh();
+        if (revision === startedAtRevision) {
+          const displacedId = params?.replaceConfirmation?.expectedInstallationId;
+          accept([
+            ...snapshot.extensions.filter(
+              (entry) =>
+                !sameInstallation(entry, result.extension) &&
+                (displacedId === undefined || entry.installationId !== displacedId),
+            ),
+            result.extension,
+          ]);
+        } else {
+          await refresh();
+        }
       }
       return result;
     },
