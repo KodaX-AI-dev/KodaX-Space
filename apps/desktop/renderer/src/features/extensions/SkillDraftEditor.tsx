@@ -7,7 +7,10 @@ import {
   type ChannelOutput,
 } from '@kodax-space/space-ipc-schema';
 import { useI18n, translateMessage } from '../../i18n/I18nProvider.js';
-import { registerSkillReceiver } from '../../shell/inputBridge.js';
+import {
+  registerPreparedSkillReceiver,
+  registerSkillReceiver,
+} from '../../shell/inputBridge.js';
 import { pushToast } from '../../store/toastStore.js';
 import { useAppStore } from '../../store/appStore.js';
 import { runtimeConnectionHasFreshLiveAuthority } from '../../store/runtimeProjectionState.js';
@@ -290,7 +293,23 @@ function useSkillReceipt(session: SessionDraft) {
   return { check, settle };
 }
 
-function useSkillPreparation(occupied: () => boolean, session: SessionDraft) {
+function scopeMatchesBinding(
+  targetScope: ChannelInput<'space.extensions.skillStatus'>,
+  binding: Draft,
+): boolean {
+  return (
+    targetScope.sessionId === binding.input.sessionId &&
+    targetScope.surface === binding.input.surface &&
+    canonProjectRoot(targetScope.projectRoot, window.kodaxSpace?.platform === 'win32') ===
+      canonProjectRoot(binding.input.projectRoot, window.kodaxSpace?.platform === 'win32')
+  );
+}
+
+function useSkillPreparation(
+  occupied: () => boolean,
+  session: SessionDraft,
+  acceptOccupied: () => boolean = occupied,
+) {
   const { key, draft, setDraft } = session;
   const { scope, refresh } = useSkillStatus();
   const catalog = useOptionalSpaceExtensions();
@@ -327,7 +346,81 @@ function useSkillPreparation(occupied: () => boolean, session: SessionDraft) {
     }
     if (pending.current === input) invalidate();
   };
+  const queuedPrepared = useRef<Draft | null>(null);
+  const acceptOccupiedRef = useRef(acceptOccupied);
+  acceptOccupiedRef.current = acceptOccupied;
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+
+  const acceptPrepared = (binding: Draft): void => {
+    if (pending.current || draft?.operationId || draft || acceptOccupied()) {
+      discard(binding);
+      pushToast(translateMessage('extensions.skill.occupied'), 'warning');
+      return;
+    }
+    if (binding.expiresAt <= Date.now()) {
+      discard(binding);
+      pushToast(translateMessage('extensions.skill.unavailable'), 'warning');
+      return;
+    }
+    if (!scope || !key || !scopeMatchesBinding(scope, binding)) {
+      if (queuedPrepared.current) discard(queuedPrepared.current);
+      queuedPrepared.current = binding;
+      return;
+    }
+    const { extensionId, extensionName, text, input } = binding;
+    setDraft({
+      key,
+      extensionId,
+      extensionName,
+      commandId: input.commandId,
+      binding,
+      scope,
+      unsavedSession: binding.unsavedSession,
+      text,
+    });
+  };
+
+  useLayoutEffect(() => {
+    const queued = queuedPrepared.current;
+    if (!queued || !scope || !key) return;
+    queuedPrepared.current = null;
+    if (
+      !scopeMatchesBinding(scope, queued) ||
+      queued.expiresAt <= Date.now() ||
+      pending.current ||
+      draftRef.current?.operationId ||
+      draftRef.current ||
+      acceptOccupiedRef.current()
+    ) {
+      discard(queued);
+      return;
+    }
+    const { extensionId, extensionName, text, input } = queued;
+    setDraft({
+      key,
+      extensionId,
+      extensionName,
+      commandId: input.commandId,
+      binding: queued,
+      scope,
+      unsavedSession: queued.unsavedSession,
+      text,
+    });
+  }, [scope, key, setDraft]);
+
+  useEffect(
+    () => () => {
+      if (queuedPrepared.current) {
+        discard(queuedPrepared.current);
+        queuedPrepared.current = null;
+      }
+    },
+    [],
+  );
+
   useLayoutEffect(() => registerSkillReceiver(prepare));
+  useLayoutEffect(() => registerPreparedSkillReceiver(acceptPrepared));
   const recheck = () => {
     if (draft && entry) {
       refresh();
@@ -337,12 +430,12 @@ function useSkillPreparation(occupied: () => boolean, session: SessionDraft) {
   return { invalidate, recheck };
 }
 
-export function useSkillDraft(occupied: () => boolean) {
+export function useSkillDraft(occupied: () => boolean, acceptOccupied: () => boolean = occupied) {
   const { scope } = useSkillStatus();
   const session = useSessionDraft(scope);
   const { draft, setDraft, recover } = session;
   const { check, settle } = useSkillReceipt(session);
-  const { invalidate, recheck } = useSkillPreparation(occupied, session);
+  const { invalidate, recheck } = useSkillPreparation(occupied, session, acceptOccupied);
   const submitting = useRef<string | undefined>(undefined);
   const update = (patch: Partial<Editor>) => {
     invalidate();

@@ -12,9 +12,20 @@
 //   - requestInsert() falls back to no-op (returns false) when no receiver
 //     is mounted; caller decides whether that's a soft error to toast.
 
+import type {
+  NoSessionSkillComposerDraftState,
+  PreparedSkillDraftPayload,
+} from '../features/extensions/extensionNoSessionSkill.js';
+
 type InsertReceiver = (text: string) => void;
 type SkillReceiver = (installationId: string, commandId: string) => void;
+type PreparedSkillReceiver = (draft: PreparedSkillDraftPayload) => void;
+type ComposerDraftInspector = () => NoSessionSkillComposerDraftState;
+
 let skillReceiver: SkillReceiver | null = null;
+let preparedSkillReceiver: PreparedSkillReceiver | null = null;
+let composerDraftInspector: ComposerDraftInspector | null = null;
+const composerDraftListeners = new Set<() => void>();
 
 export function registerSkillReceiver(fn: SkillReceiver): () => void {
   skillReceiver = fn;
@@ -27,6 +38,41 @@ export function requestSkillDraft(installationId: string, commandId: string): bo
   if (!skillReceiver) return false;
   skillReceiver(installationId, commandId);
   return true;
+}
+
+export function registerPreparedSkillReceiver(fn: PreparedSkillReceiver): () => void {
+  preparedSkillReceiver = fn;
+  return () => {
+    if (preparedSkillReceiver === fn) preparedSkillReceiver = null;
+  };
+}
+
+export function deliverPreparedSkillDraft(draft: PreparedSkillDraftPayload): boolean {
+  if (!preparedSkillReceiver) return false;
+  preparedSkillReceiver(draft);
+  return true;
+}
+
+export function registerComposerDraftInspector(fn: ComposerDraftInspector): () => void {
+  composerDraftInspector = fn;
+  return () => {
+    if (composerDraftInspector === fn) composerDraftInspector = null;
+  };
+}
+
+export function inspectComposerDraft(): NoSessionSkillComposerDraftState | null {
+  return composerDraftInspector ? composerDraftInspector() : null;
+}
+
+export function notifyComposerDraftChanged(): void {
+  for (const listener of composerDraftListeners) listener();
+}
+
+export function subscribeComposerDraftChanged(listener: () => void): () => void {
+  composerDraftListeners.add(listener);
+  return () => {
+    composerDraftListeners.delete(listener);
+  };
 }
 
 let receiver: InsertReceiver | null = null;

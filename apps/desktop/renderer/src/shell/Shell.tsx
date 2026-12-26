@@ -92,6 +92,7 @@ import {
   useSpaceExtensions,
 } from '../features/extensions/SpaceExtensionsProvider.js';
 import { ExtensionTitlebarMenu } from '../features/extensions/ExtensionTitlebarMenu.js';
+import { useSkillStatus } from '../features/extensions/SkillStatusProvider.js';
 import { useExtensionMenuBridge } from '../features/extensions/useExtensionMenuBridge.js';
 import type { ExtensionMenuCommandItem } from '../features/extensions/extensionMenus.js';
 import { interactionsForSession } from '../features/session/sessionInteractionRouting.js';
@@ -1562,6 +1563,7 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
 
   const permissionModalOpen =
     interactionsForSession(permissionQueue, currentSessionIdForPlan).length > 0;
+  const { noSessionDialogOpen } = useSkillStatus();
   const {
     eligible: extensionMenuEligible,
     dispatchTitlebarCommand: handleSelectExtensionMenuCommand,
@@ -1583,6 +1585,7 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
       permissionModalOpen,
       confirmDialogOpen,
       proposalDialogOpen,
+      noSessionSkillDialogOpen: noSessionDialogOpen,
     },
   });
 

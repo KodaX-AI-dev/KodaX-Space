@@ -146,7 +146,7 @@ export function useExtensionMenuBridge(
       onInsertTemplate: (text) => requestInsertDraftTemplate(text),
       onPrepareSkill: (command) => {
         if (!liveTargetRef.current.sessionId) {
-          pushToast(tRef.current('extensions.skill.needs-context'), 'warning', 3500);
+          skillsRef.current.requestNoSessionPrepare(command, 'applicationMenus');
           return;
         }
         skillsRef.current.prepare(command);

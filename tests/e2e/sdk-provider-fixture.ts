@@ -149,9 +149,13 @@ export async function createLocalSdkProvider() {
     const prompt = String(
       parsed.messages.findLast((message) => message.role === 'user')?.content ?? '',
     );
-    // KodaX's background note reflection runs after root Runs; answer with no notes, unrecorded.
+    // KodaX's background note reflection and session auto-titling run alongside root Runs; answer unrecorded.
     if (parsed.tools?.some((tool) => tool.function?.name === 'memory_reflect')) {
       reply(response, 'No durable notes.');
+      return;
+    }
+    if (prompt.startsWith("Title this session from the user's opening message:")) {
+      reply(response, 'E2E Session Title');
       return;
     }
     requests.push(prompt);

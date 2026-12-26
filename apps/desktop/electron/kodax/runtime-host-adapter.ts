@@ -1785,13 +1785,20 @@ export class RuntimeHostAdapter {
         this.hostDraining = false;
         this.stopConnectionListener = client.onConnectionChange((next: HostConnectionState) => {
           if (this.client !== client) return;
-          if (next.state === 'connected') this.hostDraining = next.draining === true;
+          const nextDraining = next.state === 'connected' && next.draining === true;
+          const drainingChanged = next.state === 'connected' && this.hostDraining !== nextDraining;
+          if (next.state === 'connected') this.hostDraining = nextDraining;
           if (inInitialConnectionCallback) {
             if (next.state === 'closed') {
               connectionClosedDuringInit =
                 next.error ?? new Error('Host disconnected during initialization.');
             }
             return;
+          }
+          if (drainingChanged) {
+            this.scheduleProfileRefresh(this.currentProfileCursor() + 1, {
+              reuseHostDocument: this.hostDocumentAuthoritative,
+            });
           }
           if (next.state === 'closed') {
             void this.handleConnectionLoss(
@@ -2146,8 +2153,16 @@ export class RuntimeHostAdapter {
   }
 
   private spaceCapabilities(client: KodaXHostClient<'local'>) {
-    const methods = new Set(client.handshake?.methods ?? []);
+    const handshake = client.handshake;
+    const methods = new Set(handshake?.methods ?? []);
     const has = (method: string): boolean => methods.size === 0 || methods.has(method);
+    const exactSkillSupported =
+      handshake?.protocol === 'kodax/2' &&
+      Number.isInteger(handshake.revision) &&
+      handshake.revision >= 9 &&
+      methods.has('skill.resolve') &&
+      methods.has('input.submit') &&
+      methods.has('input.get');
     const mode = this.hostIdentity?.mode ?? 'daemon';
     return [
       { id: 'runtime.daemon', version: 1, available: mode === 'daemon' },
@@ -2177,7 +2192,22 @@ export class RuntimeHostAdapter {
       { id: 'runtime.transcript.paging', version: 1, available: has('history.read') },
       { id: 'runtime.transcript.search', version: 1, available: has('history.search') },
       { id: 'runtime.connection.lifecycle', version: 1, available: true },
-      { id: 'runtime.session.admission', version: 1, available: has('session.create') },
+      {
+        id: 'runtime.session.admission',
+        version: 1,
+        available: has('session.create') && !this.hostDraining,
+        ...(this.hostDraining ? { reason: 'draining' } : {}),
+      },
+      {
+        id: 'runtime.skill.exact',
+        version: 1,
+        available: exactSkillSupported && !this.hostDraining,
+        ...(this.hostDraining
+          ? { reason: 'draining' }
+          : !exactSkillSupported
+            ? { reason: 'unsupported' }
+            : {}),
+      },
       { id: 'runtime.events.typed', version: 1, available: true },
       { id: 'runtime.run.daemonSafe', version: 1, available: has('input.submit') },
       { id: 'runtime.settings.shared', version: 2, available: has('session.settings.update') },

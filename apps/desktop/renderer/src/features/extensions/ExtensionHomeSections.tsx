@@ -61,6 +61,8 @@ function HomeCardButton({
   const skillStatus = isSkill ? skills.status(card) : null;
   const skillDetail = isSkill ? skills.detail(card) : null;
   const skillReady = skillStatus?.state === 'ready';
+  const skillCanCreate =
+    isSkill && skillStatus?.state === 'needs-context' && skills.canCreateSessionForSkill;
   return (
     <button
       type="button"
@@ -68,6 +70,7 @@ function HomeCardButton({
       data-extension-id={card.extensionId}
       data-command-id={card.commandId}
       data-skill-state={skillStatus?.state}
+      data-skill-create-available={isSkill ? String(skillCanCreate) : undefined}
       title={
         isSkill
           ? `${skillDetail} (${card.extensionName})`
@@ -91,9 +94,17 @@ function HomeCardButton({
         {isSkill && (
           <span
             data-testid={`extension-home-card-skill-status-${section.qualifiedId}-${card.commandId}`}
-            className={`shrink-0 text-[10px] ${skillReady ? 'text-accent-ink' : 'text-fg-muted'}`}
+            className={`shrink-0 text-[10px] ${
+              skillReady || skillCanCreate ? 'text-accent-ink' : 'text-fg-muted'
+            }`}
           >
-            {t(skillReady ? 'extensions.skillReady' : 'extensions.skillUnavailable')}
+            {t(
+              skillReady
+                ? 'extensions.skillReady'
+                : skillCanCreate
+                  ? 'extensions.skill.createAndVerifyShort'
+                  : 'extensions.skillUnavailable',
+            )}
           </span>
         )}
       </div>
@@ -244,8 +255,7 @@ export function ExtensionHomeSections({
       },
       onPrepareSkill: (resolved) => {
         if (skills.scope === null) {
-          // No active session yet (T9 adds "Create & Verify"): fail closed with zero session creation.
-          pushToast(t('extensions.skill.needs-context'), 'warning', 3500);
+          skills.requestNoSessionPrepare(resolved, 'homeSections');
           return;
         }
         skills.prepare(resolved);

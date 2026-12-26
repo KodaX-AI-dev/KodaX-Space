@@ -49,6 +49,8 @@ import {
 } from './inputHistoryNavigation.js';
 import { parseLegacySkillToken, safeSkillSlashText } from './skillSlash.js';
 import {
+  notifyComposerDraftChanged,
+  registerComposerDraftInspector,
   registerDraftTemplateReceiver,
   registerInsertReceiver,
 } from './inputBridge.js';
@@ -584,12 +586,13 @@ export function BottomBar(): JSX.Element {
   const currentSurface = useSurfaceStore((s) => s.currentSurface);
   const partnerExpert = usePartnerExpert();
   const partnerConnectors = usePartnerConnectors();
-  const partnerExpertBusy =
+  const partnerExpertChanging =
     currentSurface === 'partner' &&
-    (partnerExpert?.snapshot.changing === true ||
-      partnerExpert?.snapshot.loading === true ||
-      partnerConnectors?.snapshot.changing === true ||
-      partnerConnectors?.snapshot.loading === true);
+    (partnerExpert?.snapshot.changing === true || partnerConnectors?.snapshot.changing === true);
+  const partnerExpertBusy =
+    partnerExpertChanging ||
+    (currentSurface === 'partner' &&
+      (partnerExpert?.snapshot.loading === true || partnerConnectors?.snapshot.loading === true));
   const mascotMode = useAppStore((s) => s.mascotMode);
   const providers = useAppStore((s) => s.providers);
   const defaultProviderId = useAppStore((s) => s.defaultProviderId);
@@ -699,18 +702,20 @@ export function BottomBar(): JSX.Element {
     currentSessionId ? s.composerRestoreBySession[currentSessionId] : undefined,
   );
   const composing = useRef(false);
+  const isDraftOccupied = (): boolean =>
+    busy ||
+    workModeBusyRef.current ||
+    isStreaming ||
+    composing.current ||
+    partnerExpertChanging ||
+    pendingRestore !== undefined ||
+    attachmentGateRef.current!.isPending() ||
+    composerDraftIsOccupied() ||
+    !!textareaRef.current?.value ||
+    (currentSurface === 'partner' && readPartnerPendingSources(currentProjectPath).length > 0);
   const skill = useSkillDraft(
-    () =>
-      busy ||
-      workModeBusyRef.current ||
-      isStreaming ||
-      composing.current ||
-      partnerExpertBusy ||
-      pendingRestore !== undefined ||
-      attachmentGateRef.current!.isPending() ||
-      composerDraftIsOccupied() ||
-      !!textareaRef.current?.value ||
-      (currentSurface === 'partner' && readPartnerPendingSources(currentProjectPath).length > 0),
+    () => partnerExpertBusy || isDraftOccupied(),
+    isDraftOccupied,
   );
   const skillActive = !!skill.draft && (!skill.draft.operationId || !!skill.draft.sending);
 
@@ -867,6 +872,72 @@ export function BottomBar(): JSX.Element {
     },
     [setPrompt, t, skillActive],
   );
+
+  const draftRevisionRef = useRef(0);
+  useEffect(() => {
+    draftRevisionRef.current += 1;
+    notifyComposerDraftChanged();
+  }, [
+    prompt,
+    pendingImages.length,
+    pendingVideos.length,
+    pendingFileRefs.length,
+    skill.draft,
+    isAttaching,
+  ]);
+
+  useEffect(() => {
+    return registerComposerDraftInspector(() => {
+      const ta = textareaRef.current;
+      const liveText = ta ? ta.value : promptRef.current;
+      const hasText = promptRef.current.length > 0 || liveText.length > 0;
+      const hasSelection = (ta?.selectionStart ?? 0) !== (ta?.selectionEnd ?? 0);
+      const hasAttachments =
+        pendingImagesRef.current.length > 0 ||
+        pendingVideosRef.current.length > 0 ||
+        pendingFileRefsRef.current.length > 0 ||
+        attachmentGateRef.current!.isPending() ||
+        (currentSurface === 'partner' && readPartnerPendingSources(currentProjectPath).length > 0);
+      const hasSlashDraft = liveText.trimStart().startsWith('/');
+      const hasSkillDraft = !!skill.draft;
+      const hasPendingReceipt = !!skill.draft?.operationId;
+      const occupied =
+        busy ||
+        workModeBusyRef.current ||
+        isStreaming ||
+        composing.current ||
+        partnerExpertChanging ||
+        pendingRestore !== undefined ||
+        hasText ||
+        hasSelection ||
+        hasAttachments ||
+        hasSkillDraft ||
+        hasPendingReceipt;
+      return {
+        occupied,
+        hasText,
+        hasSelection,
+        hasAttachments,
+        hasSlashDraft,
+        hasSkillDraft,
+        hasPendingReceipt,
+        draftRevision: draftRevisionRef.current,
+      };
+    });
+  }, [
+    busy,
+    currentProjectPath,
+    currentSurface,
+    isStreaming,
+    partnerExpertChanging,
+    pendingFileRefsRef,
+    pendingImagesRef,
+    pendingRestore,
+    pendingVideosRef,
+    promptRef,
+    skill.draft,
+    workModeBusyRef,
+  ]);
 
   useEffect(() => {
     return registerInsertReceiver((text) => {

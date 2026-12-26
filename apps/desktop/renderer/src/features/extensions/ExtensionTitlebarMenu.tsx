@@ -59,6 +59,8 @@ function renderSourceGroups(
             const skillStatus = isSkill ? skills.status(item) : null;
             const skillDetail = isSkill ? skills.detail(item) : null;
             const skillReady = skillStatus?.state === 'ready';
+            const skillCanCreate =
+              isSkill && skillStatus?.state === 'needs-context' && skills.canCreateSessionForSkill;
             return (
               <button
                 key={`${source.installationId}:${group.id}:${item.commandId}`}
@@ -69,6 +71,7 @@ function renderSourceGroups(
                 data-extension-menuitem
                 data-testid={`titlebar-extension-cmd-${item.extensionId}-${item.commandId}`}
                 data-skill-state={skillStatus?.state}
+                data-skill-create-available={isSkill ? String(skillCanCreate) : undefined}
                 title={
                   isSkill
                     ? `${skillDetail} (${item.extensionName})`
@@ -84,9 +87,17 @@ function renderSourceGroups(
                 <span className="truncate">{item.title}</span>
                 {isSkill && (
                   <span
-                    className={`shrink-0 text-[10px] ${skillReady ? 'text-accent-ink' : 'text-fg-muted'}`}
+                    className={`shrink-0 text-[10px] ${
+                      skillReady || skillCanCreate ? 'text-accent-ink' : 'text-fg-muted'
+                    }`}
                   >
-                    {t(skillReady ? 'extensions.skillReady' : 'extensions.skillUnavailable')}
+                    {t(
+                      skillReady
+                        ? 'extensions.skillReady'
+                        : skillCanCreate
+                          ? 'extensions.skill.createAndVerifyShort'
+                          : 'extensions.skillUnavailable',
+                    )}
                   </span>
                 )}
               </button>

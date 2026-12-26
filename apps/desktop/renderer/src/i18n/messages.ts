@@ -405,6 +405,30 @@ export const messages = {
     'extensions.skill.stale': 'Text kept. Recheck the Skill and review its source before sending.',
     'extensions.skill.storage': 'Cannot access the saved Skill draft. Copy your text before leaving.',
     'extensions.skill.occupied': 'Finish or clear the current draft before preparing a Skill.',
+    'extensions.skill.createAndVerifyShort': 'Create & Verify',
+    'extensions.skill.noSessionReady':
+      'Create an empty session to verify this Skill before sending.',
+    'extensions.skill.noSessionTitle': 'Create empty session & verify Skill',
+    'extensions.skill.noSessionDescription':
+      'Creates a single empty session with zero model calls, then verifies this Skill with the Runtime. You will review parameters and confirm again before sending.',
+    'extensions.skill.noSessionDeclaredTarget':
+      'Declared target (unverified): {provider} / {key}',
+    'extensions.skill.noSessionProjectLabel': 'Project',
+    'extensions.skill.noSessionCancel': 'Cancel',
+    'extensions.skill.noSessionConfirm': 'Create & Verify',
+    'extensions.skill.noSessionCreating': 'Creating empty session…',
+    'extensions.skill.noSessionVerifying': 'Verifying Skill…',
+    'extensions.skill.noSessionHostUnavailable':
+      'Runtime Host is unavailable. Select a session or wait for reconnection.',
+    'extensions.skill.noSessionDraining':
+      'Runtime Host is draining and cannot start new sessions. Wait for reconnection or select a session.',
+    'extensions.skill.noSessionCreateUnsupported':
+      'Select a session to check this Skill (empty-session creation is not supported in this runtime).',
+    'extensions.skill.noSessionNoProject':
+      'Open a project or select a session before verifying this Skill.',
+    'extensions.skill.noSessionCreateFailed': 'Could not create an empty session: {message}',
+    'extensions.skill.noSessionAborted':
+      'Skill verification stopped because your workspace context or draft changed.',
     'extensions.skillUnsupported': 'This runtime cannot verify the exact Skill. Use a compatible runtime.',
     'extensions.emptyTitle': 'No extensions installed',
     'extensions.emptyDetail':
@@ -4551,6 +4575,26 @@ export const messages = {
     'extensions.skill.stale': '已保留文字。发送前请重新核对 Skill 及其来源。',
     'extensions.skill.storage': '无法读写 Skill 草稿。离开前请复制文字。',
     'extensions.skill.occupied': '请先处理或清空当前草稿，再准备 Skill。',
+    'extensions.skill.createAndVerifyShort': '新建并核对',
+    'extensions.skill.noSessionReady': '新建空会话并核对此 Skill 后再发送。',
+    'extensions.skill.noSessionTitle': '新建空会话并核对 Skill',
+    'extensions.skill.noSessionDescription':
+      '将只创建一个空会话（不发起模型调用），并由运行时核实该 Skill 来源。核实完成后仍需你检查参数并再次确认才会发送。',
+    'extensions.skill.noSessionDeclaredTarget': '声明目标（尚未核实）：{provider} / {key}',
+    'extensions.skill.noSessionProjectLabel': '目标项目',
+    'extensions.skill.noSessionCancel': '取消',
+    'extensions.skill.noSessionConfirm': '新建并核对',
+    'extensions.skill.noSessionCreating': '正在新建空会话…',
+    'extensions.skill.noSessionVerifying': '正在核对 Skill…',
+    'extensions.skill.noSessionHostUnavailable':
+      '运行时主机暂不可用，请先选择已有会话或等待重连。',
+    'extensions.skill.noSessionDraining':
+      '运行时主机正在排空，暂不新建会话；请等待重连或选择已有会话。',
+    'extensions.skill.noSessionCreateUnsupported':
+      '当前运行时不支持只建空会话，请先选择一个已有会话。',
+    'extensions.skill.noSessionNoProject': '请先打开项目或选择已有会话，再核对此 Skill。',
+    'extensions.skill.noSessionCreateFailed': '无法新建空会话：{message}',
+    'extensions.skill.noSessionAborted': '工作区上下文或草稿已变化，已停止本次 Skill 核对。',
     'extensions.skillUnsupported': '当前运行时无法核实指定的 Skill，请使用兼容的运行时。',
     'extensions.emptyTitle': '尚未安装扩展',
     'extensions.emptyDetail': '选择一个 Space Extension 扩展包，为 Partner 添加插件库。',

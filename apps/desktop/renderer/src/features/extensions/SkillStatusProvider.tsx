@@ -1,15 +1,19 @@
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
   useReducer,
+  useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from 'react';
 import type {
   ChannelInput,
   ChannelOutput,
+  SessionMeta,
   SpaceCoderConnectionProjectionT,
   SpaceExtensionHiddenEntryT,
   SpaceExtensionSurfaceHomePrefsT,
@@ -18,16 +22,38 @@ import type {
 } from '@kodax-space/space-ipc-schema';
 import { useAppStore } from '../../store/appStore.js';
 import { useSurfaceStore } from '../../store/surface.js';
+import { NEW_CONVERSATION_EVENT } from '../../store/newConversation.js';
 import {
   runtimeConnectionHasFreshLiveAuthority,
   sessionLiveProjectionHasActivity,
 } from '../../store/runtimeProjectionState.js';
-import { useI18n } from '../../i18n/I18nProvider.js';
-import { requestSkillDraft } from '../../shell/inputBridge.js';
+import { useI18n, translateMessage } from '../../i18n/I18nProvider.js';
+import {
+  deliverPreparedSkillDraft,
+  inspectComposerDraft,
+  requestSkillDraft,
+  subscribeComposerDraftChanged,
+} from '../../shell/inputBridge.js';
+import { resolveSessionCreateInputs } from '../../shell/createSession.js';
+import { invokeWithTimeout } from '../../lib/ipcInvokeWithTimeout.js';
 import { pushToast } from '../../store/toastStore.js';
 import type { ExtensionCatalogSnapshot } from './extensionCatalog.js';
 import type { HomePrefsStoreSnapshot } from './extensionHomePrefs.js';
-import { matchesExtensionSurface } from './extensionCommands.js';
+import {
+  matchesExtensionSurface,
+  type ExtensionCommandPlacement,
+  type ResolvedExtensionCommand,
+} from './extensionCommands.js';
+import {
+  checkEmptySessionSkillSupport,
+  createEmptyComposerDraftState,
+  createNoSessionSkillCoordinator,
+  type CreateEmptySkillSessionResult,
+  type NoSessionSkillCoordinator,
+  type NoSessionSkillPrecheckFailure,
+  type NoSessionSkillPrepareFailureState,
+} from './extensionNoSessionSkill.js';
+import { ExtensionCreateSkillSessionDialog } from './ExtensionCreateSkillSessionDialog.js';
 
 type Scope = ChannelInput<'space.extensions.skillStatus'>;
 type Response = ChannelOutput<'space.extensions.skillStatus'>;
@@ -223,10 +249,55 @@ export function resolveSkillBindingStatus(input: {
   return found ?? { state: 'unavailable' };
 }
 
+function toastForPrecheckFailure(reason: NoSessionSkillPrecheckFailure): void {
+  switch (reason) {
+    case 'host-unavailable':
+      pushToast(translateMessage('extensions.skill.noSessionHostUnavailable'), 'warning', 3500);
+      return;
+    case 'host-draining':
+      pushToast(translateMessage('extensions.skill.noSessionDraining'), 'warning', 3500);
+      return;
+    case 'empty-session-unsupported':
+      pushToast(translateMessage('extensions.skill.noSessionCreateUnsupported'), 'warning', 3500);
+      return;
+    case 'skill-unsupported':
+      pushToast(translateMessage('extensions.skillUnsupported'), 'warning', 3500);
+      return;
+    case 'no-projects':
+      pushToast(translateMessage('extensions.skill.noSessionNoProject'), 'warning', 3500);
+      return;
+    case 'no-provider':
+      pushToast(translateMessage('modelPicker.noConfiguredProviders'), 'warning', 3500);
+      return;
+    case 'composer-occupied':
+      pushToast(translateMessage('extensions.skill.occupied'), 'warning', 3500);
+      return;
+    case 'command-unavailable':
+      pushToast(translateMessage('extensions.quickActionUnavailable'), 'warning', 3500);
+      return;
+  }
+}
+
+function toastForPrepareFailure(state: NoSessionSkillPrepareFailureState): void {
+  pushToast(
+    translateMessage(
+      state === 'unsupported' ? 'extensions.skillUnsupported' : `extensions.skill.${state}`,
+    ),
+    'warning',
+    3500,
+  );
+}
+
 const SkillStatus = createContext({
   scope: null as Scope | null,
   status: (_command: Command): SkillBindingStatus => ({ state: 'unsupported' }),
   refresh: (): void => undefined,
+  canCreateSessionForSkill: false,
+  noSessionDialogOpen: false,
+  requestNoSessionPrepare: (
+    _command: ResolvedExtensionCommand,
+    _placement: ExtensionCommandPlacement,
+  ): boolean => false,
 });
 
 function useSkillScope(
@@ -328,6 +399,237 @@ function useBindings(
   return result;
 }
 
+function useNoSessionSkillController(
+  snapshot: ExtensionCatalogSnapshot,
+  homePrefsSnapshot: HomePrefsStoreSnapshot | null | undefined,
+) {
+  const snapshotRef = useRef(snapshot);
+  snapshotRef.current = snapshot;
+  const homePrefsRef = useRef(homePrefsSnapshot);
+  homePrefsRef.current = homePrefsSnapshot;
+  const newConversationGenRef = useRef(0);
+  const blurGenRef = useRef(0);
+  const createdStubsRef = useRef(new Map<string, SessionMeta>());
+
+  const coordinatorRef = useRef<NoSessionSkillCoordinator | null>(null);
+  if (coordinatorRef.current === null) {
+    coordinatorRef.current = createNoSessionSkillCoordinator({
+      getEnvironment: () => {
+        const store = useAppStore.getState();
+        const surface = useSurfaceStore.getState().currentSurface;
+        const resolvedProvider = resolveSessionCreateInputs({
+          projectRoot: store.currentProjectPath ?? store.projects[0]?.path ?? '',
+          providers: store.providers,
+          defaultProviderId: store.defaultProviderId,
+          kodaxDefaults: store.kodaxDefaults,
+          spaceRuntimeDefaults: store.runtimeDefaults,
+          pendingProviderId: store.pendingProviderId,
+          pendingReasoningMode: store.pendingReasoningMode,
+          pendingPermissionMode: store.pendingPermissionMode,
+          pendingModel: store.pendingModel,
+        });
+        const activeSession = store.currentSessionId
+          ? store.sessions.find((s) => s.sessionId === store.currentSessionId)
+          : undefined;
+        return {
+          surface,
+          currentSessionId: store.currentSessionId,
+          currentProjectPath: store.currentProjectPath,
+          newConversationGeneration: newConversationGenRef.current,
+          blurGeneration: blurGenRef.current,
+          catalog: snapshotRef.current,
+          surfacePrefs: homePrefsRef.current?.prefs[surface] ?? null,
+          runtime: {
+            connection: store.runtimeConnection,
+            projects: store.projects,
+            hasConfiguredProvider: resolvedProvider.provider !== null,
+          },
+          composerDraft: inspectComposerDraft() ?? createEmptyComposerDraftState(),
+          windowsPlatform: window.kodaxSpace?.platform === 'win32',
+          currentSessionPermissionMode: activeSession?.permissionMode,
+        };
+      },
+      createEmptySession: async ({ projectRoot, surface }): Promise<CreateEmptySkillSessionResult> => {
+        const bridge = window.kodaxSpace;
+        if (!bridge) return { ok: false, message: translateMessage('extensions.desktopRequired') };
+        const store = useAppStore.getState();
+        const resolved = resolveSessionCreateInputs({
+          projectRoot,
+          providers: store.providers,
+          defaultProviderId: store.defaultProviderId,
+          kodaxDefaults: store.kodaxDefaults,
+          spaceRuntimeDefaults: store.runtimeDefaults,
+          pendingProviderId: store.pendingProviderId,
+          pendingReasoningMode: store.pendingReasoningMode,
+          pendingPermissionMode: store.pendingPermissionMode,
+          pendingModel: store.pendingModel,
+        });
+        if (resolved.provider === null) {
+          return { ok: false, message: translateMessage('modelPicker.noConfiguredProviders') };
+        }
+        const payload: ChannelInput<'session.create'> = {
+          projectRoot,
+          provider: resolved.provider,
+          ...(resolved.model ? { model: resolved.model } : {}),
+          ...resolved.runtimeOverrides,
+          surface,
+        };
+        const result = await invokeWithTimeout(bridge, 'session.create', payload);
+        if (!result.ok) return { ok: false, message: result.error.message };
+        const stub: SessionMeta = {
+          sessionId: result.data.sessionId,
+          projectRoot,
+          provider: resolved.provider,
+          ...(resolved.model ? { model: resolved.model } : {}),
+          reasoningMode: result.data.reasoningMode,
+          permissionMode: result.data.permissionMode,
+          agentMode: result.data.agentMode,
+          surface,
+          title: undefined,
+          createdAt: result.data.createdAt,
+          lastActivityAt: result.data.createdAt,
+        };
+        createdStubsRef.current.set(stub.sessionId, stub);
+        return {
+          ok: true,
+          sessionId: stub.sessionId,
+          projectRoot,
+          surface,
+          permissionMode: result.data.permissionMode,
+        };
+      },
+      activateEmptySession: (session) => {
+        const store = useAppStore.getState();
+        const stub = createdStubsRef.current.get(session.sessionId);
+        createdStubsRef.current.delete(session.sessionId);
+        if (stub) store.upsertSession(stub);
+        store.setCurrentSession(session.sessionId);
+        store.setPendingProviderId(null);
+        void window.kodaxSpace
+          ?.invoke('session.list', {
+            projectRoot: session.projectRoot,
+            surface: session.surface,
+          })
+          .then((listResult) => {
+            if (
+              listResult.ok &&
+              listResult.data.sessions.some((item) => item.sessionId === session.sessionId)
+            ) {
+              useAppStore.getState().replaceSessionsForScope(listResult.data.sessions, {
+                projectRoot: session.projectRoot,
+                surface: session.surface,
+              });
+            }
+          })
+          .catch(() => undefined);
+      },
+      prepareSkill: async (input) => {
+        const bridge = window.kodaxSpace;
+        if (!bridge) return { state: 'unavailable' };
+        const result = await invokeWithTimeout(bridge, 'space.extensions.prepareSkill', input);
+        return result.ok ? result.data : { state: 'unavailable' };
+      },
+      discardSkill: (input) => {
+        const bridge = window.kodaxSpace;
+        if (!bridge) return;
+        void invokeWithTimeout(bridge, 'space.extensions.discardSkill', input).catch(() => undefined);
+      },
+      deliverPreparedSkill: (payload) => {
+        if (!deliverPreparedSkillDraft(payload)) {
+          const bridge = window.kodaxSpace;
+          if (bridge) {
+            void invokeWithTimeout(bridge, 'space.extensions.discardSkill', {
+              sessionId: payload.input.sessionId,
+              projectRoot: payload.input.projectRoot,
+              surface: payload.input.surface,
+              draftId: payload.draftId,
+            }).catch(() => undefined);
+          }
+          pushToast(translateMessage('commandPalette.insertNotReady'), 'warning', 3500);
+        }
+      },
+      onPrecheckFailed: toastForPrecheckFailure,
+      onCreateFailed: (message) =>
+        pushToast(translateMessage('extensions.skill.noSessionCreateFailed', { message }), 'warning', 4000),
+      onPrepareFailed: toastForPrepareFailure,
+      onAborted: (reason) => {
+        if (reason !== 'cancelled') {
+          pushToast(translateMessage('extensions.skill.noSessionAborted'), 'info', 3000);
+        }
+      },
+    });
+  }
+
+  const coordinator = coordinatorRef.current;
+  const dialogState = useSyncExternalStore(
+    coordinator.subscribe,
+    coordinator.getState,
+    coordinator.getState,
+  );
+
+  useEffect(() => {
+    const onNewConversation = (): void => {
+      newConversationGenRef.current += 1;
+      coordinator.invalidateIfStale();
+    };
+    const onBlur = (): void => {
+      blurGenRef.current += 1;
+      coordinator.invalidateIfStale();
+    };
+    window.addEventListener(NEW_CONVERSATION_EVENT, onNewConversation);
+    window.addEventListener('blur', onBlur);
+    const unsubDraft = subscribeComposerDraftChanged(() => coordinator.invalidateIfStale());
+    return () => {
+      window.removeEventListener(NEW_CONVERSATION_EVENT, onNewConversation);
+      window.removeEventListener('blur', onBlur);
+      unsubDraft();
+    };
+  }, [coordinator]);
+
+  const projects = useAppStore((s) => s.projects);
+  const connection = useAppStore((s) => s.runtimeConnection);
+  const providers = useAppStore((s) => s.providers);
+  const defaultProviderId = useAppStore((s) => s.defaultProviderId);
+  const kodaxDefaults = useAppStore((s) => s.kodaxDefaults);
+  const currentSessionId = useAppStore((s) => s.currentSessionId);
+  const currentProjectPath = useAppStore((s) => s.currentProjectPath);
+  const surface = useSurfaceStore((s) => s.currentSurface);
+
+  useEffect(() => {
+    coordinator.invalidateIfStale();
+  }, [coordinator, currentSessionId, currentProjectPath, surface, connection, snapshot, homePrefsSnapshot]);
+
+  const canCreateSessionForSkill = useMemo(() => {
+    const resolved = resolveSessionCreateInputs({
+      projectRoot: currentProjectPath ?? projects[0]?.path ?? '',
+      providers,
+      defaultProviderId,
+      kodaxDefaults,
+      pendingProviderId: null,
+      pendingReasoningMode: null,
+    });
+    return checkEmptySessionSkillSupport({
+      connection,
+      projects,
+      hasConfiguredProvider: resolved.provider !== null,
+    }).ok;
+  }, [connection, projects, providers, defaultProviderId, kodaxDefaults, currentProjectPath]);
+
+  const requestNoSessionPrepare = useCallback(
+    (command: ResolvedExtensionCommand, placement: ExtensionCommandPlacement): boolean =>
+      coordinator.open(command, placement),
+    [coordinator],
+  );
+
+  return {
+    coordinator,
+    dialogState,
+    projects,
+    canCreateSessionForSkill,
+    requestNoSessionPrepare,
+  };
+}
+
 export function SkillStatusProvider({
   snapshot,
   homePrefsSnapshot,
@@ -342,6 +644,7 @@ export function SkillStatusProvider({
   const [refreshId, refresh] = useReducer((n) => n + 1, 0);
   const current = useSkillScope(snapshot, homePrefsSnapshot, refreshId);
   const result = useBindings(current, check, snapshot.loading);
+  const noSession = useNoSessionSkillController(snapshot, homePrefsSnapshot);
   const { scope, connection } = current;
   const status = (command: Command): SkillBindingStatus =>
     resolveSkillBindingStatus({
@@ -352,14 +655,39 @@ export function SkillStatusProvider({
       command,
     });
   return (
-    <SkillStatus.Provider value={{ status, refresh, scope: scope?.input ?? null }}>
+    <SkillStatus.Provider
+      value={{
+        status,
+        refresh,
+        scope: scope?.input ?? null,
+        canCreateSessionForSkill: noSession.canCreateSessionForSkill,
+        noSessionDialogOpen: noSession.dialogState.phase !== 'idle',
+        requestNoSessionPrepare: noSession.requestNoSessionPrepare,
+      }}
+    >
       {children}
+      <ExtensionCreateSkillSessionDialog
+        state={noSession.dialogState}
+        projects={noSession.projects}
+        onSelectProject={noSession.coordinator.selectProject}
+        onCancel={noSession.coordinator.cancel}
+        onConfirm={() => {
+          void noSession.coordinator.confirm();
+        }}
+      />
     </SkillStatus.Provider>
   );
 }
 
 export function useSkillStatus() {
-  const { status, refresh, scope } = useContext(SkillStatus);
+  const {
+    status,
+    refresh,
+    scope,
+    canCreateSessionForSkill,
+    noSessionDialogOpen,
+    requestNoSessionPrepare,
+  } = useContext(SkillStatus);
   const { t } = useI18n();
   const detail = (command: Command): string => {
     const value = status(command);
@@ -368,6 +696,8 @@ export function useSkillStatus() {
         provider: value.target.provider,
         key: value.target.key,
       });
+    if (value.state === 'needs-context' && canCreateSessionForSkill)
+      return t('extensions.skill.noSessionReady');
     if (value.state === 'unsupported') return t('extensions.skillUnsupported');
     return t(`extensions.skill.${value.state}`);
   };
@@ -376,5 +706,14 @@ export function useSkillStatus() {
     if (!requestSkillDraft(command.installationId, command.commandId))
       pushToast(t('commandPalette.insertNotReady'), 'warning');
   };
-  return { status, detail, refresh, prepare, scope };
+  return {
+    status,
+    detail,
+    refresh,
+    prepare,
+    scope,
+    canCreateSessionForSkill,
+    noSessionDialogOpen,
+    requestNoSessionPrepare,
+  };
 }

@@ -65,6 +65,7 @@ export interface ExtensionMenuEligibilityInputs {
   readonly permissionModalOpen: boolean;
   readonly confirmDialogOpen: boolean;
   readonly proposalDialogOpen: boolean;
+  readonly noSessionSkillDialogOpen?: boolean;
   readonly composerEditable?: boolean;
 }
 
@@ -87,6 +88,7 @@ export function computeExtensionMenuEligibility(inputs: ExtensionMenuEligibility
     !inputs.permissionModalOpen &&
     !inputs.confirmDialogOpen &&
     !inputs.proposalDialogOpen &&
+    !inputs.noSessionSkillDialogOpen &&
     inputs.composerEditable !== false
   );
 }

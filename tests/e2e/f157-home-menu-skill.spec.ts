@@ -267,7 +267,7 @@ test('F157 T8: v7 home cards fail closed without session, and F156 receipt survi
     const { id: runId, inputId: operationId } = recordedRuns[0]!;
     expect(operationId).toBeTruthy();
 
-    // 2. Navigate to new-conversation home (no session): visible home Skill card fails closed (0 sessions created, 0 model calls), sibling template card inserts text!
+    // 2. Navigate to new-conversation home (no session): clicking visible home Skill card opens "Create & Verify" dialog; cancelling creates 0 sessions & 0 model calls, sibling template card inserts text!
     const sessionsBeforeHome = await page.evaluate(async () => {
       const res = await window.kodaxSpace!.invoke('session.list', {});
       return res.ok ? res.data.sessions.length : -1;
@@ -282,6 +282,10 @@ test('F157 T8: v7 home cards fail closed without session, and F156 receipt survi
     await expect(skillCard).toBeVisible();
     await expect(skillCard).toHaveAttribute('data-skill-state', 'needs-context');
     await skillCard.click();
+    const createDialog = page.getByTestId('extension-create-skill-session-dialog');
+    await expect(createDialog).toBeVisible();
+    await page.getByTestId('no-session-skill-cancel').click();
+    await expect(createDialog).toBeHidden();
     await expect(page.getByRole('textbox', { name: 'Skill parameters' })).toBeHidden();
     const sessionsAfterClick = await page.evaluate(async () => {
       const res = await window.kodaxSpace!.invoke('session.list', {});
@@ -323,4 +327,127 @@ test('F157 T8: v7 home cards fail closed without session, and F156 receipt survi
     );
     expect(receiptAfterUninstall).toMatchObject({ ok: true, data: { state: 'accepted', runId } });
   });
+});
+
+test('F157 T9: new-conversation home Skill card Cancel creates 0 sessions, double-click Create & Verify creates 1 empty session, verifies via real Host, and sends once after 2nd confirmation', async () => {
+  await withV7Skill(async ({ space, provider }) => {
+    const { page } = space;
+    await page.getByRole('button', { name: 'New session in this project: North' }).click();
+
+    const listSessionIds = async (): Promise<string[]> =>
+      page.evaluate(async () => {
+        const res = await window.kodaxSpace!.invoke('session.list', {});
+        return res.ok ? res.data.sessions.map((s) => s.sessionId) : [];
+      });
+
+    const beforeIds = await listSessionIds();
+    const skillCard = page.getByTestId(
+      `extension-home-card-${V7_PACK_ID}:finance-cards-expense`,
+    );
+    await expect(skillCard).toBeVisible();
+    await expect(skillCard).toHaveAttribute('data-skill-state', 'needs-context');
+    await expect(skillCard).toHaveAttribute('data-skill-create-available', 'true');
+
+    // 1. Preview declared source + project picker -> Cancel -> 0 sessions created, 0 model requests
+    await skillCard.click();
+    const dialog = page.getByTestId('extension-create-skill-session-dialog');
+    await expect(dialog).toBeVisible();
+    await expect(page.getByTestId('no-session-skill-declared-source')).toContainText('财务工作台');
+    await expect(page.getByTestId('no-session-skill-declared-source')).toContainText(V7_PACK_ID);
+    await expect(page.getByTestId('no-session-skill-declared-target')).toContainText(
+      `${SKILL_PROVIDER} / expense-query`,
+    );
+    await expect(page.getByTestId('no-session-skill-project-select')).toBeVisible();
+
+    await page.getByTestId('no-session-skill-cancel').click();
+    await expect(dialog).toBeHidden();
+    expect(await listSessionIds()).toEqual(beforeIds);
+    expect(provider.requests).toHaveLength(0);
+
+    // 2. Click card again -> double-click "Create & Verify" -> creates AT MOST 1 empty session, verifies via real Host skill.resolve, opens SkillDraftEditor with verified provenance (still 0 model requests!)
+    await skillCard.click();
+    await expect(dialog).toBeVisible();
+    await page.getByTestId('no-session-skill-confirm').dblclick();
+
+    const args = page.getByRole('textbox', { name: 'Skill parameters' });
+    await expect(args).toBeVisible();
+    await expect(dialog).toBeHidden();
+    await expect(page.getByRole('status')).toContainText(
+      `Verified Skill · ${SKILL_PROVIDER} / expense-query`,
+    );
+
+    const afterCreateIds = await listSessionIds();
+    const createdIds = afterCreateIds.filter((id) => !beforeIds.includes(id));
+    expect(createdIds).toHaveLength(1);
+    const createdSessionId = createdIds[0]!;
+    expect(provider.requests).toHaveLength(0);
+
+    // 3. Edit parameter and explicitly confirm 2nd time -> model receives 1 verified Skill request and run.list has 1 Run!
+    const literalText = 'Q4 差旅报销\n/review';
+    await args.fill(literalText);
+    await page.getByRole('button', { name: 'Send to Skill' }).click();
+    await expect(args).toBeHidden();
+    await expect.poll(() => provider.requests).toHaveLength(1);
+    await waitSdkIdle(space, createdSessionId);
+
+    expect(provider.requests).toEqual([literalText]);
+    expect(provider.lastMessages.match(/FINANCE_EXACT\[.*?\]/)?.[0]).toBe(
+      'FINANCE_EXACT[Q4 差旅报销\\n/review]',
+    );
+    expect(provider.lastMessages).not.toContain('PROJECT_SHADOW');
+    expect(await runs(space, createdSessionId)).toHaveLength(1);
+  });
+});
+
+test('F157 T9: no-session application menu Skill opens Create & Verify in Partner, Escape cancels with 0 creates, and confirm verifies & executes once', async () => {
+  await withV7Skill(
+    async ({ space, provider }) => {
+      const { page } = space;
+      await page.getByRole('button', { name: 'New session in this project: North' }).click();
+
+      const listSessionIds = async (): Promise<string[]> =>
+        page.evaluate(async () => {
+          const res = await window.kodaxSpace!.invoke('session.list', {});
+          return res.ok ? res.data.sessions.map((s) => s.sessionId) : [];
+        });
+
+      const beforeIds = await listSessionIds();
+
+      // 1. Trigger via application menu with sessionId === null -> Escape cancels with 0 sessions & 0 model calls
+      await triggerV7ApplicationMenuCommand(space, 'expense');
+      const dialog = page.getByTestId('extension-create-skill-session-dialog');
+      await expect(dialog).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(dialog).toBeHidden();
+      expect(await listSessionIds()).toEqual(beforeIds);
+      expect(provider.requests).toHaveLength(0);
+
+      // 2. Trigger again -> confirm Create & Verify -> creates 1 empty Partner session -> verifies via real Host -> 2nd confirm sends once
+      await triggerV7ApplicationMenuCommand(space, 'expense');
+      await expect(dialog).toBeVisible();
+      await page.getByTestId('no-session-skill-confirm').click();
+
+      const args = page.getByRole('textbox', { name: 'Skill parameters' });
+      await expect(args).toBeVisible();
+      await expect(page.getByRole('status')).toContainText(
+        `Verified Skill · ${SKILL_PROVIDER} / expense-query`,
+      );
+
+      const afterCreateIds = await listSessionIds();
+      const createdIds = afterCreateIds.filter((id) => !beforeIds.includes(id));
+      expect(createdIds).toHaveLength(1);
+      const createdSessionId = createdIds[0]!;
+      expect(provider.requests).toHaveLength(0);
+
+      await args.fill('Partner 报销核实');
+      await page.getByRole('button', { name: 'Send to Skill' }).click();
+      await expect(args).toBeHidden();
+      await expect.poll(() => provider.requests).toHaveLength(1);
+      await waitSdkIdle(space, createdSessionId);
+
+      expect(provider.requests).toEqual(['Partner 报销核实']);
+      expect(await runs(space, createdSessionId)).toHaveLength(1);
+    },
+    { partner: true },
+  );
 });
