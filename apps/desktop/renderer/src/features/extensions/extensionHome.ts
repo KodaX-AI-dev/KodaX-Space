@@ -232,6 +232,34 @@ export function projectHomeSections(
   };
 }
 
+/** Checks whether a specific home card remains active and visible on `surface` under live prefs. */
+export function isHomeSectionCardVisible(
+  uiCatalog: readonly SpaceExtensionUiCatalogEntryT[],
+  installationId: string,
+  installedAt: number,
+  sectionId: string,
+  commandId: string,
+  surface: Surface,
+  surfacePrefs?: SpaceExtensionSurfaceHomePrefsT | null,
+): boolean {
+  if (surfacePrefs?.minimalMode) return false;
+  const entry = uiCatalog.find(
+    (item) => item.installationId === installationId && item.installedAt === installedAt,
+  );
+  if (!entry) return false;
+  const command = entry.commands.find((cmd) => cmd.id === commandId);
+  if (!command || !matchesExtensionSurface(command.surfaces, surface)) return false;
+  const { hiddenSections, hiddenCards } = buildHomeHiddenSets(surfacePrefs?.hiddenEntries);
+  if (hiddenSections.has(sectionOrderKey(installationId, sectionId))) return false;
+  if (hiddenCards.has(cardOrderKey(installationId, sectionId, commandId))) return false;
+  return (entry.contributes.homeSections ?? []).some(
+    (section) =>
+      section.id === sectionId &&
+      matchesExtensionSurface(section.surfaces, surface) &&
+      section.commands.includes(commandId),
+  );
+}
+
 /** Responsive 1-3 column grid sizing with 200 CSS px minimum card target width and single-column narrow shrink. */
 export function computeHomeCardColumns(containerWidthPx: number | null): 1 | 2 | 3 {
   if (containerWidthPx === null || !Number.isFinite(containerWidthPx) || containerWidthPx <= 0) {

@@ -131,12 +131,23 @@ function CatalogRoot({ children }: { readonly children: ReactNode }): JSX.Elemen
   const [catalog] = useState(() => createExtensionCatalog(desktopApi()));
   const [homePrefs] = useState(() => createHomePrefsStore(desktopHomePrefsApi()));
   const snapshot = useSyncExternalStore(catalog.subscribe, catalog.getSnapshot, catalog.getSnapshot);
+  const homePrefsSnapshot = useSyncExternalStore(
+    homePrefs.subscribe,
+    homePrefs.getSnapshot,
+    homePrefs.getSnapshot,
+  );
   useEffect(() => catalog.connect(), [catalog]);
   useEffect(() => homePrefs.connect(), [homePrefs]);
   return (
     <ExtensionCatalogContext.Provider value={catalog}>
       <HomePrefsContext.Provider value={homePrefs}>
-        <SkillStatusProvider snapshot={snapshot} check={checkSkills}>{children}</SkillStatusProvider>
+        <SkillStatusProvider
+          snapshot={snapshot}
+          homePrefsSnapshot={homePrefsSnapshot}
+          check={checkSkills}
+        >
+          {children}
+        </SkillStatusProvider>
       </HomePrefsContext.Provider>
     </ExtensionCatalogContext.Provider>
   );

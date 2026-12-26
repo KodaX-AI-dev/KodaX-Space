@@ -137,12 +137,20 @@ export function visibleSkillCommands(
   entry: Pick<SpaceExtensionUiCatalogEntryT, 'commands' | 'contributes'>,
   surface: Scope['surface'],
 ) {
-  const { composerMenus, composerQuickActions, commandPalette } = entry.contributes;
+  const {
+    composerMenus,
+    composerQuickActions,
+    commandPalette,
+    homeSections = [],
+    applicationMenus = [],
+  } = entry.contributes;
   const applies = (item: { surfaces?: Scope['surface'][] }) =>
     !item.surfaces || item.surfaces.includes(surface);
   const visible = new Set([
     ...[...composerQuickActions, ...commandPalette].filter(applies).map((item) => item.command),
-    ...composerMenus.filter(applies).flatMap((menu) => menu.commands),
+    ...[...composerMenus, ...homeSections, ...applicationMenus]
+      .filter(applies)
+      .flatMap((group) => group.commands),
   ]);
   return entry.commands.flatMap(({ id, action, surfaces }) =>
     action.type === 'composer.prepareSkill' && applies({ surfaces }) && visible.has(id)

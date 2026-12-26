@@ -20,6 +20,7 @@ import {
   type ResolvedExtensionCommand,
 } from './extensionCommands.js';
 import {
+  collectVisibleSkillCommandKeys,
   resolveSkillBindingStatus,
   skillScopeContextChanged,
   type SkillBindingStatus,
@@ -528,6 +529,267 @@ test('same-connection health refresh keeps unexpired Skill binding clickable whi
       now: 5_000,
     }),
     { state: 'unavailable' },
+  );
+
+  // Command not in active-surface visibleCommandKeys fails closed (hidden/minimalMode guard).
+  const hiddenScope: SkillScopeToken = { ...scope, visibleCommandKeys: new Set() };
+  assert.deepEqual(
+    resolveSkillBindingStatus({
+      scope: hiddenScope,
+      connection: healthRefreshConnection,
+      snapshotError: null,
+      result: { ...result, scope: hiddenScope },
+      command,
+      now: 5_000,
+    }),
+    { state: 'unavailable' },
+  );
+});
+
+test('collectVisibleSkillCommandKeys tracks v7 homeSections and applicationMenus with surface intersection, minimalMode, and per-placement hiding', () => {
+  const instId = '77777777-7777-4777-8777-777777777777';
+  const v7Entry: SpaceExtensionUiCatalogEntryT = {
+    installationId: instId,
+    extensionId: 'org.example.v7-skill',
+    extensionName: 'Finance V7',
+    extensionVersion: '1.0.0',
+    firstInstalledAt: 100,
+    installedAt: 100,
+    commands: [
+      {
+        id: 'tmpl',
+        title: 'Template',
+        action: { type: 'composer.insertText', text: 'Template text\n' },
+      },
+      {
+        id: 'home-only',
+        title: 'Home Only Skill',
+        surfaces: ['code'],
+        action: {
+          type: 'composer.prepareSkill',
+          target: { kind: 'skill', provider: 'org.finance', key: 'expense' },
+          text: 'code home',
+        },
+      },
+      {
+        id: 'both-shared',
+        title: 'Shared Card + Menu Skill',
+        action: {
+          type: 'composer.prepareSkill',
+          target: { kind: 'skill', provider: 'org.finance', key: 'expense' },
+          text: 'shared',
+        },
+      },
+      {
+        id: 'partner-menu',
+        title: 'Partner Menu Skill',
+        surfaces: ['partner'],
+        action: {
+          type: 'composer.prepareSkill',
+          target: { kind: 'skill', provider: 'org.finance', key: 'expense' },
+          text: 'partner menu',
+        },
+      },
+    ],
+    contributes: {
+      composerQuickActions: [],
+      composerMenus: [],
+      commandPalette: [],
+      homeSections: [
+        {
+          id: 'cards',
+          title: 'Finance Cards',
+          surfaces: ['code'],
+          commands: ['tmpl', 'home-only', 'both-shared'],
+        },
+      ],
+      applicationMenus: [
+        {
+          id: 'menu-code',
+          title: 'Finance Code',
+          surfaces: ['code'],
+          commands: ['both-shared'],
+        },
+        {
+          id: 'menu-partner',
+          title: 'Finance Partner',
+          surfaces: ['partner'],
+          commands: ['partner-menu'],
+        },
+      ],
+    },
+  };
+
+  // Code surface sees home-only and both-shared (not template, not partner-menu)
+  assert.deepEqual(
+    [...collectVisibleSkillCommandKeys([v7Entry], 'code', null)].sort(),
+    [`${instId}:both-shared`, `${instId}:home-only`],
+  );
+  // Partner surface sees only partner-menu
+  assert.deepEqual(
+    [...collectVisibleSkillCommandKeys([v7Entry], 'partner', null)].sort(),
+    [`${instId}:partner-menu`],
+  );
+
+  // minimalMode suppresses all Skill commands on that surface
+  assert.deepEqual(
+    [
+      ...collectVisibleSkillCommandKeys([v7Entry], 'code', {
+        surface: 'code',
+        revision: 1,
+        selectedHomeLayout: null,
+        minimalMode: true,
+        hiddenEntries: [],
+        sectionOrder: { homeSections: [], applicationMenus: [] },
+        itemOrder: { homeSections: [], applicationMenus: [] },
+      }),
+    ],
+    [],
+  );
+
+  // Hiding home-only card removes it; hiding both-shared card keeps both-shared visible via applicationMenus
+  assert.deepEqual(
+    [
+      ...collectVisibleSkillCommandKeys([v7Entry], 'code', {
+        surface: 'code',
+        revision: 2,
+        selectedHomeLayout: null,
+        minimalMode: false,
+        hiddenEntries: [
+          {
+            placement: 'homeSections',
+            installationId: instId,
+            contributionKind: 'card',
+            localId: 'cards',
+            commandId: 'home-only',
+          },
+          {
+            placement: 'homeSections',
+            installationId: instId,
+            contributionKind: 'card',
+            localId: 'cards',
+            commandId: 'both-shared',
+          },
+        ],
+        sectionOrder: { homeSections: [], applicationMenus: [] },
+        itemOrder: { homeSections: [], applicationMenus: [] },
+      }),
+    ],
+    [`${instId}:both-shared`],
+  );
+
+  // Hiding both-shared in applicationMenus too leaves zero visible Skill commands
+  assert.deepEqual(
+    [
+      ...collectVisibleSkillCommandKeys([v7Entry], 'code', {
+        surface: 'code',
+        revision: 3,
+        selectedHomeLayout: null,
+        minimalMode: false,
+        hiddenEntries: [
+          {
+            placement: 'homeSections',
+            installationId: instId,
+            contributionKind: 'section',
+            localId: 'cards',
+          },
+          {
+            placement: 'applicationMenus',
+            installationId: instId,
+            contributionKind: 'menuItem',
+            localId: 'menu-code',
+            commandId: 'both-shared',
+          },
+        ],
+        sectionOrder: { homeSections: [], applicationMenus: [] },
+        itemOrder: { homeSections: [], applicationMenus: [] },
+      }),
+    ],
+    [],
+  );
+
+  // Also verify v6 composerQuickActions / composerMenus / commandPalette visibility & hiding
+  const v6Inst = '88888888-8888-4888-8888-888888888888';
+  const v6Entry: SpaceExtensionUiCatalogEntryT = {
+    installationId: v6Inst,
+    extensionId: 'org.example.v6-skill',
+    extensionName: 'Finance V6',
+    extensionVersion: '1.0.0',
+    firstInstalledAt: 100,
+    installedAt: 100,
+    commands: [
+      {
+        id: 'qa-skill',
+        title: 'Quick Action Skill',
+        action: {
+          type: 'composer.prepareSkill',
+          target: { kind: 'skill', provider: 'org.finance', key: 'qa' },
+          text: 'qa',
+        },
+      },
+      {
+        id: 'pal-skill',
+        title: 'Palette Skill',
+        action: {
+          type: 'composer.prepareSkill',
+          target: { kind: 'skill', provider: 'org.finance', key: 'pal' },
+          text: 'pal',
+        },
+      },
+      {
+        id: 'cm-skill',
+        title: 'Composer Menu Skill',
+        action: {
+          type: 'composer.prepareSkill',
+          target: { kind: 'skill', provider: 'org.finance', key: 'cm' },
+          text: 'cm',
+        },
+      },
+    ],
+    contributes: {
+      composerQuickActions: [{ command: 'qa-skill' }],
+      commandPalette: [{ command: 'pal-skill' }],
+      composerMenus: [{ id: 'cm-grp', title: 'Menu', commands: ['cm-skill'] }],
+    },
+  };
+  assert.deepEqual(
+    [...collectVisibleSkillCommandKeys([v6Entry], 'code', null)].sort(),
+    [`${v6Inst}:cm-skill`, `${v6Inst}:pal-skill`, `${v6Inst}:qa-skill`],
+  );
+  assert.deepEqual(
+    [
+      ...collectVisibleSkillCommandKeys([v6Entry], 'code', {
+        surface: 'code',
+        revision: 1,
+        selectedHomeLayout: null,
+        minimalMode: false,
+        hiddenEntries: [
+          {
+            placement: 'composerQuickActions',
+            installationId: v6Inst,
+            contributionKind: 'card',
+            localId: 'qa-skill',
+            commandId: 'qa-skill',
+          },
+          {
+            placement: 'commandPalette',
+            installationId: v6Inst,
+            contributionKind: 'card',
+            localId: 'pal-skill',
+            commandId: 'pal-skill',
+          },
+          {
+            placement: 'composerMenus',
+            installationId: v6Inst,
+            contributionKind: 'menuGroup',
+            localId: 'cm-grp',
+          },
+        ],
+        sectionOrder: { homeSections: [], applicationMenus: [] },
+        itemOrder: { homeSections: [], applicationMenus: [] },
+      }),
+    ],
+    [],
   );
 });
 

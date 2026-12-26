@@ -1925,3 +1925,339 @@ test(
     }
   },
 );
+
+const homeSkillFixtureSource = `
+import React from 'react';
+import { createRoot } from 'react-dom/client';
+import { I18nProvider } from '../../i18n/I18nProvider.tsx';
+import { useAppStore } from '../../store/appStore.ts';
+import { useSurfaceStore } from '../../store/surface.ts';
+import { useToastStore } from '../../store/toastStore.ts';
+import { BottomBar } from '../../shell/BottomBar.tsx';
+import { SpaceExtensionsProvider } from './SpaceExtensionsProvider.tsx';
+import { ExtensionHomeSections } from './ExtensionHomeSections.tsx';
+import { isNewConversationHomeState } from './extensionHome.ts';
+
+const financeExt = {
+  installationId: '77771111-1111-4111-8111-111111111111',
+  id: 'org.example.finance-v7',
+  name: 'Finance V7',
+  description: 'Home card Skill + template',
+  version: '1.0.0',
+  enabled: true,
+  status: 'active',
+  source: 'user',
+  firstInstalledAt: 100,
+  installedAt: 100,
+  hasView: false,
+  commandCount: 2,
+  expertCount: 0,
+  connectorCount: 0,
+};
+
+const financeCatalog = {
+  installationId: financeExt.installationId,
+  extensionId: financeExt.id,
+  extensionName: financeExt.name,
+  extensionVersion: financeExt.version,
+  firstInstalledAt: 100,
+  installedAt: 100,
+  commands: [
+    {
+      id: 'expense-tmpl',
+      title: 'Expense Template',
+      description: 'Insert reimbursement checklist',
+      icon: 'clipboard-list',
+      action: { type: 'composer.insertText', text: 'Reimbursement checklist:\\n' },
+    },
+    {
+      id: 'expense-skill',
+      title: 'Verify Expense Skill',
+      description: 'Run verified expense Skill',
+      icon: 'shield-check',
+      action: {
+        type: 'composer.prepareSkill',
+        target: { kind: 'skill', provider: 'org.example.finance', key: 'expense-query' },
+        text: 'Monthly expense query',
+      },
+    },
+  ],
+  contributes: {
+    composerQuickActions: [],
+    composerMenus: [],
+    commandPalette: [],
+    homeSections: [
+      {
+        id: 'finance-cards',
+        title: 'Finance Tasks',
+        commands: ['expense-tmpl', 'expense-skill'],
+      },
+    ],
+  },
+};
+
+let skillState = {
+  state: 'ready',
+  target: { kind: 'skill', provider: 'org.example.finance', key: 'expense-query' },
+  expiresAt: Date.now() + 60_000,
+};
+const prepareCalls = [];
+const sendCalls = [];
+let sessionCreateCalls = 0;
+
+window.__homeSkillTest = {
+  prepareCalls,
+  sendCalls,
+  getSessionCreateCalls: () => sessionCreateCalls,
+  getToasts: () => useToastStore.getState().toasts.map((item) => item.message),
+  enterWelcomeDraftSession: () => {
+    useAppStore.setState({
+      runtimeConnection: {
+        ...useAppStore.getState().runtimeConnection,
+        runtimeId: 'rt-1',
+        state: 'ready',
+        stale: false,
+      },
+      welcomeDraftSessionId: 'welcome-draft-1',
+      currentSessionId: 'welcome-draft-1',
+    });
+  },
+  setBlockedSkill: () => {
+    skillState = { state: 'blocked' };
+    useAppStore.setState({
+      runtimeConnection: {
+        ...useAppStore.getState().runtimeConnection,
+        runtimeId: 'rt-2',
+        state: 'ready',
+        stale: false,
+      },
+    });
+  },
+};
+
+window.kodaxSpace = {
+  platform: 'win32',
+  on: () => () => {},
+  invoke: async (channel, input) => {
+    if (channel === 'space.extensions.list') return { ok: true, data: { extensions: [financeExt] } };
+    if (channel === 'space.extensions.uiCatalog') return { ok: true, data: { entries: [financeCatalog] } };
+    if (channel === 'space.extensions.skillStatus') {
+      return {
+        ok: true,
+        data: {
+          bindings: [
+            {
+              installationId: financeExt.installationId,
+              commandId: 'expense-skill',
+              status: skillState,
+            },
+          ],
+        },
+      };
+    }
+    if (channel === 'space.extensions.prepareSkill') {
+      prepareCalls.push(input);
+      if (skillState.state !== 'ready') return { ok: true, data: skillState };
+      return {
+        ok: true,
+        data: {
+          state: 'ready',
+          draftId: 'draft-home-1',
+          unsavedSession: false,
+          target: { kind: 'skill', provider: 'org.example.finance', key: 'expense-query' },
+          expiresAt: Date.now() + 60_000,
+          extensionId: financeExt.id,
+          extensionName: financeExt.name,
+          text: 'Monthly expense query',
+        },
+      };
+    }
+    if (channel === 'space.extensions.sendSkill') {
+      sendCalls.push(input);
+      return { ok: true, data: { state: 'accepted', runId: 'run-home-1' } };
+    }
+    if (channel === 'space.extensions.discardSkill') return { ok: true, data: { discarded: true } };
+    if (channel === 'session.create') {
+      sessionCreateCalls += 1;
+      return { ok: false, error: { code: 'ERR_UNEXPECTED', message: 'no create' } };
+    }
+    if (channel === 'partner.components.list') return { ok: true, data: { components: [] } };
+    if (channel === 'session.list') return { ok: true, data: { sessions: [] } };
+    if (channel === 'session.listRunning') return { ok: true, data: { peers: [] } };
+    if (channel === 'slash.discover') return { ok: true, data: { commands: [] } };
+    if (channel === 'project.fileSearch') return { ok: true, data: { paths: [] } };
+    return { ok: false, error: { code: 'ERR_TEST_UNAVAILABLE', message: 'unused' } };
+  },
+};
+
+useSurfaceStore.getState().setSurface('code');
+useAppStore.getState().setProjects([{ path: '/repo', name: 'Repo', lastUsedAt: 1 }]);
+useAppStore.getState().setCurrentProject('/repo');
+
+function Harness() {
+  const currentSessionId = useAppStore((s) => s.currentSessionId);
+  const welcomeDraftSessionId = useAppStore((s) => s.welcomeDraftSessionId);
+  const isHome = isNewConversationHomeState({
+    surface: 'code',
+    currentSessionId,
+    welcomeDraftSessionId,
+  });
+  return (
+    <div style={{ width: '760px' }}>
+      <BottomBar />
+      {isHome && <ExtensionHomeSections surface="code" />}
+    </div>
+  );
+}
+
+createRoot(document.getElementById('root')).render(
+  <I18nProvider>
+    <SpaceExtensionsProvider>
+      <Harness />
+    </SpaceExtensionsProvider>
+  </I18nProvider>,
+);
+`;
+
+test(
+  'browser: visible Skill home cards show live F156 status, prepare & confirm in an existing session, fail closed without session or when blocked, and keep sibling template usable',
+  { skip: !browserPath || darwinCi },
+  async (t) => {
+    const bundled = await build({
+      stdin: {
+        contents: homeSkillFixtureSource,
+        resolveDir: fileURLToPath(new URL('.', import.meta.url)),
+        loader: 'tsx',
+      },
+      bundle: true,
+      write: false,
+      format: 'iife',
+      platform: 'browser',
+      jsx: 'automatic',
+      logLevel: 'silent',
+      define: {
+        'import.meta.glob': '__testAssetGlob',
+        'import.meta.env': '{}',
+        'import.meta.url': '"about:blank"',
+      },
+      banner: { js: 'const __testAssetGlob = () => ({});' },
+      loader: { '.png': 'dataurl', '.svg': 'dataurl', '.css': 'empty' },
+      plugins: [
+        {
+          name: 'vite-asset-environment',
+          setup(builder) {
+            builder.onResolve({ filter: /\?(?:url|inline|worker)$/ }, (args) => ({
+              path: args.path,
+              namespace: 'test-asset',
+            }));
+            builder.onLoad({ filter: /.*/, namespace: 'test-asset' }, (args) => ({
+              contents: args.path.endsWith('?worker')
+                ? 'export default class TestWorker {}'
+                : 'export default "";',
+              loader: 'js',
+            }));
+          },
+        },
+      ],
+    });
+    const browser = await chromium.launch({ executablePath: browserPath, headless: true });
+    t.after(() => browser.close());
+    const page = await browser.newPage({ viewport: { width: 1000, height: 800 }, locale: 'en-US' });
+    page.setDefaultTimeout(5000);
+    try {
+      await page.route('**/*', (route) =>
+        route.fulfill({ body: '<div id="root"></div>', contentType: 'text/html' }),
+      );
+      await page.goto('https://home-skill.test/');
+      await page.evaluate(() => localStorage.setItem('kodax-space.languageMode', 'en-US'));
+      await page.addScriptTag({ content: bundled.outputFiles[0]!.text });
+
+      const skillCard = page.getByTestId(
+        'extension-home-card-org.example.finance-v7:finance-cards-expense-skill',
+      );
+      const tmplCard = page.getByTestId(
+        'extension-home-card-org.example.finance-v7:finance-cards-expense-tmpl',
+      );
+      await skillCard.waitFor();
+
+      // 1. No session yet -> card shows needs-context, clicking fails closed (0 session create, 0 prepare)
+      assert.equal(await skillCard.getAttribute('data-skill-state'), 'needs-context');
+      assert.match((await skillCard.getAttribute('title')) ?? '', /Select a session to check this Skill/);
+      await skillCard.click();
+      assert.equal(
+        await page.evaluate(
+          () => (window as unknown as { __homeSkillTest: { getSessionCreateCalls: () => number } }).__homeSkillTest.getSessionCreateCalls(),
+        ),
+        0,
+      );
+      assert.equal(
+        await page.evaluate(
+          () => (window as unknown as { __homeSkillTest: { prepareCalls: unknown[] } }).__homeSkillTest.prepareCalls.length,
+        ),
+        0,
+      );
+
+      // 2. Existing active session (welcome-draft-1) -> card shows ready, click opens SkillDraftEditor with verified provenance
+      await page.evaluate(() =>
+        (window as unknown as { __homeSkillTest: { enterWelcomeDraftSession: () => void } }).__homeSkillTest.enterWelcomeDraftSession(),
+      );
+      await page
+        .locator(
+          '[data-testid="extension-home-card-org.example.finance-v7:finance-cards-expense-skill"][data-skill-state="ready"]',
+        )
+        .waitFor();
+      assert.match(
+        (await skillCard.getAttribute('title')) ?? '',
+        /Verified Skill · org\.example\.finance \/ expense-query/,
+      );
+      await skillCard.click();
+
+      const argsBox = page.getByRole('textbox', { name: 'Skill parameters' });
+      await argsBox.waitFor();
+      assert.match((await page.getByRole('status').textContent()) ?? '', /Verified Skill · org\.example\.finance \/ expense-query/);
+      // Zero auto-send on click!
+      assert.equal(
+        await page.evaluate(
+          () => (window as unknown as { __homeSkillTest: { sendCalls: unknown[] } }).__homeSkillTest.sendCalls.length,
+        ),
+        0,
+      );
+
+      // Edit literal parameters & explicitly confirm
+      const literal = '/review\n!expense-query  ';
+      await argsBox.fill(literal);
+      await page.getByRole('button', { name: 'Send to Skill' }).click();
+      await argsBox.waitFor({ state: 'hidden' });
+      const sent = await page.evaluate(
+        () => (window as unknown as { __homeSkillTest: { sendCalls: Array<{ text: string }> } }).__homeSkillTest.sendCalls,
+      );
+      assert.equal(sent.length, 1);
+      assert.equal(sent[0]!.text, literal);
+
+      // 3. Blocked Skill fails closed (no fallback to text send), while sibling template card stays fully usable!
+      await page.evaluate(() =>
+        (window as unknown as { __homeSkillTest: { setBlockedSkill: () => void } }).__homeSkillTest.setBlockedSkill(),
+      );
+      await page
+        .locator(
+          '[data-testid="extension-home-card-org.example.finance-v7:finance-cards-expense-skill"][data-skill-state="blocked"]',
+        )
+        .waitFor();
+      await skillCard.click();
+      assert.equal(await argsBox.count(), 0);
+      assert.equal(
+        await page.evaluate(
+          () => (window as unknown as { __homeSkillTest: { sendCalls: unknown[] } }).__homeSkillTest.sendCalls.length,
+        ),
+        1,
+      );
+      await tmplCard.click();
+      assert.equal(
+        (await page.getByTestId('composer-input').innerText()).trim(),
+        'Reimbursement checklist:',
+      );
+    } finally {
+      await page.close();
+    }
+  },
+);

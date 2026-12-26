@@ -15,6 +15,7 @@ import {
 import {
   computeHomeCardColumns,
   DEFAULT_MAX_VISIBLE_HOME_ROWS,
+  isHomeSectionCardVisible,
   projectHomeSections,
   sliceVisibleHomeSections,
   type ProjectedHomeSection,
@@ -52,19 +53,28 @@ function HomeCardButton({
 }: {
   readonly section: ProjectedHomeSection;
   readonly card: ResolvedExtensionCommand;
-  readonly onTrigger: (card: ResolvedExtensionCommand) => void;
+  readonly onTrigger: (section: ProjectedHomeSection, card: ResolvedExtensionCommand) => void;
 }): JSX.Element {
   const { t } = useI18n();
+  const skills = useSkillStatus();
   const isSkill = card.action.type === 'composer.prepareSkill';
+  const skillStatus = isSkill ? skills.status(card) : null;
+  const skillDetail = isSkill ? skills.detail(card) : null;
+  const skillReady = skillStatus?.state === 'ready';
   return (
     <button
       type="button"
       data-testid={`extension-home-card-${section.qualifiedId}-${card.commandId}`}
       data-extension-id={card.extensionId}
       data-command-id={card.commandId}
-      title={`${card.description ?? card.title} (${card.extensionName})`}
-      aria-description={isSkill ? t('extensions.skill.needs-context') : undefined}
-      onClick={() => onTrigger(card)}
+      data-skill-state={skillStatus?.state}
+      title={
+        isSkill
+          ? `${skillDetail} (${card.extensionName})`
+          : `${card.description ?? card.title} (${card.extensionName})`
+      }
+      aria-description={isSkill ? (skillDetail ?? undefined) : undefined}
+      onClick={() => onTrigger(section, card)}
       className="flex min-w-0 flex-col justify-between rounded-xl border border-border-default bg-surface p-3.5 text-left transition-colors hover:border-accent-border hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-border"
     >
       <div className="min-w-0">
@@ -79,8 +89,11 @@ function HomeCardButton({
       <div className="mt-2.5 flex items-center justify-between gap-2 text-[11px] text-fg-secondary">
         <span className="truncate">{card.extensionName}</span>
         {isSkill && (
-          <span className="shrink-0 text-[10px] text-fg-muted">
-            {t('extensions.skillUnavailable')}
+          <span
+            data-testid={`extension-home-card-skill-status-${section.qualifiedId}-${card.commandId}`}
+            className={`shrink-0 text-[10px] ${skillReady ? 'text-accent-ink' : 'text-fg-muted'}`}
+          >
+            {t(skillReady ? 'extensions.skillReady' : 'extensions.skillUnavailable')}
           </span>
         )}
       </div>
@@ -97,7 +110,7 @@ function HomeSectionGroup({
   readonly section: ProjectedHomeSection;
   readonly columns: 1 | 2 | 3;
   readonly idPrefix: string;
-  readonly onTrigger: (card: ResolvedExtensionCommand) => void;
+  readonly onTrigger: (section: ProjectedHomeSection, card: ResolvedExtensionCommand) => void;
 }): JSX.Element {
   const headingId = `${idPrefix}-${section.installationId}-${section.sectionId}`;
   return (
@@ -199,15 +212,30 @@ export function ExtensionHomeSections({
 
   if (!projection.hasAny) return null;
 
-  const handleCardTrigger = (card: ResolvedExtensionCommand): void => {
-    const liveSurfacePrefs = extensionsRef.current?.homePrefs.getSnapshot().prefs[surface];
-    if (liveSurfacePrefs?.minimalMode) {
+  const handleCardTrigger = (
+    section: ProjectedHomeSection,
+    card: ResolvedExtensionCommand,
+  ): void => {
+    const liveCatalog =
+      extensionsRef.current?.catalog.getSnapshot() ?? { uiCatalog: catalogRef.current };
+    const liveSurfacePrefs = extensionsRef.current?.homePrefs.getSnapshot().prefs[surface] ?? null;
+    if (
+      liveSurfacePrefs?.minimalMode ||
+      !isHomeSectionCardVisible(
+        liveCatalog.uiCatalog,
+        card.installationId,
+        card.installedAt,
+        section.sectionId,
+        card.commandId,
+        surface,
+        liveSurfacePrefs,
+      )
+    ) {
       pushToast(t('extensions.quickActionUnavailable'), 'warning', 3500);
       return;
     }
     dispatchExtensionCommand({
-      getCatalog: () =>
-        extensionsRef.current?.catalog.getSnapshot() ?? { uiCatalog: catalogRef.current },
+      getCatalog: () => liveCatalog,
       ref: toExtensionCommandRef(card, surface, 'homeSections'),
       onInsertTemplate: (text) => {
         if (!requestInsertDraftTemplate(text)) {
@@ -215,12 +243,12 @@ export function ExtensionHomeSections({
         }
       },
       onPrepareSkill: (resolved) => {
-        // T2 fail-closed: Skill preparation from home cards lands in T8/T9; never silently send text or create a session.
-        const detail =
-          skills.status(resolved).state !== 'ready'
-            ? skills.detail(resolved)
-            : t('extensions.skill.needs-context');
-        pushToast(detail, 'warning', 3500);
+        if (skills.scope === null) {
+          // No active session yet (T9 adds "Create & Verify"): fail closed with zero session creation.
+          pushToast(t('extensions.skill.needs-context'), 'warning', 3500);
+          return;
+        }
+        skills.prepare(resolved);
       },
       onUnavailable: () => pushToast(t('extensions.quickActionUnavailable'), 'warning', 3500),
     });

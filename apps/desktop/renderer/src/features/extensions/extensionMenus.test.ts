@@ -313,6 +313,44 @@ test('ExtensionTitlebarMenu omits on macOS and empty catalog, renders on non-mac
   assert.match(winHtml, /Group 01/);
   assert.match(winHtml, /Command 01/);
 
+  // Skill menu item renders live status attributes and accessible description
+  const skillEntry = makeEntry(3, {
+    commands: [
+      {
+        id: 'expense-skill',
+        title: 'Expense Skill',
+        action: {
+          type: 'composer.prepareSkill',
+          target: { kind: 'skill', provider: 'org.finance', key: 'expense' },
+          text: 'Check expense',
+        },
+      },
+    ],
+    contributes: {
+      composerQuickActions: [],
+      composerMenus: [],
+      commandPalette: [],
+      applicationMenus: [{ id: 'grp-03', title: 'Finance', commands: ['expense-skill'] }],
+    },
+  });
+  const skillWinHtml = renderToStaticMarkup(
+    createElement(
+      I18nProvider,
+      null,
+      createElement(ExtensionTitlebarMenu, {
+        isMac: false,
+        uiCatalog: [skillEntry],
+        surface: 'code',
+        eligible: true,
+        open: true,
+        onOpenChange: () => undefined,
+        onSelectCommand: () => undefined,
+      }),
+    ),
+  );
+  assert.match(skillWinHtml, /data-skill-state="unsupported"/);
+  assert.match(skillWinHtml, /aria-description=/);
+
   // Preview helper returns read-only groups & commands for Settings
   const previews = projectExtensionMenuPreviews(entries);
   assert.equal(previews.get(entries[0]!.installationId)?.length, 1);
@@ -532,15 +570,19 @@ test(
       format: 'iife',
       write: false,
       jsx: 'automatic',
-      define: { 'process.env.NODE_ENV': '"test"' },
+      define: { 'process.env.NODE_ENV': '"test"', 'import.meta.env': '{}' },
     });
 
     const browser = await chromium.launch({ executablePath: browserPath, headless: true });
     t.after(() => browser.close());
     const page = await browser.newPage({ viewport: { width: 900, height: 640 } });
-    await page.setContent(
-      '<!doctype html><html><body><div id="root"></div></body></html>',
+    await page.route('**/*', (route) =>
+      route.fulfill({
+        body: '<!doctype html><html><body><div id="root"></div></body></html>',
+        contentType: 'text/html',
+      }),
     );
+    await page.goto('https://titlebar-menu.test/');
     await page.addScriptTag({ content: bundled.outputFiles[0]!.text });
 
     const trigger = page.getByTestId('titlebar-extensions-menu-trigger');
@@ -632,7 +674,7 @@ test(
         updates,
         inserted,
         fireDispatch: (payload) => dispatchListener && dispatchListener(payload),
-        getToasts: () => useToastStore.getState().toasts.map((x) => x.text),
+        getToasts: () => useToastStore.getState().toasts.map((x) => x.message),
       };
 
       window.kodaxSpace = {
@@ -850,5 +892,338 @@ test(
     );
     assert.equal(afterModal.eligible, false);
     assert.equal(afterModal.insertedCount, 1);
+  },
+);
+
+test(
+  'browser: application menu bridge and ExtensionTitlebarMenu prepare verified F156 Skills in existing sessions, fail closed without session or when blocked, and keep sibling templates usable',
+  { skip: !browserPath || darwinCi },
+  async (t) => {
+    const entry = makeEntry(1, {
+      extensionId: 'org.example.finance-v7',
+      extensionName: 'Finance V7',
+      commands: [
+        {
+          id: 'expense-tmpl',
+          title: 'Expense Template',
+          action: { type: 'composer.insertText', text: 'Reimbursement template\n' },
+        },
+        {
+          id: 'expense-skill',
+          title: 'Expense Query Skill',
+          action: {
+            type: 'composer.prepareSkill',
+            target: { kind: 'skill', provider: 'org.example.finance', key: 'expense-query' },
+            text: 'Check monthly expenses',
+          },
+        },
+      ],
+      contributes: {
+        composerQuickActions: [],
+        composerMenus: [],
+        commandPalette: [],
+        applicationMenus: [
+          { id: 'finance', title: 'Finance', commands: ['expense-tmpl', 'expense-skill'] },
+        ],
+      },
+    });
+
+    const entryCode = `
+      import React, { useEffect, useState } from 'react';
+      import { createRoot } from 'react-dom/client';
+      import { I18nProvider } from ${JSON.stringify(fileURLToPath(new URL('../../i18n/I18nProvider.tsx', import.meta.url)))};
+      import { useAppStore } from ${JSON.stringify(fileURLToPath(new URL('../../store/appStore.ts', import.meta.url)))};
+      import { useSurfaceStore } from ${JSON.stringify(fileURLToPath(new URL('../../store/surface.ts', import.meta.url)))};
+      import { useToastStore } from ${JSON.stringify(fileURLToPath(new URL('../../store/toastStore.ts', import.meta.url)))};
+      import {
+        registerDraftTemplateReceiver,
+        registerSkillReceiver,
+      } from ${JSON.stringify(fileURLToPath(new URL('../../shell/inputBridge.ts', import.meta.url)))};
+      import { SkillStatusProvider } from ${JSON.stringify(fileURLToPath(new URL('./SkillStatusProvider.tsx', import.meta.url)))};
+      import { ExtensionTitlebarMenu } from ${JSON.stringify(fileURLToPath(new URL('./ExtensionTitlebarMenu.tsx', import.meta.url)))};
+      import { useExtensionMenuBridge } from ${JSON.stringify(fileURLToPath(new URL('./useExtensionMenuBridge.ts', import.meta.url)))};
+
+      const entry = ${JSON.stringify(entry)};
+      const updates = [];
+      const inserted = [];
+      const prepared = [];
+      let dispatchListener = null;
+      let skillStatus = {
+        state: 'ready',
+        target: { kind: 'skill', provider: 'org.example.finance', key: 'expense-query' },
+        expiresAt: Date.now() + 60_000,
+      };
+
+      const snapshot = {
+        extensions: [],
+        uiCatalog: [entry],
+        loading: false,
+        error: null,
+        generation: 1,
+      };
+      const fakeCatalog = { getSnapshot: () => snapshot };
+
+      useSurfaceStore.getState().setSurface('code');
+      useAppStore.setState({
+        currentProjectPath: '/repo',
+        currentSessionId: 'sess-existing-1',
+        runtimeConnection: {
+          ...useAppStore.getState().runtimeConnection,
+          runtimeId: 'rt-menu-1',
+          state: 'ready',
+          stale: false,
+        },
+      });
+
+      window.__menuSkillTest = {
+        updates,
+        inserted,
+        prepared,
+        fireNativeDispatch: (payload) => dispatchListener && dispatchListener(payload),
+        getToasts: () => useToastStore.getState().toasts.map((x) => x.message),
+        clearSession: () => useAppStore.setState({ currentSessionId: null }),
+        restoreSessionWithUnsupported: () => {
+          skillStatus = { state: 'unsupported' };
+          useAppStore.setState({
+            currentSessionId: 'sess-existing-1',
+            runtimeConnection: {
+              ...useAppStore.getState().runtimeConnection,
+              runtimeId: 'rt-menu-2',
+              state: 'ready',
+              stale: false,
+            },
+          });
+        },
+      };
+
+      window.kodaxSpace = {
+        platform: 'win32',
+        invoke: async (channel, input) => {
+          if (channel === 'extension.menuContext.update') {
+            updates.push(input);
+            return { ok: true, data: { accepted: true, menuRevision: updates.length } };
+          }
+          return { ok: false, error: { code: 'ERR_TEST_UNAVAILABLE', message: 'unused' } };
+        },
+        on: (channel, listener) => {
+          if (channel === 'extension.menuDispatch') dispatchListener = listener;
+          return () => {
+            if (dispatchListener === listener) dispatchListener = null;
+          };
+        },
+      };
+
+      async function checkSkills() {
+        return {
+          bindings: [
+            {
+              installationId: entry.installationId,
+              commandId: 'expense-skill',
+              status: skillStatus,
+            },
+          ],
+        };
+      }
+
+      function Harness() {
+        const sessionId = useAppStore((s) => s.currentSessionId);
+        const [open, setOpen] = useState(false);
+
+        useEffect(() => registerDraftTemplateReceiver((text) => inserted.push(text)), []);
+        useEffect(
+          () =>
+            registerSkillReceiver((installationId, commandId) =>
+              prepared.push({ installationId, commandId }),
+            ),
+          [],
+        );
+
+        const { eligible, dispatchTitlebarCommand } = useExtensionMenuBridge({
+          catalog: fakeCatalog,
+          surface: 'code',
+          sessionId,
+          projectRoot: '/repo',
+          eligibility: {
+            settingsOpen: false,
+            automationsOpen: false,
+            visibleExtensionOpen: false,
+            connectorDialogOpen: false,
+            wikiPopoutOpen: false,
+            rightSidebarWorkspaceMode: false,
+            commandPaletteOpen: false,
+            helpOverlayOpen: false,
+            permissionModalOpen: false,
+            confirmDialogOpen: false,
+            proposalDialogOpen: false,
+          },
+        });
+
+        return React.createElement(ExtensionTitlebarMenu, {
+          isMac: false,
+          uiCatalog: [entry],
+          surface: 'code',
+          eligible,
+          open,
+          onOpenChange: setOpen,
+          onSelectCommand: dispatchTitlebarCommand,
+        });
+      }
+
+      createRoot(document.getElementById('root')).render(
+        React.createElement(
+          I18nProvider,
+          null,
+          React.createElement(
+            SkillStatusProvider,
+            { snapshot, check: checkSkills },
+            React.createElement(Harness),
+          ),
+        ),
+      );
+    `;
+
+    const bundled = await build({
+      stdin: {
+        contents: entryCode,
+        resolveDir: fileURLToPath(new URL('.', import.meta.url)),
+        loader: 'tsx',
+      },
+      bundle: true,
+      format: 'iife',
+      write: false,
+      jsx: 'automatic',
+      define: { 'process.env.NODE_ENV': '"test"', 'import.meta.env': '{}' },
+    });
+
+    const browser = await chromium.launch({ executablePath: browserPath, headless: true });
+    t.after(() => browser.close());
+    const page = await browser.newPage({ viewport: { width: 900, height: 640 }, locale: 'en-US' });
+    page.setDefaultTimeout(5000);
+    await page.route('**/*', (route) =>
+      route.fulfill({
+        body: '<!doctype html><html><body><div id="root"></div></body></html>',
+        contentType: 'text/html',
+      }),
+    );
+    await page.goto('https://menu-skill.test/');
+    await page.evaluate(() => localStorage.setItem('kodax-space.languageMode', 'en-US'));
+    await page.addScriptTag({ content: bundled.outputFiles[0]!.text });
+
+    // 1. Open non-macOS titlebar menu -> Skill item displays live Ready state and prepares Skill
+    const trigger = page.getByTestId('titlebar-extensions-menu-trigger');
+    await trigger.click();
+    const skillItem = page.getByTestId(
+      'titlebar-extension-cmd-org.example.finance-v7-expense-skill',
+    );
+    await skillItem.waitFor({ state: 'visible' });
+    await page
+      .locator(
+        '[data-testid="titlebar-extension-cmd-org.example.finance-v7-expense-skill"][data-skill-state="ready"]',
+      )
+      .waitFor();
+    assert.match(
+      (await skillItem.getAttribute('title')) ?? '',
+      /Verified Skill · org\.example\.finance \/ expense-query/,
+    );
+    await skillItem.click();
+
+    const afterTitlebar = await page.evaluate(() => {
+      const api = (window as unknown as {
+        __menuSkillTest: {
+          prepared: Array<{ installationId: string; commandId: string }>;
+          inserted: string[];
+          updates: Array<{ contextGeneration: number }>;
+        };
+      }).__menuSkillTest;
+      return {
+        prepared: [...api.prepared],
+        inserted: [...api.inserted],
+        gen: api.updates[api.updates.length - 1]!.contextGeneration,
+      };
+    });
+    assert.deepEqual(afterTitlebar.prepared, [
+      { installationId: entry.installationId, commandId: 'expense-skill' },
+    ]);
+    assert.deepEqual(afterTitlebar.inserted, []);
+
+    // 2. Native macOS extension.menuDispatch also prepares the verified Skill (once-only)
+    const afterNative = await page.evaluate(
+      ({ gen, instId, instAt }) => {
+        const api = (window as unknown as {
+          __menuSkillTest: {
+            fireNativeDispatch: (p: unknown) => void;
+            prepared: Array<{ installationId: string; commandId: string }>;
+            inserted: string[];
+          };
+        }).__menuSkillTest;
+        const payload = {
+          dispatchId: 'aaaa1111-1111-4111-8111-111111111111',
+          menuRevision: 1,
+          installationId: instId,
+          installedAt: instAt,
+          commandId: 'expense-skill',
+          expectedContextGeneration: gen,
+          expectedSurface: 'code',
+          expectedSessionId: 'sess-existing-1',
+        };
+        api.fireNativeDispatch(payload);
+        api.fireNativeDispatch(payload); // replay ignored
+        return { prepared: [...api.prepared], inserted: [...api.inserted] };
+      },
+      { gen: afterTitlebar.gen, instId: entry.installationId, instAt: entry.installedAt },
+    );
+    assert.equal(afterNative.prepared.length, 2);
+    assert.deepEqual(afterNative.inserted, []);
+
+    // 3. No active session -> Skill fails closed with needs-context (zero prepare, zero insert)
+    await page.evaluate(() =>
+      (window as unknown as { __menuSkillTest: { clearSession: () => void } }).__menuSkillTest.clearSession(),
+    );
+    await trigger.click();
+    await page
+      .locator(
+        '[data-testid="titlebar-extension-cmd-org.example.finance-v7-expense-skill"][data-skill-state="needs-context"]',
+      )
+      .waitFor();
+    await skillItem.click();
+    const afterNoSession = await page.evaluate(() => {
+      const api = (window as unknown as {
+        __menuSkillTest: { prepared: unknown[]; inserted: string[]; getToasts: () => string[] };
+      }).__menuSkillTest;
+      return {
+        preparedCount: api.prepared.length,
+        insertedCount: api.inserted.length,
+        toasts: api.getToasts(),
+      };
+    });
+    assert.equal(afterNoSession.preparedCount, 2);
+    assert.equal(afterNoSession.insertedCount, 0);
+    assert.ok(afterNoSession.toasts.some((msg) => /Select a session/.test(msg)));
+
+    // 4. Unsupported Skill fails closed, while sibling template in same menu still inserts text
+    await page.evaluate(() =>
+      (window as unknown as {
+        __menuSkillTest: { restoreSessionWithUnsupported: () => void };
+      }).__menuSkillTest.restoreSessionWithUnsupported(),
+    );
+    await trigger.click();
+    await page
+      .locator(
+        '[data-testid="titlebar-extension-cmd-org.example.finance-v7-expense-skill"][data-skill-state="unsupported"]',
+      )
+      .waitFor();
+    await skillItem.click();
+    await trigger.click();
+    await page
+      .getByTestId('titlebar-extension-cmd-org.example.finance-v7-expense-tmpl')
+      .click();
+    const afterUnsupported = await page.evaluate(() => {
+      const api = (window as unknown as {
+        __menuSkillTest: { prepared: unknown[]; inserted: string[] };
+      }).__menuSkillTest;
+      return { preparedCount: api.prepared.length, inserted: [...api.inserted] };
+    });
+    assert.equal(afterUnsupported.preparedCount, 2);
+    assert.deepEqual(afterUnsupported.inserted, ['Reimbursement template\n']);
   },
 );

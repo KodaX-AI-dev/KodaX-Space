@@ -592,3 +592,228 @@ test('only the scoped session can inspect active, applicable commands and see ve
     },
   );
 });
+
+test('v7 homeSections and applicationMenus Skill commands resolve with surface intersection and preserve receipts after disable or uninstall', async (t) => {
+  const projectRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'space-v7-skill-'));
+  const codeSession = kodaxHost.createSession({ projectRoot, provider: 'test', model: 'test' });
+  const partnerSession = kodaxHost.createSession({
+    projectRoot,
+    provider: 'test',
+    model: 'test',
+    surface: 'partner',
+  });
+  const codeScope = { projectRoot, sessionId: codeSession.sessionId, surface: 'code' as const };
+  const partnerScope = {
+    projectRoot,
+    sessionId: partnerSession.sessionId,
+    surface: 'partner' as const,
+  };
+  setSessionStoreImpl({
+    listSessions: async () => [],
+    loadSession: async () => null,
+    deleteSession: async () => ({ ok: true }),
+    watchSessions: () => ({ close() {} }),
+  });
+  const sender = Object.assign(new EventEmitter(), {
+    id: 754,
+    mainFrame: { url: 'app://space/index.html' },
+    isDestroyed: () => false,
+  }) as WebContents;
+  setRendererTarget(() => sender);
+  t.after(async () => {
+    setRendererTarget(() => null);
+    setSessionStoreImpl(null);
+    await kodaxHost.disposeAll();
+    await fs.rm(projectRoot, { recursive: true, force: true });
+  });
+
+  const store = new SpaceExtensionStore(path.join(projectRoot, 'ext'));
+  const archive = path.join(projectRoot, 'v7-finance.space-extension');
+  const id = 'org.finance.v7-home-menu';
+  const v7Manifest = {
+    formatVersion: 1,
+    hostApiVersion: 7,
+    id,
+    name: 'Finance V7',
+    version: '1.0.0',
+    requiredHostCapabilities: [
+      'spaceUiQuickActionsV1',
+      'spaceHomeV1',
+      'spaceApplicationMenuV1',
+      'spaceSkillDraftV1',
+    ],
+    commands: [
+      {
+        id: 'tmpl-note',
+        title: 'Insert Expense Note',
+        action: { type: 'composer.insertText', text: 'Expense summary:\n' },
+      },
+      {
+        id: 'home-code-skill',
+        title: 'Home Code Skill',
+        surfaces: ['code'],
+        action: { type: 'composer.prepareSkill', text: 'audit code', target },
+      },
+      {
+        id: 'menu-both-skill',
+        title: 'Menu Both Skill',
+        action: { type: 'composer.prepareSkill', text: 'audit both', target },
+      },
+      {
+        id: 'partner-card-skill',
+        title: 'Partner Card Skill',
+        surfaces: ['partner'],
+        action: { type: 'composer.prepareSkill', text: 'audit partner', target },
+      },
+      {
+        id: 'section-surface-mismatch',
+        title: 'Section Restricted Skill',
+        action: { type: 'composer.prepareSkill', text: 'partner section only', target },
+      },
+    ],
+    contributes: {
+      homeSections: [
+        {
+          id: 'code-cards',
+          title: 'Code Cards',
+          surfaces: ['code'],
+          commands: ['tmpl-note', 'home-code-skill'],
+        },
+        {
+          id: 'partner-cards',
+          title: 'Partner Cards',
+          surfaces: ['partner'],
+          commands: ['partner-card-skill', 'section-surface-mismatch'],
+        },
+      ],
+      applicationMenus: [
+        {
+          id: 'finance-menu',
+          title: 'Finance',
+          commands: ['tmpl-note', 'menu-both-skill'],
+        },
+      ],
+    },
+  };
+  const zip = new JSZip().file('manifest.json', JSON.stringify(v7Manifest));
+  await fs.writeFile(archive, await zip.generateAsync({ type: 'nodebuffer' }));
+  const installed = await store.install(archive);
+  assert.ok('extension' in installed);
+  assert.equal(installed.extension.skillBindings?.length, 1);
+  assert.deepEqual(installed.extension.skillBindings?.[0]?.commandIds, [
+    'home-code-skill',
+    'menu-both-skill',
+    'partner-card-skill',
+    'section-surface-mismatch',
+  ]);
+  await store.setEnabled(id, true);
+
+  const handlers = new Map<
+    string,
+    (input: unknown, event: IpcMainInvokeEvent) => Promise<unknown>
+  >();
+  const connection = {};
+  registerSpaceExtensionChannels(
+    ((channel: string, handler: (input: unknown, event: IpcMainInvokeEvent) => Promise<unknown>) =>
+      handlers.set(channel, handler)) as never,
+    {
+      store,
+      skillHost: {
+        connection,
+        submit: async () => assert.fail('submit must not run during status/prepare'),
+        resolve: async () => ready,
+      },
+    },
+  );
+  const event = { sender, senderFrame: sender.mainFrame } as IpcMainInvokeEvent;
+  const skillStatus = handlers.get(spaceExtensionsSkillStatusChannel.name)!;
+  const prepare = handlers.get(spaceExtensionsPrepareSkillChannel.name)!;
+  const send = handlers.get(spaceExtensionsSendSkillChannel.name)!;
+  const recover = handlers.get('space.extensions.recoverSkill')!;
+
+  // Code surface sees only home-code-skill + menu-both-skill (not partner-only or template)
+  const codeStatus = spaceExtensionsSkillStatusChannel.output.parse(
+    await skillStatus(codeScope, event),
+  );
+  assert.deepEqual(
+    codeStatus.bindings.map((b) => b.commandId),
+    ['home-code-skill', 'menu-both-skill'],
+  );
+
+  // Partner surface sees menu-both-skill + partner-card-skill + section-surface-mismatch
+  const partnerStatus = spaceExtensionsSkillStatusChannel.output.parse(
+    await skillStatus(partnerScope, event),
+  );
+  assert.deepEqual(
+    partnerStatus.bindings.map((b) => b.commandId),
+    ['menu-both-skill', 'partner-card-skill', 'section-surface-mismatch'],
+  );
+
+  // Prepare succeeds for v7 homeSections & applicationMenus commands on matching surface
+  const instId = installed.extension.installationId;
+  const codeHomeDraft = spaceExtensionsPrepareSkillChannel.output.parse(
+    await prepare({ ...codeScope, installationId: instId, commandId: 'home-code-skill' }, event),
+  );
+  assert.equal(codeHomeDraft.state, 'ready');
+  assert.equal(codeHomeDraft.extensionId, id);
+  assert.equal(codeHomeDraft.text, 'audit code');
+
+  const codeMenuDraft = spaceExtensionsPrepareSkillChannel.output.parse(
+    await prepare({ ...codeScope, installationId: instId, commandId: 'menu-both-skill' }, event),
+  );
+  assert.equal(codeMenuDraft.state, 'ready');
+  assert.equal(codeMenuDraft.text, 'audit both');
+
+  // Surface-mismatched commands fail closed with unavailable
+  assert.deepEqual(
+    await prepare({ ...codeScope, installationId: instId, commandId: 'partner-card-skill' }, event),
+    { state: 'unavailable' },
+  );
+  assert.deepEqual(
+    await prepare(
+      { ...codeScope, installationId: instId, commandId: 'section-surface-mismatch' },
+      event,
+    ),
+    { state: 'unavailable' },
+  );
+  // Template command is never accepted by prepareSkill
+  assert.deepEqual(
+    await prepare({ ...codeScope, installationId: instId, commandId: 'tmpl-note' }, event),
+    { state: 'unavailable' },
+  );
+
+  // Record a pending/accepted receipt for this session, then disable & uninstall the v7 pack:
+  // 1) Unsubmitted prepared draft is revoked as stale (zero fallback)
+  // 2) Previously recorded F156 receipt remains intact and queryable in the original session (US24)
+  const opId = crypto.randomUUID();
+  assert.deepEqual(
+    await reserveSkillOperation({ ...codeScope, operationId: opId }, 'v7-op-fp'),
+    { state: 'unknown' },
+  );
+  const { client } = receiptClient(codeSession.sessionId, opId);
+  t.mock.method(runtimeHostAdapter, 'readyClient', () => client);
+
+  await store.setEnabled(id, false);
+  assert.deepEqual(
+    await send(
+      {
+        ...codeScope,
+        draftId: codeMenuDraft.draftId,
+        text: 'audit both',
+        operationId: crypto.randomUUID(),
+      },
+      event,
+    ),
+    { state: 'rejected', reason: 'stale' },
+  );
+  assert.deepEqual(await recover({ ...codeScope, operationId: opId }, event), {
+    state: 'accepted',
+    runId: 'run_1',
+  });
+
+  await store.uninstall(id);
+  assert.deepEqual(await recover({ ...codeScope, operationId: opId }, event), {
+    state: 'accepted',
+    runId: 'run_1',
+  });
+});

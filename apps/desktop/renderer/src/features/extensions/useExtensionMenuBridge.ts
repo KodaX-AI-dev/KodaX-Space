@@ -10,6 +10,7 @@ import { requestInsertDraftTemplate } from '../../shell/inputBridge.js';
 import { NEW_CONVERSATION_EVENT } from '../../store/newConversation.js';
 import { pushToast } from '../../store/toastStore.js';
 import type { ExtensionCatalog } from './extensionCatalog.js';
+import { useSkillStatus } from './SkillStatusProvider.js';
 import {
   ExtensionMenuDispatchGuard,
   computeExtensionMenuEligibility,
@@ -131,6 +132,9 @@ export function useExtensionMenuBridge(
   catalogRef.current = catalog;
   const getSurfacePrefsRef = useRef(getSurfacePrefs);
   getSurfacePrefsRef.current = getSurfacePrefs;
+  const skills = useSkillStatus();
+  const skillsRef = useRef(skills);
+  skillsRef.current = skills;
 
   const consumePayload = useCallback((payload: ExtensionMenuDispatchPayloadT): void => {
     const guard = guardRef.current;
@@ -140,8 +144,12 @@ export function useExtensionMenuBridge(
       getCatalog: () => catalogRef.current.getSnapshot(),
       getSurfacePrefs: () => getSurfacePrefsRef.current?.(liveTargetRef.current.surface),
       onInsertTemplate: (text) => requestInsertDraftTemplate(text),
-      onSkillUnavailable: () => {
-        pushToast(tRef.current('extensions.menu.skillPendingNotice'), 'warning', 3500);
+      onPrepareSkill: (command) => {
+        if (!liveTargetRef.current.sessionId) {
+          pushToast(tRef.current('extensions.skill.needs-context'), 'warning', 3500);
+          return;
+        }
+        skillsRef.current.prepare(command);
       },
       onRejected: (reason) => {
         if (reason === 'insert-failed' || reason === 'ineligible-target') {

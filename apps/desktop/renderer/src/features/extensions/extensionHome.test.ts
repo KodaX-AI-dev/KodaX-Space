@@ -9,6 +9,7 @@ import {
 import {
   computeHomeCardColumns,
   DEFAULT_MAX_VISIBLE_FEATURED_ROWS,
+  isHomeSectionCardVisible,
   isNewConversationHomeState,
   projectHomeLayoutOptions,
   projectHomeSections,
@@ -769,4 +770,114 @@ test('projectHomeSections and resolveHomeComposition enforce minimalMode > hidde
   assert.equal(minimalComp.featuredSection, null);
   assert.deepEqual(minimalComp.sharedSections, []);
   assert.equal(minimalComp.showBuiltIn, true);
+});
+
+test('isHomeSectionCardVisible checks active catalog, surface intersection, minimalMode, and hidden sections/cards', () => {
+  const basePrefs = {
+    surface: 'partner' as const,
+    revision: 1,
+    selectedHomeLayout: null,
+    minimalMode: false,
+    hiddenEntries: [],
+    sectionOrder: { homeSections: [], applicationMenus: [] },
+    itemOrder: { homeSections: [], applicationMenus: [] },
+  };
+  assert.equal(
+    isHomeSectionCardVisible(
+      [salesV7],
+      salesV7.installationId,
+      salesV7.installedAt,
+      'leads',
+      'partner-pitch',
+      'partner',
+      basePrefs,
+    ),
+    true,
+  );
+  // Surface mismatch rejected
+  assert.equal(
+    isHomeSectionCardVisible(
+      [salesV7],
+      salesV7.installationId,
+      salesV7.installedAt,
+      'leads',
+      'partner-pitch',
+      'code',
+      basePrefs,
+    ),
+    false,
+  );
+  // Stale installedAt rejected
+  assert.equal(
+    isHomeSectionCardVisible(
+      [salesV7],
+      salesV7.installationId,
+      salesV7.installedAt + 1,
+      'leads',
+      'partner-pitch',
+      'partner',
+      basePrefs,
+    ),
+    false,
+  );
+  // minimalMode rejected
+  assert.equal(
+    isHomeSectionCardVisible(
+      [salesV7],
+      salesV7.installationId,
+      salesV7.installedAt,
+      'leads',
+      'partner-pitch',
+      'partner',
+      { ...basePrefs, minimalMode: true },
+    ),
+    false,
+  );
+  // Hidden card rejected
+  assert.equal(
+    isHomeSectionCardVisible(
+      [salesV7],
+      salesV7.installationId,
+      salesV7.installedAt,
+      'leads',
+      'partner-pitch',
+      'partner',
+      {
+        ...basePrefs,
+        hiddenEntries: [
+          {
+            placement: 'homeSections',
+            installationId: salesV7.installationId,
+            contributionKind: 'card',
+            localId: 'leads',
+            commandId: 'partner-pitch',
+          },
+        ],
+      },
+    ),
+    false,
+  );
+  // Hidden section rejected
+  assert.equal(
+    isHomeSectionCardVisible(
+      [salesV7],
+      salesV7.installationId,
+      salesV7.installedAt,
+      'leads',
+      'partner-pitch',
+      'partner',
+      {
+        ...basePrefs,
+        hiddenEntries: [
+          {
+            placement: 'homeSections',
+            installationId: salesV7.installationId,
+            contributionKind: 'section',
+            localId: 'leads',
+          },
+        ],
+      },
+    ),
+    false,
+  );
 });

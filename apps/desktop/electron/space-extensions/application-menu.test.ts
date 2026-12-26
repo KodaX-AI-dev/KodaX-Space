@@ -709,3 +709,86 @@ test('ExtensionApplicationMenuController respects minimalMode, hiddenEntries, cu
   assert.equal(minimalRes.dispatched, false);
   assert.equal(dispatched.length, 1);
 });
+
+test('ExtensionApplicationMenuController dispatches controlled extension.menuDispatch for v7 composer.prepareSkill without executing directly', async () => {
+  const dispatched: Array<{ channel: string; payload: ExtensionMenuDispatchPayloadT }> = [];
+  const mainTarget: DispatchTargetWebContents = {
+    id: 501,
+    isDestroyed: () => false,
+    mainFrame: {
+      send: (channel, payload) => {
+        dispatched.push({ channel, payload: payload as ExtensionMenuDispatchPayloadT });
+      },
+    },
+    send: () => {
+      assert.fail('must use mainFrame.send');
+    },
+  };
+
+  const skillEntry = makeMenuEntry(1, {
+    extensionId: 'org.example.finance',
+    extensionName: 'Finance Helper',
+    commands: [
+      {
+        id: 'expense-skill',
+        title: 'Expense Query Skill',
+        action: {
+          type: 'composer.prepareSkill',
+          target: { kind: 'skill', provider: 'org.example.finance', key: 'expense-query' },
+          text: 'Check monthly expense',
+        },
+      },
+    ],
+    contributes: {
+      composerQuickActions: [],
+      composerMenus: [],
+      commandPalette: [],
+      applicationMenus: [
+        {
+          id: 'finance',
+          title: 'Finance',
+          commands: ['expense-skill'],
+        },
+      ],
+    },
+  });
+
+  let lastTemplate: MenuItemConstructorOptions[] = [];
+  const controller = new ExtensionApplicationMenuController({
+    platform: 'darwin',
+    getAppName: () => 'KodaX Space',
+    getLocale: () => 'en-US',
+    getFocusedWebContents: () => mainTarget,
+    listUiCatalog: async () => [skillEntry],
+    applyMenuTemplate: (tpl) => {
+      lastTemplate = tpl;
+    },
+  });
+
+  controller.registry.registerMainWindow(501);
+  controller.handleFocusChange(501);
+  controller.handleContextUpdate(501, {
+    contextGeneration: 3,
+    surface: 'partner',
+    eligible: true,
+    sessionId: 'partner-sess-42',
+    projectRoot: '/workspace/finance',
+  });
+  await controller.refreshCatalog();
+
+  const items = collectAllMenuItems(lastTemplate);
+  const skillMenuItem = items.find((item) => item.label === 'Expense Query Skill');
+  assert.ok(skillMenuItem && typeof skillMenuItem.click === 'function');
+  assert.equal(skillMenuItem.enabled, true);
+
+  skillMenuItem.click({} as never, undefined, {} as never);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  assert.equal(dispatched.length, 1);
+  assert.equal(dispatched[0]!.channel, 'extension.menuDispatch');
+  assert.equal(dispatched[0]!.payload.installationId, skillEntry.installationId);
+  assert.equal(dispatched[0]!.payload.commandId, 'expense-skill');
+  assert.equal(dispatched[0]!.payload.expectedSurface, 'partner');
+  assert.equal(dispatched[0]!.payload.expectedSessionId, 'partner-sess-42');
+  assert.equal(dispatched[0]!.payload.expectedContextGeneration, 3);
+});

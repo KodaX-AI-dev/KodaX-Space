@@ -11,6 +11,7 @@ import {
   type ExtensionMenuCommandItem,
   type ExtensionMenuSourceGroup,
 } from './extensionMenus.js';
+import { useSkillStatus } from './SkillStatusProvider.js';
 
 export interface ExtensionTitlebarMenuProps {
   readonly isMac: boolean;
@@ -24,9 +25,14 @@ export interface ExtensionTitlebarMenuProps {
   readonly onSelectCommand: (item: ExtensionMenuCommandItem) => void;
 }
 
+type SkillStatusHandle = ReturnType<typeof useSkillStatus>;
+type Translator = ReturnType<typeof useI18n>['t'];
+
 function renderSourceGroups(
   sources: readonly ExtensionMenuSourceGroup[],
   onActivate: (item: ExtensionMenuCommandItem) => void,
+  skills: SkillStatusHandle,
+  t: Translator,
 ): JSX.Element[] {
   return sources.map((source, sourceIdx) => (
     <div
@@ -48,22 +54,44 @@ function renderSourceGroups(
           <div className="px-2.5 py-0.5 text-[11px] font-medium text-fg-faint">
             {group.title}
           </div>
-          {group.items.map((item) => (
-            <button
-              key={`${source.installationId}:${group.id}:${item.commandId}`}
-              type="button"
-              role="menuitem"
-              disabled={!item.enabled}
-              aria-disabled={!item.enabled}
-              data-extension-menuitem
-              data-testid={`titlebar-extension-cmd-${item.extensionId}-${item.commandId}`}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => onActivate(item)}
-              className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-[12px] text-fg-secondary hover:bg-hover-bg hover:text-fg-primary focus-visible:bg-hover-bg focus-visible:text-fg-primary focus-visible:outline-none disabled:pointer-events-none disabled:opacity-45"
-            >
-              <span className="truncate">{item.title}</span>
-            </button>
-          ))}
+          {group.items.map((item) => {
+            const isSkill = item.actionType === 'composer.prepareSkill';
+            const skillStatus = isSkill ? skills.status(item) : null;
+            const skillDetail = isSkill ? skills.detail(item) : null;
+            const skillReady = skillStatus?.state === 'ready';
+            return (
+              <button
+                key={`${source.installationId}:${group.id}:${item.commandId}`}
+                type="button"
+                role="menuitem"
+                disabled={!item.enabled}
+                aria-disabled={!item.enabled}
+                data-extension-menuitem
+                data-testid={`titlebar-extension-cmd-${item.extensionId}-${item.commandId}`}
+                data-skill-state={skillStatus?.state}
+                title={
+                  isSkill
+                    ? `${skillDetail} (${item.extensionName})`
+                    : item.description
+                      ? `${item.description} (${item.extensionName})`
+                      : undefined
+                }
+                aria-description={isSkill ? (skillDetail ?? undefined) : undefined}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => onActivate(item)}
+                className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-[12px] text-fg-secondary hover:bg-hover-bg hover:text-fg-primary focus-visible:bg-hover-bg focus-visible:text-fg-primary focus-visible:outline-none disabled:pointer-events-none disabled:opacity-45"
+              >
+                <span className="truncate">{item.title}</span>
+                {isSkill && (
+                  <span
+                    className={`shrink-0 text-[10px] ${skillReady ? 'text-accent-ink' : 'text-fg-muted'}`}
+                  >
+                    {t(skillReady ? 'extensions.skillReady' : 'extensions.skillUnavailable')}
+                  </span>
+                )}
+              </button>
+            );
+          })}
         </div>
       ))}
     </div>
@@ -86,6 +114,7 @@ export function ExtensionTitlebarMenu({
   onSelectCommand,
 }: ExtensionTitlebarMenuProps): JSX.Element | null {
   const { effectiveLocale, t } = useI18n();
+  const skills = useSkillStatus();
   const [overflowExpanded, setOverflowExpanded] = useState(false);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -217,7 +246,7 @@ export function ExtensionTitlebarMenu({
               {t('extensions.menu.unavailableTarget')}
             </div>
           )}
-          {renderSourceGroups(model.primarySources, handleActivate)}
+          {renderSourceGroups(model.primarySources, handleActivate, skills, t)}
           {model.overflowSources.length > 0 && (
             <div className="mt-1 border-t border-border-default pt-1">
               <button
@@ -239,7 +268,7 @@ export function ExtensionTitlebarMenu({
               </button>
               {overflowExpanded && (
                 <div className="pl-2">
-                  {renderSourceGroups(model.overflowSources, handleActivate)}
+                  {renderSourceGroups(model.overflowSources, handleActivate, skills, t)}
                 </div>
               )}
             </div>
