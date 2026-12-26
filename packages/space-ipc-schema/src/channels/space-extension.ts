@@ -76,7 +76,7 @@ const CONTROL_OR_BIDI_RE = /[\p{Cc}\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]
 const TEMPLATE_FORBIDDEN_CHAR_RE =
   /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/;
 const MENU_URL_RE = /(?:https?:\/\/|file:\/\/|javascript:|data:)/i;
-const MENU_MNEMONIC_RE = /(?:^|\s)&[A-Za-z0-9]/;
+const MENU_MNEMONIC_RE = /(?:^|[^&])(?:&&)*&[A-Za-z0-9]/;
 
 export const spaceExtensionSurfaceScopeSchema = z
   .array(z.enum(['code', 'partner']))
@@ -476,7 +476,37 @@ function validateV7HomeLayouts(
   });
 }
 
+function validateApplicationMenuLabel(
+  value: string,
+  path: (string | number)[],
+  ctx: z.RefinementCtx,
+): void {
+  if (CONTROL_OR_BIDI_RE.test(value)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'Application menu label cannot contain control or bidirectional override characters',
+      path,
+    });
+  }
+  if (MENU_URL_RE.test(value)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'Application menu label cannot contain URLs or URI schemes',
+      path,
+    });
+  }
+  if (MENU_MNEMONIC_RE.test(value)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'Application menu label cannot contain mnemonic accelerator syntax',
+      path,
+    });
+  }
+}
+
 function validateV7ApplicationMenus(
+  manifestName: string,
+  commands: readonly SpaceExtensionCommandT[],
   applicationMenus: readonly SpaceExtensionApplicationMenuContributionT[],
   commandById: ReadonlyMap<string, SpaceExtensionCommandT>,
   recordRef: (
@@ -486,6 +516,11 @@ function validateV7ApplicationMenus(
   ) => readonly ('code' | 'partner')[],
   ctx: z.RefinementCtx,
 ): void {
+  if (applicationMenus.length > 0) {
+    validateApplicationMenuLabel(manifestName, ['name'], ctx);
+  }
+  const commandIndexById = new Map(commands.map((cmd, idx) => [cmd.id, idx] as const));
+  const validatedCommandIds = new Set<string>();
   const seenGroupIds = new Set<string>();
   const seenBySurface: Record<'code' | 'partner', Set<string>> = {
     code: new Set(),
@@ -493,6 +528,7 @@ function validateV7ApplicationMenus(
   };
   applicationMenus.forEach((group, index) => {
     const basePath: (string | number)[] = ['contributes', 'applicationMenus', index];
+    validateApplicationMenuLabel(group.title, [...basePath, 'title'], ctx);
     if (seenGroupIds.has(group.id)) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
@@ -503,13 +539,19 @@ function validateV7ApplicationMenus(
     seenGroupIds.add(group.id);
     const seenInGroup = new Set<string>();
     for (const cmdId of group.commands) {
-      if (!commandById.has(cmdId)) {
+      const cmd = commandById.get(cmdId);
+      if (!cmd) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           message: `applicationMenus[${index}] references unknown command "${cmdId}"`,
           path: [...basePath, 'commands'],
         });
         continue;
+      }
+      if (!validatedCommandIds.has(cmdId)) {
+        validatedCommandIds.add(cmdId);
+        const cmdIdx = commandIndexById.get(cmdId) ?? 0;
+        validateApplicationMenuLabel(cmd.title, ['commands', cmdIdx, 'title'], ctx);
       }
       if (seenInGroup.has(cmdId)) {
         ctx.addIssue({
@@ -537,6 +579,7 @@ function validateV7ApplicationMenus(
 
 function validateV7HomeAndReachability(
   manifest: {
+    readonly name: string;
     readonly commands: readonly SpaceExtensionCommandT[];
     readonly contributes: SpaceExtensionContributesT;
     readonly requiredHostCapabilities: readonly SpaceExtensionHostCapabilityT[];
@@ -660,7 +703,14 @@ function validateV7HomeAndReachability(
   });
 
   validateV7HomeLayouts(homeLayouts, sectionById, commandById, ctx);
-  validateV7ApplicationMenus(applicationMenus, commandById, recordRef, ctx);
+  validateV7ApplicationMenus(
+    manifest.name,
+    manifest.commands,
+    applicationMenus,
+    commandById,
+    recordRef,
+    ctx,
+  );
 
   for (const cmd of manifest.commands) {
     if (!reachable.has(cmd.id)) {

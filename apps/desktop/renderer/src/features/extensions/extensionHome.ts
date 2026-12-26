@@ -1,13 +1,16 @@
-import type {
-  SpaceExtensionHiddenEntryT,
-  SpaceExtensionHomeLayoutContributionT,
-  SpaceExtensionHomeLayoutSectionKindT,
-  SpaceExtensionItemOrderEntryT,
-  SpaceExtensionSectionOrderEntryT,
-  SpaceExtensionSelectedHomeLayoutT,
-  SpaceExtensionSurfaceHomePrefsT,
-  SpaceExtensionUiCatalogEntryT,
-  Surface,
+import {
+  buildGroupOrderIndex,
+  buildItemOrderIndex,
+  extensionGroupRankKey,
+  extensionItemRankKey,
+  sortByUserRank,
+  type SpaceExtensionHiddenEntryT,
+  type SpaceExtensionHomeLayoutContributionT,
+  type SpaceExtensionHomeLayoutSectionKindT,
+  type SpaceExtensionSelectedHomeLayoutT,
+  type SpaceExtensionSurfaceHomePrefsT,
+  type SpaceExtensionUiCatalogEntryT,
+  type Surface,
 } from '@kodax-space/space-ipc-schema';
 import {
   matchesExtensionSurface,
@@ -106,14 +109,6 @@ export interface NewConversationHomeStateInput {
   readonly isHistoryLoading?: boolean;
 }
 
-function sectionOrderKey(installationId: string, localId: string): string {
-  return `${installationId}:${localId}`;
-}
-
-function cardOrderKey(installationId: string, localId: string, commandId: string): string {
-  return `${installationId}:${localId}:${commandId}`;
-}
-
 function buildHomeHiddenSets(hiddenEntries: readonly SpaceExtensionHiddenEntryT[] | undefined): {
   readonly hiddenSections: ReadonlySet<string>;
   readonly hiddenCards: ReadonlySet<string>;
@@ -124,50 +119,12 @@ function buildHomeHiddenSets(hiddenEntries: readonly SpaceExtensionHiddenEntryT[
   for (const entry of hiddenEntries) {
     if (entry.placement !== 'homeSections') continue;
     if (entry.contributionKind === 'section') {
-      hiddenSections.add(sectionOrderKey(entry.installationId, entry.localId));
+      hiddenSections.add(extensionGroupRankKey(entry.installationId, entry.localId));
     } else if (entry.contributionKind === 'card' && entry.commandId) {
-      hiddenCards.add(cardOrderKey(entry.installationId, entry.localId, entry.commandId));
+      hiddenCards.add(extensionItemRankKey(entry.installationId, entry.localId, entry.commandId));
     }
   }
   return { hiddenSections, hiddenCards };
-}
-
-function buildSectionRankMap(
-  order: readonly SpaceExtensionSectionOrderEntryT[] | undefined,
-): ReadonlyMap<string, number> {
-  const map = new Map<string, number>();
-  if (!order) return map;
-  order.forEach((entry, idx) => {
-    const key = sectionOrderKey(entry.installationId, entry.localId);
-    if (!map.has(key)) map.set(key, idx);
-  });
-  return map;
-}
-
-function buildCardRankMap(
-  order: readonly SpaceExtensionItemOrderEntryT[] | undefined,
-): ReadonlyMap<string, number> {
-  const map = new Map<string, number>();
-  if (!order) return map;
-  order.forEach((entry, idx) => {
-    const key = cardOrderKey(entry.installationId, entry.localId, entry.commandId);
-    if (!map.has(key)) map.set(key, idx);
-  });
-  return map;
-}
-
-function sortByRank<T>(items: readonly T[], getRank: (item: T) => number | undefined): T[] {
-  return items
-    .map((item, fallbackIndex) => ({ item, rank: getRank(item), fallbackIndex }))
-    .sort((a, b) => {
-      const aHas = a.rank !== undefined;
-      const bHas = b.rank !== undefined;
-      if (aHas && bHas) return a.rank! - b.rank!;
-      if (aHas) return -1;
-      if (bHas) return 1;
-      return a.fallbackIndex - b.fallbackIndex;
-    })
-    .map((entry) => entry.item);
 }
 
 /**
@@ -185,8 +142,8 @@ export function projectHomeSections(
   }
 
   const { hiddenSections, hiddenCards } = buildHomeHiddenSets(surfacePrefs?.hiddenEntries);
-  const sectionRanks = buildSectionRankMap(surfacePrefs?.sectionOrder.homeSections);
-  const cardRanks = buildCardRankMap(surfacePrefs?.itemOrder.homeSections);
+  const sectionRanks = buildGroupOrderIndex(surfacePrefs?.sectionOrder.homeSections);
+  const cardRanks = buildItemOrderIndex(surfacePrefs?.itemOrder.homeSections);
   const sorted = sortUiCatalogEntries(uiCatalog);
   const rawSections: ProjectedHomeSection[] = [];
 
@@ -196,16 +153,16 @@ export function projectHomeSections(
     const commandMap = projectEntryCommands(entry, surface);
     for (const section of homeSections) {
       if (!matchesExtensionSurface(section.surfaces, surface)) continue;
-      if (hiddenSections.has(sectionOrderKey(entry.installationId, section.id))) continue;
+      if (hiddenSections.has(extensionGroupRankKey(entry.installationId, section.id))) continue;
       const cards: ResolvedExtensionCommand[] = [];
       for (const cmdId of section.commands) {
-        if (hiddenCards.has(cardOrderKey(entry.installationId, section.id, cmdId))) continue;
+        if (hiddenCards.has(extensionItemRankKey(entry.installationId, section.id, cmdId))) continue;
         const cmd = commandMap.get(cmdId);
         if (cmd) cards.push(cmd);
       }
       if (cards.length === 0) continue;
-      const orderedCards = sortByRank(cards, (card) =>
-        cardRanks.get(cardOrderKey(entry.installationId, section.id, card.commandId)),
+      const orderedCards = sortByUserRank(cards, (card) =>
+        cardRanks.get(extensionItemRankKey(entry.installationId, section.id, card.commandId)),
       );
       rawSections.push({
         qualifiedId: `${entry.extensionId}:${section.id}`,
@@ -220,8 +177,8 @@ export function projectHomeSections(
     }
   }
 
-  const sections = sortByRank(rawSections, (sec) =>
-    sectionRanks.get(sectionOrderKey(sec.installationId, sec.sectionId)),
+  const sections = sortByUserRank(rawSections, (sec) =>
+    sectionRanks.get(extensionGroupRankKey(sec.installationId, sec.sectionId)),
   );
   const totalCardCount = sections.reduce((sum, sec) => sum + sec.cards.length, 0);
 
@@ -250,13 +207,39 @@ export function isHomeSectionCardVisible(
   const command = entry.commands.find((cmd) => cmd.id === commandId);
   if (!command || !matchesExtensionSurface(command.surfaces, surface)) return false;
   const { hiddenSections, hiddenCards } = buildHomeHiddenSets(surfacePrefs?.hiddenEntries);
-  if (hiddenSections.has(sectionOrderKey(installationId, sectionId))) return false;
-  if (hiddenCards.has(cardOrderKey(installationId, sectionId, commandId))) return false;
+  if (hiddenSections.has(extensionGroupRankKey(installationId, sectionId))) return false;
+  if (hiddenCards.has(extensionItemRankKey(installationId, sectionId, commandId))) return false;
   return (entry.contributes.homeSections ?? []).some(
     (section) =>
       section.id === sectionId &&
       matchesExtensionSurface(section.surfaces, surface) &&
       section.commands.includes(commandId),
+  );
+}
+
+/** Checks whether `commandId` is visible in at least one active `homeSections` group on `surface`. */
+export function isHomeSectionCommandVisible(
+  uiCatalog: readonly SpaceExtensionUiCatalogEntryT[],
+  installationId: string,
+  installedAt: number,
+  commandId: string,
+  surface: Surface,
+  surfacePrefs?: SpaceExtensionSurfaceHomePrefsT | null,
+): boolean {
+  const entry = uiCatalog.find(
+    (item) => item.installationId === installationId && item.installedAt === installedAt,
+  );
+  if (!entry) return false;
+  return (entry.contributes.homeSections ?? []).some((section) =>
+    isHomeSectionCardVisible(
+      uiCatalog,
+      installationId,
+      installedAt,
+      section.id,
+      commandId,
+      surface,
+      surfacePrefs,
+    ),
   );
 }
 

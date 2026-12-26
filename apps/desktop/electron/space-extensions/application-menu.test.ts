@@ -792,3 +792,69 @@ test('ExtensionApplicationMenuController dispatches controlled extension.menuDis
   assert.equal(dispatched[0]!.payload.expectedSessionId, 'partner-sess-42');
   assert.equal(dispatched[0]!.payload.expectedContextGeneration, 3);
 });
+
+test('ExtensionApplicationMenuController fails closed when refreshHomePrefs or refreshCatalog rejects', async () => {
+  let lastTemplate: MenuItemConstructorOptions[] = [];
+  let failCatalog = false;
+  let failPrefs = false;
+  const entry = makeMenuEntry(1);
+  const controller = new ExtensionApplicationMenuController({
+    platform: 'darwin',
+    getAppName: () => 'KodaX Space',
+    getLocale: () => 'en-US',
+    getFocusedWebContents: () => null,
+    listUiCatalog: async () => {
+      if (failCatalog) throw new Error('catalog read failure');
+      return [entry];
+    },
+    getHomePrefs: async () => {
+      if (failPrefs) throw new Error('prefs read failure');
+      return {
+        code: {
+          surface: 'code',
+          revision: 1,
+          selectedHomeLayout: null,
+          minimalMode: false,
+          hiddenEntries: [],
+          sectionOrder: { homeSections: [], applicationMenus: [] },
+          itemOrder: { homeSections: [], applicationMenus: [] },
+        },
+        partner: {
+          surface: 'partner',
+          revision: 1,
+          selectedHomeLayout: null,
+          minimalMode: false,
+          hiddenEntries: [],
+          sectionOrder: { homeSections: [], applicationMenus: [] },
+          itemOrder: { homeSections: [], applicationMenus: [] },
+        },
+      };
+    },
+    applyMenuTemplate: (tpl) => {
+      lastTemplate = tpl;
+    },
+  });
+
+  await controller.refreshCatalog();
+  assert.equal(
+    lastTemplate.some((m) => m.label === 'Extensions'),
+    true,
+  );
+
+  // Failing refreshHomePrefs keeps existing menu intact without throwing
+  failPrefs = true;
+  await controller.refreshHomePrefs();
+  assert.equal(
+    lastTemplate.some((m) => m.label === 'Extensions'),
+    true,
+  );
+
+  // Failing refreshCatalog clears cached catalog and removes Extensions menu fail-closed
+  failPrefs = false;
+  failCatalog = true;
+  await controller.refreshCatalog();
+  assert.equal(
+    lastTemplate.some((m) => m.label === 'Extensions'),
+    false,
+  );
+});

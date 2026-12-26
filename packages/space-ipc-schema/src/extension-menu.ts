@@ -61,11 +61,15 @@ function matchesSurface(scope: SpaceExtensionSurfaceScopeT | undefined, surface:
   return scope === undefined || scope.includes(surface);
 }
 
-function groupKey(installationId: string, localId: string): string {
+export function extensionGroupRankKey(installationId: string, localId: string): string {
   return `${installationId}:${localId}`;
 }
 
-function itemKey(installationId: string, localId: string, commandId: string): string {
+export function extensionItemRankKey(
+  installationId: string,
+  localId: string,
+  commandId: string,
+): string {
   return `${installationId}:${localId}:${commandId}`;
 }
 
@@ -79,39 +83,39 @@ function buildHiddenMenuSets(hiddenEntries: readonly SpaceExtensionHiddenEntryT[
   for (const entry of hiddenEntries) {
     if (entry.placement !== 'applicationMenus') continue;
     if (entry.contributionKind === 'menuGroup') {
-      hiddenGroups.add(groupKey(entry.installationId, entry.localId));
+      hiddenGroups.add(extensionGroupRankKey(entry.installationId, entry.localId));
     } else if (entry.contributionKind === 'menuItem' && entry.commandId) {
-      hiddenItems.add(itemKey(entry.installationId, entry.localId, entry.commandId));
+      hiddenItems.add(extensionItemRankKey(entry.installationId, entry.localId, entry.commandId));
     }
   }
   return { hiddenGroups, hiddenItems };
 }
 
-function buildGroupOrderIndex(
+export function buildGroupOrderIndex(
   order: readonly SpaceExtensionSectionOrderEntryT[] | undefined,
 ): ReadonlyMap<string, number> {
   const index = new Map<string, number>();
   if (!order) return index;
   order.forEach((entry, idx) => {
-    const key = groupKey(entry.installationId, entry.localId);
+    const key = extensionGroupRankKey(entry.installationId, entry.localId);
     if (!index.has(key)) index.set(key, idx);
   });
   return index;
 }
 
-function buildItemOrderIndex(
+export function buildItemOrderIndex(
   order: readonly SpaceExtensionItemOrderEntryT[] | undefined,
 ): ReadonlyMap<string, number> {
   const index = new Map<string, number>();
   if (!order) return index;
   order.forEach((entry, idx) => {
-    const key = itemKey(entry.installationId, entry.localId, entry.commandId);
+    const key = extensionItemRankKey(entry.installationId, entry.localId, entry.commandId);
     if (!index.has(key)) index.set(key, idx);
   });
   return index;
 }
 
-function sortByUserRank<T>(
+export function sortByUserRank<T>(
   items: readonly T[],
   getRank: (item: T) => number | undefined,
 ): T[] {
@@ -161,8 +165,8 @@ export function isApplicationMenuCommandVisible(
   return (entry.contributes.applicationMenus ?? []).some((group) => {
     if (!matchesSurface(group.surfaces, surface)) return false;
     if (!group.commands.includes(commandId)) return false;
-    if (hiddenGroups.has(groupKey(installationId, group.id))) return false;
-    if (hiddenItems.has(itemKey(installationId, group.id, commandId))) return false;
+    if (hiddenGroups.has(extensionGroupRankKey(installationId, group.id))) return false;
+    if (hiddenItems.has(extensionItemRankKey(installationId, group.id, commandId))) return false;
     return true;
   });
 }
@@ -196,11 +200,11 @@ export function buildExtensionMenuModel(
 
     for (const menuGroup of declaredMenus) {
       if (!matchesSurface(menuGroup.surfaces, surface)) continue;
-      if (hiddenGroups.has(groupKey(entry.installationId, menuGroup.id))) continue;
+      if (hiddenGroups.has(extensionGroupRankKey(entry.installationId, menuGroup.id))) continue;
 
       const items: ExtensionMenuCommandItem[] = [];
       for (const commandId of menuGroup.commands) {
-        if (hiddenItems.has(itemKey(entry.installationId, menuGroup.id, commandId))) continue;
+        if (hiddenItems.has(extensionItemRankKey(entry.installationId, menuGroup.id, commandId))) continue;
         const command = commandById.get(commandId);
         if (!command || !matchesSurface(command.surfaces, surface)) continue;
         items.push({
@@ -217,7 +221,7 @@ export function buildExtensionMenuModel(
       }
       if (items.length > 0) {
         const orderedItems = sortByUserRank(items, (item) =>
-          itemRankMap.get(itemKey(entry.installationId, menuGroup.id, item.commandId)),
+          itemRankMap.get(extensionItemRankKey(entry.installationId, menuGroup.id, item.commandId)),
         );
         visibleGroups.push({ id: menuGroup.id, title: menuGroup.title, items: orderedItems });
       }
@@ -225,7 +229,7 @@ export function buildExtensionMenuModel(
 
     if (visibleGroups.length > 0) {
       const orderedGroups = sortByUserRank(visibleGroups, (group) =>
-        groupRankMap.get(groupKey(entry.installationId, group.id)),
+        groupRankMap.get(extensionGroupRankKey(entry.installationId, group.id)),
       );
       rawSources.push({
         installationId: entry.installationId,
@@ -243,7 +247,7 @@ export function buildExtensionMenuModel(
   const orderedSources = sortByUserRank(rawSources, (source) => {
     let best: number | undefined;
     for (const group of source.groups) {
-      const rank = groupRankMap.get(groupKey(source.installationId, group.id));
+      const rank = groupRankMap.get(extensionGroupRankKey(source.installationId, group.id));
       if (rank !== undefined && (best === undefined || rank < best)) {
         best = rank;
       }

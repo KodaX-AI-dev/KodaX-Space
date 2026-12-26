@@ -150,7 +150,7 @@ import { cleanupOrphanKodaxSpaceDirWithLog } from './kodax/cleanup-orphan-kodax-
 import { migrateLegacyMcpbStorage } from './mcpb/registry.js';
 import { getPtyHost } from './terminal/ptyHost.js';
 import { settingsStore } from './settings/store.js';
-import { pushToRenderer, setRendererTarget } from './ipc/push.js';
+import { pushToRenderer, setAllWindowsProvider, setRendererTarget } from './ipc/push.js';
 import { kodaxHost } from './kodax/host.js';
 import { externalAgentGateway } from './kodax/external-agent-gateway.js';
 import { runtimeHostAdapter, type RuntimeExitSettlement } from './kodax/runtime-host-adapter.js';
@@ -522,6 +522,7 @@ const testCompleteExitBackgroundHoldMs =
 const testWindowHidden =
   Boolean(process.env.KODAX_TEST_ONBOARDING) && process.env.SPACE_TEST_WINDOW_HIDDEN === '1';
 setRendererTarget(() => (mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null));
+setAllWindowsProvider(() => BrowserWindow.getAllWindows());
 
 function loadBootSplashBrandDataUrl(): string | undefined {
   if (bootSplashBrandDataUrl !== undefined) return bootSplashBrandDataUrl;

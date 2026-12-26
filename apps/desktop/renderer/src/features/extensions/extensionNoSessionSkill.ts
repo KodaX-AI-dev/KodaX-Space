@@ -7,19 +7,18 @@ import {
   type SessionMeta,
   type SpaceCoderConnectionProjectionT,
   type SpaceExtensionSurfaceHomePrefsT,
-  type SpaceExtensionUiCatalogEntryT,
   type Surface,
 } from '@kodax-space/space-ipc-schema';
 import { runtimeConnectionHasFreshLiveAuthority } from '../../store/runtimeProjectionState.js';
 import {
   isValidPrepareSkillAction,
-  matchesExtensionSurface,
   resolveActiveExtensionCommand,
   type ExtensionCommandCatalogSource,
   type ExtensionCommandPlacement,
   type PrepareSkillAction,
   type ResolvedExtensionCommand,
 } from './extensionCommands.js';
+import { isHomeSectionCommandVisible } from './extensionHome.js';
 
 export type NoSessionSkillPrecheckFailure =
   | 'host-unavailable'
@@ -161,43 +160,6 @@ function findRegisteredProject(
   return projects.find((project) => sameProjectPath(project.path, candidatePath, windowsPlatform));
 }
 
-function isHomePlacementVisible(
-  uiCatalog: readonly SpaceExtensionUiCatalogEntryT[],
-  installationId: string,
-  installedAt: number,
-  commandId: string,
-  surface: Surface,
-  surfacePrefs: SpaceExtensionSurfaceHomePrefsT | null | undefined,
-): boolean {
-  if (surfacePrefs?.minimalMode) return false;
-  const entry = uiCatalog.find(
-    (item) => item.installationId === installationId && item.installedAt === installedAt,
-  );
-  if (!entry) return false;
-  const hidden = surfacePrefs?.hiddenEntries;
-  return (entry.contributes.homeSections ?? []).some((section) => {
-    if (!matchesExtensionSurface(section.surfaces, surface)) return false;
-    if (!section.commands.includes(commandId)) return false;
-    const sectionHidden = hidden?.some(
-      (h) =>
-        h.placement === 'homeSections' &&
-        h.installationId === installationId &&
-        h.contributionKind === 'section' &&
-        h.localId === section.id,
-    );
-    if (sectionHidden) return false;
-    const cardHidden = hidden?.some(
-      (h) =>
-        h.placement === 'homeSections' &&
-        h.installationId === installationId &&
-        h.contributionKind === 'card' &&
-        h.localId === section.id &&
-        h.commandId === commandId,
-    );
-    return !cardHidden;
-  });
-}
-
 function isSkillCommandActiveAndVisible(input: {
   readonly catalog: ExtensionCommandCatalogSource;
   readonly surfacePrefs: SpaceExtensionSurfaceHomePrefsT | null | undefined;
@@ -229,7 +191,7 @@ function isSkillCommandActiveAndVisible(input: {
     );
     if (!visible) return { ok: false };
   } else if (input.placement === 'homeSections') {
-    const visible = isHomePlacementVisible(
+    const visible = isHomeSectionCommandVisible(
       input.catalog.uiCatalog,
       input.installationId,
       input.installedAt,
@@ -522,10 +484,140 @@ export function createNoSessionSkillCoordinator(
     }
   };
 
-  const confirm = async (): Promise<NoSessionSkillOutcome> => {
-    if (state.phase !== 'confirming') {
-      return { kind: 'ignored-in-flight' };
+  const discardPreparedDraft = (
+    sessionId: string,
+    fence: NoSessionSkillIntentFence,
+    draftId: string,
+  ): void => {
+    deps.discardSkill({
+      sessionId,
+      projectRoot: fence.selectedProjectRoot,
+      surface: fence.surface,
+      draftId,
+    });
+  };
+
+  const buildIntentFence = (
+    attemptId: string,
+    env: NoSessionSkillLiveEnvironment,
+    selectedProjectRoot: string,
+    command: ResolvedExtensionCommand,
+    placement: ExtensionCommandPlacement,
+  ): NoSessionSkillIntentFence => ({
+    attemptId,
+    surface: env.surface,
+    initialProjectRoot: env.currentProjectPath,
+    selectedProjectRoot,
+    newConversationGeneration: env.newConversationGeneration,
+    catalogGeneration: env.catalog.generation,
+    blurGeneration: env.blurGeneration,
+    installationId: command.installationId,
+    installedAt: command.installedAt,
+    commandId: command.commandId,
+    placement,
+    runtimeId: env.runtime.connection.runtimeId,
+    composerDraftRevision: env.composerDraft.draftRevision,
+  });
+
+  const createEmptySessionChecked = async (
+    attemptId: string,
+    fence: NoSessionSkillIntentFence,
+  ): Promise<
+    | { readonly ok: true; readonly session: CreatedEmptySkillSession }
+    | { readonly ok: false; readonly outcome: NoSessionSkillOutcome }
+  > => {
+    let created: CreateEmptySkillSessionResult;
+    try {
+      created = await deps.createEmptySession({
+        projectRoot: fence.selectedProjectRoot,
+        surface: fence.surface,
+      });
+    } catch (error) {
+      if (activeAttemptId !== attemptId) {
+        return { ok: false, outcome: { kind: 'aborted', reason: 'cancelled' } };
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      resetToIdle();
+      deps.onCreateFailed?.(message);
+      return { ok: false, outcome: { kind: 'create-failed', message } };
     }
+
+    if (activeAttemptId !== attemptId) {
+      return { ok: false, outcome: { kind: 'aborted', reason: 'cancelled' } };
+    }
+    if (!created.ok) {
+      resetToIdle();
+      deps.onCreateFailed?.(created.message);
+      return { ok: false, outcome: { kind: 'create-failed', message: created.message } };
+    }
+
+    const afterCreateCheck = validateNoSessionSkillFence(fence, deps.getEnvironment(), {
+      kind: 'after-create',
+    });
+    if (!afterCreateCheck.ok) {
+      return { ok: false, outcome: abortAttempt(afterCreateCheck.reason) };
+    }
+    return { ok: true, session: created };
+  };
+
+  const prepareAndDeliverSkill = async (
+    attemptId: string,
+    fence: NoSessionSkillIntentFence,
+    created: CreatedEmptySkillSession,
+  ): Promise<NoSessionSkillOutcome> => {
+    const prepareInput: ChannelInput<'space.extensions.prepareSkill'> = {
+      sessionId: created.sessionId,
+      projectRoot: fence.selectedProjectRoot,
+      surface: fence.surface,
+      installationId: fence.installationId,
+      commandId: fence.commandId,
+    };
+
+    let prepared: ChannelOutput<'space.extensions.prepareSkill'>;
+    try {
+      prepared = await deps.prepareSkill(prepareInput);
+    } catch {
+      if (activeAttemptId !== attemptId) return { kind: 'aborted', reason: 'cancelled' };
+      resetToIdle();
+      deps.onPrepareFailed?.('unavailable');
+      return { kind: 'prepare-failed', state: 'unavailable' };
+    }
+
+    if (activeAttemptId !== attemptId) {
+      if (prepared.state === 'ready') discardPreparedDraft(created.sessionId, fence, prepared.draftId);
+      return { kind: 'aborted', reason: 'cancelled' };
+    }
+
+    const afterPrepareCheck = validateNoSessionSkillFence(fence, deps.getEnvironment(), {
+      kind: 'after-prepare',
+      createdSessionId: created.sessionId,
+      createdPermissionMode: created.permissionMode,
+    });
+    if (!afterPrepareCheck.ok) {
+      if (prepared.state === 'ready') discardPreparedDraft(created.sessionId, fence, prepared.draftId);
+      return abortAttempt(afterPrepareCheck.reason);
+    }
+
+    if (prepared.state !== 'ready') {
+      resetToIdle();
+      deps.onPrepareFailed?.(prepared.state);
+      return { kind: 'prepare-failed', state: prepared.state };
+    }
+
+    if (prepared.expiresAt <= now()) {
+      discardPreparedDraft(created.sessionId, fence, prepared.draftId);
+      resetToIdle();
+      deps.onPrepareFailed?.('unavailable');
+      return { kind: 'prepare-failed', state: 'unavailable' };
+    }
+
+    resetToIdle();
+    deps.deliverPreparedSkill({ ...prepared, input: prepareInput });
+    return { kind: 'prepared', sessionId: created.sessionId, draftId: prepared.draftId };
+  };
+
+  const confirm = async (): Promise<NoSessionSkillOutcome> => {
+    if (state.phase !== 'confirming') return { kind: 'ignored-in-flight' };
     const envBefore = deps.getEnvironment();
     const precheck = evaluateNoSessionSkillPrecheck({
       env: envBefore,
@@ -550,64 +642,17 @@ export function createNoSessionSkillCoordinator(
 
     attemptCounter += 1;
     const attemptId = `no-session-skill-${attemptCounter}`;
-    const fence: NoSessionSkillIntentFence = {
-      attemptId,
-      surface: envBefore.surface,
-      initialProjectRoot: envBefore.currentProjectPath,
-      selectedProjectRoot: selected.path,
-      newConversationGeneration: envBefore.newConversationGeneration,
-      catalogGeneration: envBefore.catalog.generation,
-      blurGeneration: envBefore.blurGeneration,
-      installationId: precheck.command.installationId,
-      installedAt: precheck.command.installedAt,
-      commandId: precheck.command.commandId,
-      placement: state.placement,
-      runtimeId: envBefore.runtime.connection.runtimeId,
-      composerDraftRevision: envBefore.composerDraft.draftRevision,
-    };
-
+    const fence = buildIntentFence(attemptId, envBefore, selected.path, precheck.command, state.placement);
     activeAttemptId = attemptId;
     activeFence = fence;
     activeCreatedSession = null;
-    setState({
-      ...state,
-      phase: 'creating',
-      selectedProjectRoot: selected.path,
-      attemptId,
-    });
+    setState({ ...state, phase: 'creating', selectedProjectRoot: selected.path, attemptId });
 
-    let created: CreateEmptySkillSessionResult;
-    try {
-      created = await deps.createEmptySession({
-        projectRoot: fence.selectedProjectRoot,
-        surface: fence.surface,
-      });
-    } catch (error) {
-      if (activeAttemptId !== attemptId) return { kind: 'aborted', reason: 'cancelled' };
-      const message = error instanceof Error ? error.message : String(error);
-      resetToIdle();
-      deps.onCreateFailed?.(message);
-      return { kind: 'create-failed', message };
-    }
+    const createResult = await createEmptySessionChecked(attemptId, fence);
+    if (!createResult.ok) return createResult.outcome;
 
-    if (activeAttemptId !== attemptId) {
-      return { kind: 'aborted', reason: 'cancelled' };
-    }
-    if (!created.ok) {
-      resetToIdle();
-      deps.onCreateFailed?.(created.message);
-      return { kind: 'create-failed', message: created.message };
-    }
-
-    const afterCreateCheck = validateNoSessionSkillFence(fence, deps.getEnvironment(), {
-      kind: 'after-create',
-    });
-    if (!afterCreateCheck.ok) {
-      return abortAttempt(afterCreateCheck.reason);
-    }
-
-    activeCreatedSession = created;
-    deps.activateEmptySession(created);
+    activeCreatedSession = createResult.session;
+    deps.activateEmptySession(createResult.session);
     setState({
       phase: 'verifying',
       command: precheck.command,
@@ -617,75 +662,7 @@ export function createNoSessionSkillCoordinator(
       selectedProjectRoot: fence.selectedProjectRoot,
       attemptId,
     });
-
-    const prepareInput: ChannelInput<'space.extensions.prepareSkill'> = {
-      sessionId: created.sessionId,
-      projectRoot: fence.selectedProjectRoot,
-      surface: fence.surface,
-      installationId: fence.installationId,
-      commandId: fence.commandId,
-    };
-
-    let prepared: ChannelOutput<'space.extensions.prepareSkill'>;
-    try {
-      prepared = await deps.prepareSkill(prepareInput);
-    } catch {
-      if (activeAttemptId !== attemptId) return { kind: 'aborted', reason: 'cancelled' };
-      resetToIdle();
-      deps.onPrepareFailed?.('unavailable');
-      return { kind: 'prepare-failed', state: 'unavailable' };
-    }
-
-    if (activeAttemptId !== attemptId) {
-      if (prepared.state === 'ready') {
-        deps.discardSkill({
-          sessionId: created.sessionId,
-          projectRoot: fence.selectedProjectRoot,
-          surface: fence.surface,
-          draftId: prepared.draftId,
-        });
-      }
-      return { kind: 'aborted', reason: 'cancelled' };
-    }
-
-    const afterPrepareCheck = validateNoSessionSkillFence(fence, deps.getEnvironment(), {
-      kind: 'after-prepare',
-      createdSessionId: created.sessionId,
-      createdPermissionMode: created.permissionMode,
-    });
-    if (!afterPrepareCheck.ok) {
-      if (prepared.state === 'ready') {
-        deps.discardSkill({
-          sessionId: created.sessionId,
-          projectRoot: fence.selectedProjectRoot,
-          surface: fence.surface,
-          draftId: prepared.draftId,
-        });
-      }
-      return abortAttempt(afterPrepareCheck.reason);
-    }
-
-    if (prepared.state !== 'ready') {
-      resetToIdle();
-      deps.onPrepareFailed?.(prepared.state);
-      return { kind: 'prepare-failed', state: prepared.state };
-    }
-
-    if (prepared.expiresAt <= now()) {
-      deps.discardSkill({
-        sessionId: created.sessionId,
-        projectRoot: fence.selectedProjectRoot,
-        surface: fence.surface,
-        draftId: prepared.draftId,
-      });
-      resetToIdle();
-      deps.onPrepareFailed?.('unavailable');
-      return { kind: 'prepare-failed', state: 'unavailable' };
-    }
-
-    resetToIdle();
-    deps.deliverPreparedSkill({ ...prepared, input: prepareInput });
-    return { kind: 'prepared', sessionId: created.sessionId, draftId: prepared.draftId };
+    return prepareAndDeliverSkill(attemptId, fence, createResult.session);
   };
 
   return {

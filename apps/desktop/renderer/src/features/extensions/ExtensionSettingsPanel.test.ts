@@ -296,8 +296,8 @@ test('settings render homeLayouts summary, per-surface apply/reset controls, and
   assert.match(html, /data-testid="home-layout-summary"/);
   assert.match(html, /data-testid="home-layout-reset-code"/);
   assert.match(html, /data-testid="home-layout-reset-partner"/);
-  // Zero-command layout pack gets Edit with AI button
-  assert.match(html, /data-testid="extension-edit-with-ai"/);
+  // Zero-command v7 layout pack must NOT expose a dead Edit with AI button (proposals.ts supports v5/v6 only)
+  assert.doesNotMatch(html, /data-testid="extension-edit-with-ai"/);
   // Per-layout preview & surface-scoped Apply buttons
   assert.match(html, /data-testid="home-layout-preview-example\.brand-home-office-centered"/);
   assert.match(html, /data-testid="home-layout-apply-partner-example\.brand-home-office-centered"/);

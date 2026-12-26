@@ -43,6 +43,12 @@ export function createExtensionMenuDispatchId(): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
+export interface ExtensionMenuOpenSnapshot {
+  readonly contextGeneration: number;
+  readonly surface: Surface;
+  readonly sessionId: string | null;
+}
+
 export interface ExtensionMenuLiveTargetState {
   readonly contextGeneration: number;
   readonly windowFocused: boolean;
@@ -65,8 +71,20 @@ export interface ExtensionMenuEligibilityInputs {
   readonly permissionModalOpen: boolean;
   readonly confirmDialogOpen: boolean;
   readonly proposalDialogOpen: boolean;
+  readonly automationProposalDialogOpen?: boolean;
   readonly noSessionSkillDialogOpen?: boolean;
   readonly composerEditable?: boolean;
+}
+
+/**
+ * Defense-in-depth DOM check for any open blocking modal dialog (`role="dialog" aria-modal="true"`),
+ * ensuring untracked modal overlays also block extension menu dispatch with zero write.
+ */
+export function hasBlockingModalDialog(): boolean {
+  return (
+    typeof document !== 'undefined' &&
+    document.querySelector('[role="dialog"][aria-modal="true"]') !== null
+  );
 }
 
 /**
@@ -88,6 +106,7 @@ export function computeExtensionMenuEligibility(inputs: ExtensionMenuEligibility
     !inputs.permissionModalOpen &&
     !inputs.confirmDialogOpen &&
     !inputs.proposalDialogOpen &&
+    !inputs.automationProposalDialogOpen &&
     !inputs.noSessionSkillDialogOpen &&
     inputs.composerEditable !== false
   );
@@ -118,6 +137,7 @@ export interface ConsumeExtensionMenuDispatchOptions {
   readonly getLiveState: () => ExtensionMenuLiveTargetState;
   readonly getCatalog: () => ExtensionCommandCatalogSource | null | undefined;
   readonly getSurfacePrefs?: () => SpaceExtensionSurfaceHomePrefsT | null | undefined;
+  readonly hasBlockingModal?: () => boolean;
   readonly onInsertTemplate: (text: string, command: ResolvedExtensionCommand) => boolean | void;
   /** Optional hook for T8 Skill preparation; when omitted (T5), Skill commands fail closed. */
   readonly onPrepareSkill?: (command: ResolvedExtensionCommand) => void;
@@ -154,7 +174,8 @@ export class ExtensionMenuDispatchGuard {
     }
 
     const live = options.getLiveState();
-    if (!live.windowFocused || !live.eligible) {
+    const checkBlockingModal = options.hasBlockingModal ?? hasBlockingModalDialog;
+    if (!live.windowFocused || !live.eligible || checkBlockingModal()) {
       options.onRejected?.('ineligible-target');
       return { ok: false, reason: 'ineligible-target' };
     }

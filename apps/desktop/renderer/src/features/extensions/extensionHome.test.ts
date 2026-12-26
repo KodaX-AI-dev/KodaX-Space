@@ -510,10 +510,18 @@ test('reconcileComposingHomeComposition defers layout reflow during IME composit
   assert.equal(afterIme, afterDisable);
 });
 
-test('isDeclarativeEditableExtension includes zero-command v7 homeLayouts packs while excluding legacy views and corrupt entries', () => {
+test('isDeclarativeEditableExtension allows v5/v6 command packs while excluding v7 layout/menu packs, legacy views, and corrupt entries', () => {
   assert.equal(
     isDeclarativeEditableExtension({ hasView: false, commandCount: 0, homeLayoutCount: 1 }),
-    true,
+    false,
+  );
+  assert.equal(
+    isDeclarativeEditableExtension({ hasView: false, commandCount: 2, homeLayoutCount: 1 }),
+    false,
+  );
+  assert.equal(
+    isDeclarativeEditableExtension({ hasView: false, commandCount: 2, applicationMenuCount: 1 }),
+    false,
   );
   assert.equal(
     isDeclarativeEditableExtension({ hasView: false, commandCount: 3, homeLayoutCount: 0 }),

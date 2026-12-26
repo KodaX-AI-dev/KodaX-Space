@@ -26,16 +26,289 @@ import {
   hiddenEntryKey,
   projectOrganizableGroups,
   type OrganizableGroup,
+  type OrganizableItem,
   type OrganizablePlacement,
+  type OrganizablePlacementProjection,
   type ResolvedHiddenEntry,
 } from './extensionHomeOrganize.js';
+
+const ICON_BTN_CLASS =
+  'inline-flex h-6 w-6 items-center justify-center rounded border border-border-default text-fg-secondary hover:bg-hover-bg hover:text-fg-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-40';
+const HIDE_BTN_CLASS =
+  'inline-flex h-6 items-center gap-1 rounded border border-border-default px-1.5 text-[10px] text-fg-secondary hover:bg-hover-bg hover:text-fg-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-40';
+
+interface OrganizeItemRowProps {
+  readonly item: OrganizableItem;
+  readonly itemIndex: number;
+  readonly group: OrganizableGroup;
+  readonly groupSlug: string;
+  readonly placement: OrganizablePlacement;
+  readonly surface: Surface;
+  readonly surfacePrefs: SpaceExtensionSurfaceHomePrefsT;
+  readonly busy: string | null;
+  readonly onUpdate: (surface: Surface, patch: HomePrefsSurfaceUpdatePatch) => void;
+}
+
+function OrganizeItemRow({
+  item,
+  itemIndex,
+  group,
+  groupSlug,
+  placement,
+  surface,
+  surfacePrefs,
+  busy,
+  onUpdate,
+}: OrganizeItemRowProps): JSX.Element {
+  const { t } = useI18n();
+  const itemSlug = `${groupSlug}-${item.commandId}`;
+  const move = (direction: 'up' | 'down'): void => {
+    const patch = buildMoveItemPatch(group, surfacePrefs, placement, itemIndex, direction);
+    if (patch) onUpdate(surface, patch);
+  };
+
+  return (
+    <li
+      data-testid={`organize-item-${itemSlug}`}
+      className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-surface-2/50 px-2 py-1 text-xs"
+    >
+      <div className="min-w-0 flex-1">
+        <span className="font-medium text-fg-primary">{item.title}</span>
+        <span className="ml-1.5 text-[10px] text-fg-muted">{item.sourceDisplayLabel}</span>
+      </div>
+      <div className="flex items-center gap-1">
+        <button
+          type="button"
+          data-testid={`organize-item-up-${itemSlug}`}
+          aria-label={t('extensions.organize.moveItemUp', { title: item.title })}
+          disabled={busy !== null || itemIndex === 0}
+          onClick={() => move('up')}
+          className={ICON_BTN_CLASS}
+        >
+          <ArrowUp className="h-3 w-3" aria-hidden />
+        </button>
+        <button
+          type="button"
+          data-testid={`organize-item-down-${itemSlug}`}
+          aria-label={t('extensions.organize.moveItemDown', { title: item.title })}
+          disabled={busy !== null || itemIndex === group.items.length - 1}
+          onClick={() => move('down')}
+          className={ICON_BTN_CLASS}
+        >
+          <ArrowDown className="h-3 w-3" aria-hidden />
+        </button>
+        <button
+          type="button"
+          data-testid={`organize-item-hide-${itemSlug}`}
+          aria-label={t('extensions.organize.hideItem', { title: item.title })}
+          disabled={busy !== null}
+          onClick={() =>
+            onUpdate(
+              surface,
+              buildHideItemPatch(
+                surfacePrefs,
+                placement,
+                item.installationId,
+                item.localId,
+                item.commandId,
+              ),
+            )
+          }
+          className={HIDE_BTN_CLASS}
+        >
+          <EyeOff className="h-3 w-3" aria-hidden />
+          {t('extensions.organize.hide')}
+        </button>
+      </div>
+    </li>
+  );
+}
+
+interface OrganizeGroupCardProps {
+  readonly group: OrganizableGroup;
+  readonly groupIndex: number;
+  readonly visibleGroups: readonly OrganizableGroup[];
+  readonly placement: OrganizablePlacement;
+  readonly surface: Surface;
+  readonly surfacePrefs: SpaceExtensionSurfaceHomePrefsT;
+  readonly busy: string | null;
+  readonly onUpdate: (surface: Surface, patch: HomePrefsSurfaceUpdatePatch) => void;
+}
+
+function OrganizeGroupCard({
+  group,
+  groupIndex,
+  visibleGroups,
+  placement,
+  surface,
+  surfacePrefs,
+  busy,
+  onUpdate,
+}: OrganizeGroupCardProps): JSX.Element {
+  const { t } = useI18n();
+  const groupSlug = `${placement}-${group.extensionId}-${group.localId}`;
+  const moveGroup = (direction: 'up' | 'down'): void => {
+    const patch = buildMoveGroupPatch(visibleGroups, surfacePrefs, placement, groupIndex, direction);
+    if (patch) onUpdate(surface, patch);
+  };
+
+  return (
+    <div
+      data-testid={`organize-group-${groupSlug}`}
+      className="rounded-lg border border-border-default bg-surface/80 p-2.5"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-xs font-medium text-fg-primary">{group.title}</span>
+            <span className="rounded bg-surface-3 px-1.5 py-0.5 text-[10px] text-fg-muted">
+              {group.sourceDisplayLabel}
+            </span>
+          </div>
+        </div>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            data-testid={`organize-group-up-${groupSlug}`}
+            aria-label={t('extensions.organize.moveGroupUp', { title: group.title })}
+            disabled={busy !== null || groupIndex === 0}
+            onClick={() => moveGroup('up')}
+            className={ICON_BTN_CLASS}
+          >
+            <ArrowUp className="h-3 w-3" aria-hidden />
+          </button>
+          <button
+            type="button"
+            data-testid={`organize-group-down-${groupSlug}`}
+            aria-label={t('extensions.organize.moveGroupDown', { title: group.title })}
+            disabled={busy !== null || groupIndex === visibleGroups.length - 1}
+            onClick={() => moveGroup('down')}
+            className={ICON_BTN_CLASS}
+          >
+            <ArrowDown className="h-3 w-3" aria-hidden />
+          </button>
+          <button
+            type="button"
+            data-testid={`organize-group-hide-${groupSlug}`}
+            aria-label={t('extensions.organize.hideGroup', { title: group.title })}
+            disabled={busy !== null}
+            onClick={() =>
+              onUpdate(
+                surface,
+                buildHideGroupPatch(surfacePrefs, placement, group.installationId, group.localId),
+              )
+            }
+            className={HIDE_BTN_CLASS}
+          >
+            <EyeOff className="h-3 w-3" aria-hidden />
+            {t('extensions.organize.hide')}
+          </button>
+        </div>
+      </div>
+
+      <ul className="mt-2 space-y-1 border-t border-border-default/60 pt-2">
+        {group.items.map((item, itemIndex) => (
+          <OrganizeItemRow
+            key={`${item.installationId}:${item.localId}:${item.commandId}`}
+            item={item}
+            itemIndex={itemIndex}
+            group={group}
+            groupSlug={groupSlug}
+            placement={placement}
+            surface={surface}
+            surfacePrefs={surfacePrefs}
+            busy={busy}
+            onUpdate={onUpdate}
+          />
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+interface OrganizeHiddenSectionProps {
+  readonly placement: OrganizablePlacement;
+  readonly surface: Surface;
+  readonly hiddenItems: readonly ResolvedHiddenEntry[];
+  readonly surfacePrefs: SpaceExtensionSurfaceHomePrefsT;
+  readonly busy: string | null;
+  readonly onUpdate: (surface: Surface, patch: HomePrefsSurfaceUpdatePatch) => void;
+}
+
+function OrganizeHiddenSection({
+  placement,
+  surface,
+  hiddenItems,
+  surfacePrefs,
+  busy,
+  onUpdate,
+}: OrganizeHiddenSectionProps): JSX.Element | null {
+  const { t } = useI18n();
+  const [hiddenOpen, setHiddenOpen] = useState(false);
+
+  if (hiddenItems.length === 0) return null;
+
+  return (
+    <div className="border-t border-border-default/60 pt-2">
+      <button
+        type="button"
+        aria-expanded={hiddenOpen}
+        data-testid={`organize-hidden-toggle-${placement}`}
+        onClick={() => setHiddenOpen((prev) => !prev)}
+        className="inline-flex items-center gap-1 text-[11px] font-medium text-fg-secondary hover:text-fg-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+      >
+        {hiddenOpen ? (
+          <ChevronDown className="h-3.5 w-3.5" aria-hidden />
+        ) : (
+          <ChevronRight className="h-3.5 w-3.5" aria-hidden />
+        )}
+        <span>{t('extensions.organize.hiddenToggle', { count: hiddenItems.length })}</span>
+      </button>
+
+      {hiddenOpen && (
+        <ul className="mt-2 space-y-1">
+          {hiddenItems.map((hidden, idx) => {
+            const { entry } = hidden;
+            const restoreId = `organize-restore-${placement}-${entry.installationId}-${entry.localId}${entry.commandId ? `-${entry.commandId}` : ''}`;
+            return (
+              <li
+                key={hiddenEntryKey(entry)}
+                data-testid={`organize-hidden-entry-${placement}-${idx}`}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-dashed border-border-default bg-surface/60 px-2.5 py-1.5 text-xs"
+              >
+                <div className="min-w-0 flex-1">
+                  <span className="font-medium text-fg-primary">{hidden.title}</span>
+                  {hidden.groupTitle && (
+                    <span className="ml-1.5 text-[10px] text-fg-muted">· {hidden.groupTitle}</span>
+                  )}
+                  <span className="ml-1.5 text-[10px] text-fg-muted">
+                    ({hidden.sourceDisplayLabel})
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  data-testid={restoreId}
+                  disabled={busy !== null}
+                  onClick={() => onUpdate(surface, buildRestoreHiddenPatch(surfacePrefs, entry))}
+                  className="inline-flex h-6 items-center gap-1 rounded border border-border-default px-2 text-[10px] text-fg-primary hover:bg-hover-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-40"
+                >
+                  <RotateCcw className="h-3 w-3" aria-hidden />
+                  {t('extensions.organize.restore')}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+}
 
 interface OrganizePlacementBlockProps {
   readonly placement: OrganizablePlacement;
   readonly surface: Surface;
   readonly heading: string;
-  readonly visibleGroups: readonly OrganizableGroup[];
-  readonly hiddenItems: readonly ResolvedHiddenEntry[];
+  readonly projection: OrganizablePlacementProjection;
   readonly surfacePrefs: SpaceExtensionSurfaceHomePrefsT;
   readonly busy: string | null;
   readonly onUpdate: (surface: Surface, patch: HomePrefsSurfaceUpdatePatch) => void;
@@ -45,15 +318,13 @@ function OrganizePlacementBlock({
   placement,
   surface,
   heading,
-  visibleGroups,
-  hiddenItems,
+  projection,
   surfacePrefs,
   busy,
   onUpdate,
 }: OrganizePlacementBlockProps): JSX.Element | null {
   const { t } = useI18n();
-  const [hiddenOpen, setHiddenOpen] = useState(false);
-
+  const { visibleGroups, hiddenItems } = projection;
   if (visibleGroups.length === 0 && hiddenItems.length === 0) return null;
 
   return (
@@ -72,235 +343,74 @@ function OrganizePlacementBlock({
         <p className="text-[11px] text-fg-muted">{t('extensions.organize.allHidden')}</p>
       ) : (
         <div className="space-y-2">
-          {visibleGroups.map((group, groupIndex) => {
-            const groupSlug = `${placement}-${group.extensionId}-${group.localId}`;
-            return (
-              <div
-                key={`${group.installationId}:${group.localId}`}
-                data-testid={`organize-group-${groupSlug}`}
-                className="rounded-lg border border-border-default bg-surface/80 p-2.5"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-xs font-medium text-fg-primary">{group.title}</span>
-                      <span className="rounded bg-surface-3 px-1.5 py-0.5 text-[10px] text-fg-muted">
-                        {group.sourceDisplayLabel}
-                      </span>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      data-testid={`organize-group-up-${groupSlug}`}
-                      aria-label={t('extensions.organize.moveGroupUp', { title: group.title })}
-                      disabled={busy !== null || groupIndex === 0}
-                      onClick={() => {
-                        const patch = buildMoveGroupPatch(
-                          visibleGroups,
-                          surfacePrefs,
-                          placement,
-                          groupIndex,
-                          'up',
-                        );
-                        if (patch) onUpdate(surface, patch);
-                      }}
-                      className="inline-flex h-6 w-6 items-center justify-center rounded border border-border-default text-fg-secondary hover:bg-hover-bg hover:text-fg-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-40"
-                    >
-                      <ArrowUp className="h-3 w-3" aria-hidden />
-                    </button>
-                    <button
-                      type="button"
-                      data-testid={`organize-group-down-${groupSlug}`}
-                      aria-label={t('extensions.organize.moveGroupDown', { title: group.title })}
-                      disabled={busy !== null || groupIndex === visibleGroups.length - 1}
-                      onClick={() => {
-                        const patch = buildMoveGroupPatch(
-                          visibleGroups,
-                          surfacePrefs,
-                          placement,
-                          groupIndex,
-                          'down',
-                        );
-                        if (patch) onUpdate(surface, patch);
-                      }}
-                      className="inline-flex h-6 w-6 items-center justify-center rounded border border-border-default text-fg-secondary hover:bg-hover-bg hover:text-fg-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-40"
-                    >
-                      <ArrowDown className="h-3 w-3" aria-hidden />
-                    </button>
-                    <button
-                      type="button"
-                      data-testid={`organize-group-hide-${groupSlug}`}
-                      aria-label={t('extensions.organize.hideGroup', { title: group.title })}
-                      disabled={busy !== null}
-                      onClick={() =>
-                        onUpdate(
-                          surface,
-                          buildHideGroupPatch(
-                            surfacePrefs,
-                            placement,
-                            group.installationId,
-                            group.localId,
-                          ),
-                        )
-                      }
-                      className="inline-flex h-6 items-center gap-1 rounded border border-border-default px-1.5 text-[10px] text-fg-secondary hover:bg-hover-bg hover:text-fg-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-40"
-                    >
-                      <EyeOff className="h-3 w-3" aria-hidden />
-                      {t('extensions.organize.hide')}
-                    </button>
-                  </div>
-                </div>
-
-                <ul className="mt-2 space-y-1 border-t border-border-default/60 pt-2">
-                  {group.items.map((item, itemIndex) => {
-                    const itemSlug = `${groupSlug}-${item.commandId}`;
-                    return (
-                      <li
-                        key={`${item.installationId}:${item.localId}:${item.commandId}`}
-                        data-testid={`organize-item-${itemSlug}`}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-surface-2/50 px-2 py-1 text-xs"
-                      >
-                        <div className="min-w-0 flex-1">
-                          <span className="font-medium text-fg-primary">{item.title}</span>
-                          <span className="ml-1.5 text-[10px] text-fg-muted">
-                            {item.sourceDisplayLabel}
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            data-testid={`organize-item-up-${itemSlug}`}
-                            aria-label={t('extensions.organize.moveItemUp', { title: item.title })}
-                            disabled={busy !== null || itemIndex === 0}
-                            onClick={() => {
-                              const patch = buildMoveItemPatch(
-                                group,
-                                surfacePrefs,
-                                placement,
-                                itemIndex,
-                                'up',
-                              );
-                              if (patch) onUpdate(surface, patch);
-                            }}
-                            className="inline-flex h-6 w-6 items-center justify-center rounded border border-border-default text-fg-secondary hover:bg-hover-bg hover:text-fg-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-40"
-                          >
-                            <ArrowUp className="h-3 w-3" aria-hidden />
-                          </button>
-                          <button
-                            type="button"
-                            data-testid={`organize-item-down-${itemSlug}`}
-                            aria-label={t('extensions.organize.moveItemDown', {
-                              title: item.title,
-                            })}
-                            disabled={busy !== null || itemIndex === group.items.length - 1}
-                            onClick={() => {
-                              const patch = buildMoveItemPatch(
-                                group,
-                                surfacePrefs,
-                                placement,
-                                itemIndex,
-                                'down',
-                              );
-                              if (patch) onUpdate(surface, patch);
-                            }}
-                            className="inline-flex h-6 w-6 items-center justify-center rounded border border-border-default text-fg-secondary hover:bg-hover-bg hover:text-fg-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-40"
-                          >
-                            <ArrowDown className="h-3 w-3" aria-hidden />
-                          </button>
-                          <button
-                            type="button"
-                            data-testid={`organize-item-hide-${itemSlug}`}
-                            aria-label={t('extensions.organize.hideItem', { title: item.title })}
-                            disabled={busy !== null}
-                            onClick={() =>
-                              onUpdate(
-                                surface,
-                                buildHideItemPatch(
-                                  surfacePrefs,
-                                  placement,
-                                  item.installationId,
-                                  item.localId,
-                                  item.commandId,
-                                ),
-                              )
-                            }
-                            className="inline-flex h-6 items-center gap-1 rounded border border-border-default px-1.5 text-[10px] text-fg-secondary hover:bg-hover-bg hover:text-fg-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-40"
-                          >
-                            <EyeOff className="h-3 w-3" aria-hidden />
-                            {t('extensions.organize.hide')}
-                          </button>
-                        </div>
-                      </li>
-                    );
-                  })}
-                </ul>
-              </div>
-            );
-          })}
+          {visibleGroups.map((group, groupIndex) => (
+            <OrganizeGroupCard
+              key={`${group.installationId}:${group.localId}`}
+              group={group}
+              groupIndex={groupIndex}
+              visibleGroups={visibleGroups}
+              placement={placement}
+              surface={surface}
+              surfacePrefs={surfacePrefs}
+              busy={busy}
+              onUpdate={onUpdate}
+            />
+          ))}
         </div>
       )}
 
-      {hiddenItems.length > 0 && (
-        <div className="border-t border-border-default/60 pt-2">
-          <button
-            type="button"
-            aria-expanded={hiddenOpen}
-            data-testid={`organize-hidden-toggle-${placement}`}
-            onClick={() => setHiddenOpen((prev) => !prev)}
-            className="inline-flex items-center gap-1 text-[11px] font-medium text-fg-secondary hover:text-fg-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-          >
-            {hiddenOpen ? (
-              <ChevronDown className="h-3.5 w-3.5" aria-hidden />
-            ) : (
-              <ChevronRight className="h-3.5 w-3.5" aria-hidden />
-            )}
-            <span>{t('extensions.organize.hiddenToggle', { count: hiddenItems.length })}</span>
-          </button>
-
-          {hiddenOpen && (
-            <ul className="mt-2 space-y-1">
-              {hiddenItems.map((hidden, idx) => {
-                const { entry } = hidden;
-                const restoreId = `organize-restore-${placement}-${entry.installationId}-${entry.localId}${entry.commandId ? `-${entry.commandId}` : ''}`;
-                return (
-                  <li
-                    key={hiddenEntryKey(entry)}
-                    data-testid={`organize-hidden-entry-${placement}-${idx}`}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-dashed border-border-default bg-surface/60 px-2.5 py-1.5 text-xs"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <span className="font-medium text-fg-primary">{hidden.title}</span>
-                      {hidden.groupTitle && (
-                        <span className="ml-1.5 text-[10px] text-fg-muted">
-                          · {hidden.groupTitle}
-                        </span>
-                      )}
-                      <span className="ml-1.5 text-[10px] text-fg-muted">
-                        ({hidden.sourceDisplayLabel})
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      data-testid={restoreId}
-                      disabled={busy !== null}
-                      onClick={() =>
-                        onUpdate(surface, buildRestoreHiddenPatch(surfacePrefs, entry))
-                      }
-                      className="inline-flex h-6 items-center gap-1 rounded border border-border-default px-2 text-[10px] text-fg-primary hover:bg-hover-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-40"
-                    >
-                      <RotateCcw className="h-3 w-3" aria-hidden />
-                      {t('extensions.organize.restore')}
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </div>
-      )}
+      <OrganizeHiddenSection
+        placement={placement}
+        surface={surface}
+        hiddenItems={hiddenItems}
+        surfacePrefs={surfacePrefs}
+        busy={busy}
+        onUpdate={onUpdate}
+      />
     </div>
   );
+}
+
+function OrganizeSurfaceTabs({
+  activeSurface,
+  onSelectSurface,
+}: {
+  readonly activeSurface: Surface;
+  readonly onSelectSurface: (surface: Surface) => void;
+}): JSX.Element {
+  const { t } = useI18n();
+  return (
+    <div role="tablist" aria-label={t('extensions.organize.surfaceTabs')} className="flex gap-1">
+      {(['code', 'partner'] as const).map((surface) => {
+        const selected = activeSurface === surface;
+        return (
+          <button
+            key={surface}
+            type="button"
+            role="tab"
+            aria-selected={selected}
+            data-testid={`organize-surface-tab-${surface}`}
+            onClick={() => onSelectSurface(surface)}
+            className={`h-7 rounded-md border px-2.5 text-[11px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+              selected
+                ? 'border-accent-border bg-accent/10 text-accent-ink'
+                : 'border-border-default text-fg-secondary hover:bg-hover-bg'
+            }`}
+          >
+            {t(
+              surface === 'code'
+                ? 'extensions.home.surfaceCode'
+                : 'extensions.home.surfacePartner',
+            )}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function projectionHasEntries(projection: OrganizablePlacementProjection): boolean {
+  return projection.visibleGroups.length > 0 || projection.hiddenItems.length > 0;
 }
 
 /**
@@ -321,43 +431,31 @@ export function ExtensionOrganizeSettings({
   const { t } = useI18n();
   const [activeSurface, setActiveSurface] = useState<Surface>('code');
 
-  const codeHome = useMemo(
-    () => projectOrganizableGroups(uiCatalog, 'code', prefs.code, 'homeSections'),
-    [uiCatalog, prefs.code],
-  );
-  const codeMenu = useMemo(
-    () => projectOrganizableGroups(uiCatalog, 'code', prefs.code, 'applicationMenus'),
-    [uiCatalog, prefs.code],
-  );
-  const partnerHome = useMemo(
-    () => projectOrganizableGroups(uiCatalog, 'partner', prefs.partner, 'homeSections'),
-    [uiCatalog, prefs.partner],
-  );
-  const partnerMenu = useMemo(
-    () => projectOrganizableGroups(uiCatalog, 'partner', prefs.partner, 'applicationMenus'),
-    [uiCatalog, prefs.partner],
+  const projections = useMemo(
+    () => ({
+      code: {
+        home: projectOrganizableGroups(uiCatalog, 'code', prefs.code, 'homeSections'),
+        menu: projectOrganizableGroups(uiCatalog, 'code', prefs.code, 'applicationMenus'),
+      },
+      partner: {
+        home: projectOrganizableGroups(uiCatalog, 'partner', prefs.partner, 'homeSections'),
+        menu: projectOrganizableGroups(uiCatalog, 'partner', prefs.partner, 'applicationMenus'),
+      },
+    }),
+    [uiCatalog, prefs.code, prefs.partner],
   );
 
   const hasAny =
-    codeHome.visibleGroups.length > 0 ||
-    codeHome.hiddenItems.length > 0 ||
-    codeMenu.visibleGroups.length > 0 ||
-    codeMenu.hiddenItems.length > 0 ||
-    partnerHome.visibleGroups.length > 0 ||
-    partnerHome.hiddenItems.length > 0 ||
-    partnerMenu.visibleGroups.length > 0 ||
-    partnerMenu.hiddenItems.length > 0;
-
+    projectionHasEntries(projections.code.home) ||
+    projectionHasEntries(projections.code.menu) ||
+    projectionHasEntries(projections.partner.home) ||
+    projectionHasEntries(projections.partner.menu);
   if (!hasAny) return null;
 
   const surfacePrefs = prefs[activeSurface];
-  const homeProj = activeSurface === 'code' ? codeHome : partnerHome;
-  const menuProj = activeSurface === 'code' ? codeMenu : partnerMenu;
+  const activeProj = projections[activeSurface];
   const surfaceHasAny =
-    homeProj.visibleGroups.length > 0 ||
-    homeProj.hiddenItems.length > 0 ||
-    menuProj.visibleGroups.length > 0 ||
-    menuProj.hiddenItems.length > 0;
+    projectionHasEntries(activeProj.home) || projectionHasEntries(activeProj.menu);
 
   return (
     <section
@@ -377,32 +475,7 @@ export function ExtensionOrganizeSettings({
             </p>
           </div>
         </div>
-        <div role="tablist" aria-label={t('extensions.organize.surfaceTabs')} className="flex gap-1">
-          {(['code', 'partner'] as const).map((surface) => {
-            const selected = activeSurface === surface;
-            return (
-              <button
-                key={surface}
-                type="button"
-                role="tab"
-                aria-selected={selected}
-                data-testid={`organize-surface-tab-${surface}`}
-                onClick={() => setActiveSurface(surface)}
-                className={`h-7 rounded-md border px-2.5 text-[11px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-                  selected
-                    ? 'border-accent-border bg-accent/10 text-accent-ink'
-                    : 'border-border-default text-fg-secondary hover:bg-hover-bg'
-                }`}
-              >
-                {t(
-                  surface === 'code'
-                    ? 'extensions.home.surfaceCode'
-                    : 'extensions.home.surfacePartner',
-                )}
-              </button>
-            );
-          })}
-        </div>
+        <OrganizeSurfaceTabs activeSurface={activeSurface} onSelectSurface={setActiveSurface} />
       </div>
 
       {surfacePrefs.minimalMode && (
@@ -424,8 +497,7 @@ export function ExtensionOrganizeSettings({
               placement="homeSections"
               surface={activeSurface}
               heading={t('extensions.organize.homeCardsHeading')}
-              visibleGroups={homeProj.visibleGroups}
-              hiddenItems={homeProj.hiddenItems}
+              projection={activeProj.home}
               surfacePrefs={surfacePrefs}
               busy={busy}
               onUpdate={onUpdateSurfacePrefs}
@@ -434,8 +506,7 @@ export function ExtensionOrganizeSettings({
               placement="applicationMenus"
               surface={activeSurface}
               heading={t('extensions.organize.appMenusHeading')}
-              visibleGroups={menuProj.visibleGroups}
-              hiddenItems={menuProj.hiddenItems}
+              projection={activeProj.menu}
               surfacePrefs={surfacePrefs}
               busy={busy}
               onUpdate={onUpdateSurfacePrefs}

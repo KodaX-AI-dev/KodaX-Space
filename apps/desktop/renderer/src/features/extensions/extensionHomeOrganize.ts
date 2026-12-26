@@ -1,10 +1,15 @@
-import type {
-  SpaceExtensionHiddenEntryT,
-  SpaceExtensionItemOrderEntryT,
-  SpaceExtensionSectionOrderEntryT,
-  SpaceExtensionSurfaceHomePrefsT,
-  SpaceExtensionUiCatalogEntryT,
-  Surface,
+import {
+  buildGroupOrderIndex,
+  buildItemOrderIndex,
+  extensionGroupRankKey,
+  extensionItemRankKey,
+  sortByUserRank,
+  type SpaceExtensionHiddenEntryT,
+  type SpaceExtensionItemOrderEntryT,
+  type SpaceExtensionSectionOrderEntryT,
+  type SpaceExtensionSurfaceHomePrefsT,
+  type SpaceExtensionUiCatalogEntryT,
+  type Surface,
 } from '@kodax-space/space-ipc-schema';
 import {
   matchesExtensionSurface,
@@ -51,30 +56,8 @@ export interface OrganizablePlacementProjection {
   readonly hiddenItems: readonly ResolvedHiddenEntry[];
 }
 
-function groupKey(installationId: string, localId: string): string {
-  return `${installationId}:${localId}`;
-}
-
-function itemKey(installationId: string, localId: string, commandId: string): string {
-  return `${installationId}:${localId}:${commandId}`;
-}
-
 export function hiddenEntryKey(entry: SpaceExtensionHiddenEntryT): string {
   return `${entry.placement}|${entry.installationId}|${entry.contributionKind}|${entry.localId}|${entry.commandId ?? ''}`;
-}
-
-function sortByRank<T>(items: readonly T[], getRank: (item: T) => number | undefined): T[] {
-  return items
-    .map((item, fallbackIndex) => ({ item, rank: getRank(item), fallbackIndex }))
-    .sort((a, b) => {
-      const aHas = a.rank !== undefined;
-      const bHas = b.rank !== undefined;
-      if (aHas && bHas) return a.rank! - b.rank!;
-      if (aHas) return -1;
-      if (bHas) return 1;
-      return a.fallbackIndex - b.fallbackIndex;
-    })
-    .map((entry) => entry.item);
 }
 
 function buildSourceDisplayLabels(
@@ -171,7 +154,9 @@ export function projectOrganizableGroups(
   const sourceLabels = buildSourceDisplayLabels(uiCatalog);
   const declaredGroups = collectDeclaredGroups(uiCatalog, surface, placement, sourceLabels);
   const declaredGroupMap = new Map(
-    declaredGroups.map((grp) => [groupKey(grp.installationId, grp.localId), grp] as const),
+    declaredGroups.map(
+      (grp) => [extensionGroupRankKey(grp.installationId, grp.localId), grp] as const,
+    ),
   );
   const entryByInstallation = new Map(uiCatalog.map((e) => [e.installationId, e] as const));
 
@@ -184,7 +169,7 @@ export function projectOrganizableGroups(
 
   for (const hidden of surfacePrefs.hiddenEntries) {
     if (hidden.placement !== placement) continue;
-    const gKey = groupKey(hidden.installationId, hidden.localId);
+    const gKey = extensionGroupRankKey(hidden.installationId, hidden.localId);
     const grp = declaredGroupMap.get(gKey);
     const ext = entryByInstallation.get(hidden.installationId);
     const sourceDisplayLabel =
@@ -202,7 +187,9 @@ export function projectOrganizableGroups(
         sourceDisplayLabel,
       });
     } else if (hidden.contributionKind === itemKind && hidden.commandId) {
-      hiddenItemKeys.add(itemKey(hidden.installationId, hidden.localId, hidden.commandId));
+      hiddenItemKeys.add(
+        extensionItemRankKey(hidden.installationId, hidden.localId, hidden.commandId),
+      );
       const cmd = grp?.commands.find((c) => c.commandId === hidden.commandId);
       hiddenItems.push({
         entry: hidden,
@@ -213,24 +200,19 @@ export function projectOrganizableGroups(
     }
   }
 
-  const groupRankMap = new Map<string, number>();
-  surfacePrefs.sectionOrder[placement].forEach((entry, idx) => {
-    const key = groupKey(entry.installationId, entry.localId);
-    if (!groupRankMap.has(key)) groupRankMap.set(key, idx);
-  });
-
-  const itemRankMap = new Map<string, number>();
-  surfacePrefs.itemOrder[placement].forEach((entry, idx) => {
-    const key = itemKey(entry.installationId, entry.localId, entry.commandId);
-    if (!itemRankMap.has(key)) itemRankMap.set(key, idx);
-  });
+  const groupRankMap = buildGroupOrderIndex(surfacePrefs.sectionOrder[placement]);
+  const itemRankMap = buildItemOrderIndex(surfacePrefs.itemOrder[placement]);
 
   const rawVisible: OrganizableGroup[] = [];
   for (const grp of declaredGroups) {
-    if (hiddenGroupKeys.has(groupKey(grp.installationId, grp.localId))) continue;
+    if (hiddenGroupKeys.has(extensionGroupRankKey(grp.installationId, grp.localId))) continue;
     const visibleItems: OrganizableItem[] = [];
     for (const cmd of grp.commands) {
-      if (hiddenItemKeys.has(itemKey(grp.installationId, grp.localId, cmd.commandId))) continue;
+      if (
+        hiddenItemKeys.has(extensionItemRankKey(grp.installationId, grp.localId, cmd.commandId))
+      ) {
+        continue;
+      }
       visibleItems.push({
         installationId: grp.installationId,
         extensionId: grp.extensionId,
@@ -243,8 +225,8 @@ export function projectOrganizableGroups(
       });
     }
     if (visibleItems.length === 0) continue;
-    const orderedItems = sortByRank(visibleItems, (item) =>
-      itemRankMap.get(itemKey(item.installationId, item.localId, item.commandId)),
+    const orderedItems = sortByUserRank(visibleItems, (item) =>
+      itemRankMap.get(extensionItemRankKey(item.installationId, item.localId, item.commandId)),
     );
     rawVisible.push({
       placement,
@@ -258,8 +240,8 @@ export function projectOrganizableGroups(
     });
   }
 
-  const visibleGroups = sortByRank(rawVisible, (grp) =>
-    groupRankMap.get(groupKey(grp.installationId, grp.localId)),
+  const visibleGroups = sortByUserRank(rawVisible, (grp) =>
+    groupRankMap.get(extensionGroupRankKey(grp.installationId, grp.localId)),
   );
 
   return { visibleGroups, hiddenItems };
@@ -336,10 +318,10 @@ export function buildMoveGroupPatch(
     localId: grp.localId,
   }));
   const visibleKeySet = new Set(
-    nextVisibleEntries.map((entry) => groupKey(entry.installationId, entry.localId)),
+    nextVisibleEntries.map((entry) => extensionGroupRankKey(entry.installationId, entry.localId)),
   );
   const preservedHiddenOrder = surfacePrefs.sectionOrder[placement].filter(
-    (entry) => !visibleKeySet.has(groupKey(entry.installationId, entry.localId)),
+    (entry) => !visibleKeySet.has(extensionGroupRankKey(entry.installationId, entry.localId)),
   );
 
   return {
@@ -372,12 +354,14 @@ export function buildMoveItemPatch(
     commandId: item.commandId,
   }));
   const movedKeys = new Set(
-    nextGroupItems.map((entry) => itemKey(entry.installationId, entry.localId, entry.commandId)),
+    nextGroupItems.map((entry) =>
+      extensionItemRankKey(entry.installationId, entry.localId, entry.commandId),
+    ),
   );
   const otherEntries = surfacePrefs.itemOrder[placement].filter(
     (entry) =>
       !(entry.installationId === group.installationId && entry.localId === group.localId) ||
-      !movedKeys.has(itemKey(entry.installationId, entry.localId, entry.commandId)),
+      !movedKeys.has(extensionItemRankKey(entry.installationId, entry.localId, entry.commandId)),
   );
 
   return {

@@ -298,6 +298,41 @@ test('bundles validated assets/brand.png for v7 hero.image and rejects missing, 
   await fs.writeFile(path.join(bigDir, 'assets', 'brand.png'), bigPng);
   await assert.rejects(buildDeclarativeExtension({ sourceDir: bigDir, outDir }), /dimensions/i);
 
+  // 5b. Polyglot PNG with trailing bytes after IEND -> rejected
+  const trailingDir = path.join(tmpDir, 'brand-trailing');
+  const trailingPng = Buffer.concat([pngBytes, Buffer.from('<html>evil</html>')]);
+  await fs.mkdir(path.join(trailingDir, 'assets'), { recursive: true });
+  await fs.writeFile(
+    path.join(trailingDir, 'manifest.json'),
+    makeManifest(createHash('sha256').update(trailingPng).digest('hex')),
+  );
+  await fs.writeFile(path.join(trailingDir, 'assets', 'brand.png'), trailingPng);
+  await assert.rejects(buildDeclarativeExtension({ sourceDir: trailingDir, outDir }), /valid PNG/i);
+
+  // 5c. Animated PNG (APNG acTL chunk) -> rejected
+  const apngDir = path.join(tmpDir, 'brand-apng');
+  const iendOffset = pngBytes.length - 12;
+  const actlData = Buffer.alloc(8);
+  actlData.writeUInt32BE(2, 0);
+  const actlChunk = Buffer.concat([
+    Buffer.from([0, 0, 0, 8]),
+    Buffer.from('acTL', 'ascii'),
+    actlData,
+    Buffer.alloc(4),
+  ]);
+  const apngBytes = Buffer.concat([
+    pngBytes.subarray(0, iendOffset),
+    actlChunk,
+    pngBytes.subarray(iendOffset),
+  ]);
+  await fs.mkdir(path.join(apngDir, 'assets'), { recursive: true });
+  await fs.writeFile(
+    path.join(apngDir, 'manifest.json'),
+    makeManifest(createHash('sha256').update(apngBytes).digest('hex')),
+  );
+  await fs.writeFile(path.join(apngDir, 'assets', 'brand.png'), apngBytes);
+  await assert.rejects(buildDeclarativeExtension({ sourceDir: apngDir, outDir }), /APNG|animated/i);
+
   // 6. Undeclared extra file (assets/extra.png or assets/brand.png without hero.image) -> rejected
   const extraAssetDir = path.join(tmpDir, 'brand-extra-asset');
   await fs.mkdir(path.join(extraAssetDir, 'assets'), { recursive: true });

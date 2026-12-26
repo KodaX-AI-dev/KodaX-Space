@@ -48,10 +48,14 @@ import {
   checkEmptySessionSkillSupport,
   createEmptyComposerDraftState,
   createNoSessionSkillCoordinator,
+  type CreatedEmptySkillSession,
   type CreateEmptySkillSessionResult,
   type NoSessionSkillCoordinator,
+  type NoSessionSkillCoordinatorDeps,
+  type NoSessionSkillLiveEnvironment,
   type NoSessionSkillPrecheckFailure,
   type NoSessionSkillPrepareFailureState,
+  type PreparedSkillDraftPayload,
 } from './extensionNoSessionSkill.js';
 import { ExtensionCreateSkillSessionDialog } from './ExtensionCreateSkillSessionDialog.js';
 
@@ -399,6 +403,174 @@ function useBindings(
   return result;
 }
 
+function readNoSessionSkillEnvironment(refs: {
+  readonly snapshotRef: { readonly current: ExtensionCatalogSnapshot };
+  readonly homePrefsRef: { readonly current: HomePrefsStoreSnapshot | null | undefined };
+  readonly newConversationGenRef: { readonly current: number };
+  readonly blurGenRef: { readonly current: number };
+}): NoSessionSkillLiveEnvironment {
+  const store = useAppStore.getState();
+  const surface = useSurfaceStore.getState().currentSurface;
+  const resolvedProvider = resolveSessionCreateInputs({
+    projectRoot: store.currentProjectPath ?? store.projects[0]?.path ?? '',
+    providers: store.providers,
+    defaultProviderId: store.defaultProviderId,
+    kodaxDefaults: store.kodaxDefaults,
+    spaceRuntimeDefaults: store.runtimeDefaults,
+    pendingProviderId: store.pendingProviderId,
+    pendingReasoningMode: store.pendingReasoningMode,
+    pendingPermissionMode: store.pendingPermissionMode,
+    pendingModel: store.pendingModel,
+  });
+  const activeSession = store.currentSessionId
+    ? store.sessions.find((s) => s.sessionId === store.currentSessionId)
+    : undefined;
+  return {
+    surface,
+    currentSessionId: store.currentSessionId,
+    currentProjectPath: store.currentProjectPath,
+    newConversationGeneration: refs.newConversationGenRef.current,
+    blurGeneration: refs.blurGenRef.current,
+    catalog: refs.snapshotRef.current,
+    surfacePrefs: refs.homePrefsRef.current?.prefs[surface] ?? null,
+    runtime: {
+      connection: store.runtimeConnection,
+      projects: store.projects,
+      hasConfiguredProvider: resolvedProvider.provider !== null,
+    },
+    composerDraft: inspectComposerDraft() ?? createEmptyComposerDraftState(),
+    windowsPlatform: window.kodaxSpace?.platform === 'win32',
+    currentSessionPermissionMode: activeSession?.permissionMode,
+  };
+}
+
+async function createEmptySkillSessionFromStore(
+  input: { readonly projectRoot: string; readonly surface: Surface },
+  createdStubs: Map<string, SessionMeta>,
+): Promise<CreateEmptySkillSessionResult> {
+  const bridge = window.kodaxSpace;
+  if (!bridge) return { ok: false, message: translateMessage('extensions.desktopRequired') };
+  const store = useAppStore.getState();
+  const resolved = resolveSessionCreateInputs({
+    projectRoot: input.projectRoot,
+    providers: store.providers,
+    defaultProviderId: store.defaultProviderId,
+    kodaxDefaults: store.kodaxDefaults,
+    spaceRuntimeDefaults: store.runtimeDefaults,
+    pendingProviderId: store.pendingProviderId,
+    pendingReasoningMode: store.pendingReasoningMode,
+    pendingPermissionMode: store.pendingPermissionMode,
+    pendingModel: store.pendingModel,
+  });
+  if (resolved.provider === null) {
+    return { ok: false, message: translateMessage('modelPicker.noConfiguredProviders') };
+  }
+  const payload: ChannelInput<'session.create'> = {
+    projectRoot: input.projectRoot,
+    provider: resolved.provider,
+    ...(resolved.model ? { model: resolved.model } : {}),
+    ...resolved.runtimeOverrides,
+    surface: input.surface,
+  };
+  const result = await invokeWithTimeout(bridge, 'session.create', payload);
+  if (!result.ok) return { ok: false, message: result.error.message };
+  const stub: SessionMeta = {
+    sessionId: result.data.sessionId,
+    projectRoot: input.projectRoot,
+    provider: resolved.provider,
+    ...(resolved.model ? { model: resolved.model } : {}),
+    reasoningMode: result.data.reasoningMode,
+    permissionMode: result.data.permissionMode,
+    agentMode: result.data.agentMode,
+    surface: input.surface,
+    title: undefined,
+    createdAt: result.data.createdAt,
+    lastActivityAt: result.data.createdAt,
+  };
+  createdStubs.set(stub.sessionId, stub);
+  return {
+    ok: true,
+    sessionId: stub.sessionId,
+    projectRoot: input.projectRoot,
+    surface: input.surface,
+    permissionMode: result.data.permissionMode,
+  };
+}
+
+function activateCreatedSkillSession(
+  session: CreatedEmptySkillSession,
+  createdStubs: Map<string, SessionMeta>,
+): void {
+  const store = useAppStore.getState();
+  const stub = createdStubs.get(session.sessionId);
+  createdStubs.delete(session.sessionId);
+  if (stub) store.upsertSession(stub);
+  store.setCurrentSession(session.sessionId);
+  store.setPendingProviderId(null);
+  void window.kodaxSpace
+    ?.invoke('session.list', { projectRoot: session.projectRoot, surface: session.surface })
+    .then((listResult) => {
+      if (
+        listResult.ok &&
+        listResult.data.sessions.some((item) => item.sessionId === session.sessionId)
+      ) {
+        useAppStore.getState().replaceSessionsForScope(listResult.data.sessions, {
+          projectRoot: session.projectRoot,
+          surface: session.surface,
+        });
+      }
+    })
+    .catch(() => undefined);
+}
+
+function discardSkillDraftBestEffort(input: ChannelInput<'space.extensions.discardSkill'>): void {
+  const bridge = window.kodaxSpace;
+  if (!bridge) return;
+  void invokeWithTimeout(bridge, 'space.extensions.discardSkill', input).catch(() => undefined);
+}
+
+function deliverPreparedSkillOrDiscard(payload: PreparedSkillDraftPayload): void {
+  if (deliverPreparedSkillDraft(payload)) return;
+  discardSkillDraftBestEffort({
+    sessionId: payload.input.sessionId,
+    projectRoot: payload.input.projectRoot,
+    surface: payload.input.surface,
+    draftId: payload.draftId,
+  });
+  pushToast(translateMessage('commandPalette.insertNotReady'), 'warning', 3500);
+}
+
+function buildNoSessionSkillCoordinatorDeps(refs: {
+  readonly snapshotRef: { readonly current: ExtensionCatalogSnapshot };
+  readonly homePrefsRef: { readonly current: HomePrefsStoreSnapshot | null | undefined };
+  readonly newConversationGenRef: { readonly current: number };
+  readonly blurGenRef: { readonly current: number };
+  readonly createdStubsRef: { readonly current: Map<string, SessionMeta> };
+}): NoSessionSkillCoordinatorDeps {
+  return {
+    getEnvironment: () => readNoSessionSkillEnvironment(refs),
+    createEmptySession: (input) => createEmptySkillSessionFromStore(input, refs.createdStubsRef.current),
+    activateEmptySession: (session) => activateCreatedSkillSession(session, refs.createdStubsRef.current),
+    prepareSkill: async (input) => {
+      const bridge = window.kodaxSpace;
+      if (!bridge) return { state: 'unavailable' };
+      const result = await invokeWithTimeout(bridge, 'space.extensions.prepareSkill', input);
+      return result.ok ? result.data : { state: 'unavailable' };
+    },
+    discardSkill: discardSkillDraftBestEffort,
+    deliverPreparedSkill: deliverPreparedSkillOrDiscard,
+    onPrecheckFailed: toastForPrecheckFailure,
+    onCreateFailed: (message) =>
+      pushToast(translateMessage('extensions.skill.noSessionCreateFailed', { message }), 'warning', 4000),
+    onPrepareFailed: toastForPrepareFailure,
+    onAborted: (reason) => {
+      if (reason !== 'cancelled') {
+        pushToast(translateMessage('extensions.skill.noSessionAborted'), 'info', 3000);
+      }
+    },
+  };
+}
+
 function useNoSessionSkillController(
   snapshot: ExtensionCatalogSnapshot,
   homePrefsSnapshot: HomePrefsStoreSnapshot | null | undefined,
@@ -413,151 +585,15 @@ function useNoSessionSkillController(
 
   const coordinatorRef = useRef<NoSessionSkillCoordinator | null>(null);
   if (coordinatorRef.current === null) {
-    coordinatorRef.current = createNoSessionSkillCoordinator({
-      getEnvironment: () => {
-        const store = useAppStore.getState();
-        const surface = useSurfaceStore.getState().currentSurface;
-        const resolvedProvider = resolveSessionCreateInputs({
-          projectRoot: store.currentProjectPath ?? store.projects[0]?.path ?? '',
-          providers: store.providers,
-          defaultProviderId: store.defaultProviderId,
-          kodaxDefaults: store.kodaxDefaults,
-          spaceRuntimeDefaults: store.runtimeDefaults,
-          pendingProviderId: store.pendingProviderId,
-          pendingReasoningMode: store.pendingReasoningMode,
-          pendingPermissionMode: store.pendingPermissionMode,
-          pendingModel: store.pendingModel,
-        });
-        const activeSession = store.currentSessionId
-          ? store.sessions.find((s) => s.sessionId === store.currentSessionId)
-          : undefined;
-        return {
-          surface,
-          currentSessionId: store.currentSessionId,
-          currentProjectPath: store.currentProjectPath,
-          newConversationGeneration: newConversationGenRef.current,
-          blurGeneration: blurGenRef.current,
-          catalog: snapshotRef.current,
-          surfacePrefs: homePrefsRef.current?.prefs[surface] ?? null,
-          runtime: {
-            connection: store.runtimeConnection,
-            projects: store.projects,
-            hasConfiguredProvider: resolvedProvider.provider !== null,
-          },
-          composerDraft: inspectComposerDraft() ?? createEmptyComposerDraftState(),
-          windowsPlatform: window.kodaxSpace?.platform === 'win32',
-          currentSessionPermissionMode: activeSession?.permissionMode,
-        };
-      },
-      createEmptySession: async ({ projectRoot, surface }): Promise<CreateEmptySkillSessionResult> => {
-        const bridge = window.kodaxSpace;
-        if (!bridge) return { ok: false, message: translateMessage('extensions.desktopRequired') };
-        const store = useAppStore.getState();
-        const resolved = resolveSessionCreateInputs({
-          projectRoot,
-          providers: store.providers,
-          defaultProviderId: store.defaultProviderId,
-          kodaxDefaults: store.kodaxDefaults,
-          spaceRuntimeDefaults: store.runtimeDefaults,
-          pendingProviderId: store.pendingProviderId,
-          pendingReasoningMode: store.pendingReasoningMode,
-          pendingPermissionMode: store.pendingPermissionMode,
-          pendingModel: store.pendingModel,
-        });
-        if (resolved.provider === null) {
-          return { ok: false, message: translateMessage('modelPicker.noConfiguredProviders') };
-        }
-        const payload: ChannelInput<'session.create'> = {
-          projectRoot,
-          provider: resolved.provider,
-          ...(resolved.model ? { model: resolved.model } : {}),
-          ...resolved.runtimeOverrides,
-          surface,
-        };
-        const result = await invokeWithTimeout(bridge, 'session.create', payload);
-        if (!result.ok) return { ok: false, message: result.error.message };
-        const stub: SessionMeta = {
-          sessionId: result.data.sessionId,
-          projectRoot,
-          provider: resolved.provider,
-          ...(resolved.model ? { model: resolved.model } : {}),
-          reasoningMode: result.data.reasoningMode,
-          permissionMode: result.data.permissionMode,
-          agentMode: result.data.agentMode,
-          surface,
-          title: undefined,
-          createdAt: result.data.createdAt,
-          lastActivityAt: result.data.createdAt,
-        };
-        createdStubsRef.current.set(stub.sessionId, stub);
-        return {
-          ok: true,
-          sessionId: stub.sessionId,
-          projectRoot,
-          surface,
-          permissionMode: result.data.permissionMode,
-        };
-      },
-      activateEmptySession: (session) => {
-        const store = useAppStore.getState();
-        const stub = createdStubsRef.current.get(session.sessionId);
-        createdStubsRef.current.delete(session.sessionId);
-        if (stub) store.upsertSession(stub);
-        store.setCurrentSession(session.sessionId);
-        store.setPendingProviderId(null);
-        void window.kodaxSpace
-          ?.invoke('session.list', {
-            projectRoot: session.projectRoot,
-            surface: session.surface,
-          })
-          .then((listResult) => {
-            if (
-              listResult.ok &&
-              listResult.data.sessions.some((item) => item.sessionId === session.sessionId)
-            ) {
-              useAppStore.getState().replaceSessionsForScope(listResult.data.sessions, {
-                projectRoot: session.projectRoot,
-                surface: session.surface,
-              });
-            }
-          })
-          .catch(() => undefined);
-      },
-      prepareSkill: async (input) => {
-        const bridge = window.kodaxSpace;
-        if (!bridge) return { state: 'unavailable' };
-        const result = await invokeWithTimeout(bridge, 'space.extensions.prepareSkill', input);
-        return result.ok ? result.data : { state: 'unavailable' };
-      },
-      discardSkill: (input) => {
-        const bridge = window.kodaxSpace;
-        if (!bridge) return;
-        void invokeWithTimeout(bridge, 'space.extensions.discardSkill', input).catch(() => undefined);
-      },
-      deliverPreparedSkill: (payload) => {
-        if (!deliverPreparedSkillDraft(payload)) {
-          const bridge = window.kodaxSpace;
-          if (bridge) {
-            void invokeWithTimeout(bridge, 'space.extensions.discardSkill', {
-              sessionId: payload.input.sessionId,
-              projectRoot: payload.input.projectRoot,
-              surface: payload.input.surface,
-              draftId: payload.draftId,
-            }).catch(() => undefined);
-          }
-          pushToast(translateMessage('commandPalette.insertNotReady'), 'warning', 3500);
-        }
-      },
-      onPrecheckFailed: toastForPrecheckFailure,
-      onCreateFailed: (message) =>
-        pushToast(translateMessage('extensions.skill.noSessionCreateFailed', { message }), 'warning', 4000),
-      onPrepareFailed: toastForPrepareFailure,
-      onAborted: (reason) => {
-        if (reason !== 'cancelled') {
-          pushToast(translateMessage('extensions.skill.noSessionAborted'), 'info', 3000);
-        }
-      },
-    });
+    coordinatorRef.current = createNoSessionSkillCoordinator(
+      buildNoSessionSkillCoordinatorDeps({
+        snapshotRef,
+        homePrefsRef,
+        newConversationGenRef,
+        blurGenRef,
+        createdStubsRef,
+      }),
+    );
   }
 
   const coordinator = coordinatorRef.current;

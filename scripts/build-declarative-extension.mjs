@@ -2,24 +2,25 @@ import { createHash, randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { inflateSync } from 'node:zlib';
 import JSZip from 'jszip';
 import { PNG } from 'pngjs';
 import {
+  BRAND_IMAGE_ERROR_MESSAGES,
+  assertValidBrandPngDimensions,
   getDeclaredBrandImage,
+  inspectBrandPngStructure,
+  maxInterlacedPngInflateBytes,
   serializeExtensionManifest,
   spaceExtensionManifestSchema,
   SPACE_EXTENSION_BRAND_IMAGE_PATH,
   SPACE_EXTENSION_MAX_BRAND_IMAGE_BYTES,
-  SPACE_EXTENSION_MAX_BRAND_IMAGE_DIMENSION,
-  SPACE_EXTENSION_MAX_BRAND_IMAGE_PIXELS,
   SPACE_EXTENSION_MAX_MANIFEST_BYTES_V5,
 } from '@kodax-space/space-ipc-schema';
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const archiveDate = new Date('2000-01-01T00:00:00.000Z');
 const MAX_ARCHIVE_BYTES = 4 * 1024 * 1024;
-const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-const APNG_CHUNKS = new Set(['acTL', 'fcTL', 'fdAT']);
 
 function validateBrandPng(bytes, expectedSha256) {
   if (bytes.length > SPACE_EXTENSION_MAX_BRAND_IMAGE_BYTES) {
@@ -33,56 +34,30 @@ function validateBrandPng(bytes, expectedSha256) {
       `Brand image sha256 mismatch: manifest declares ${expectedSha256} but file is ${actualSha}`,
     );
   }
-  if (bytes.length < 45 || !bytes.subarray(0, 8).equals(PNG_SIGNATURE)) {
-    throw new Error('Brand image must be a valid PNG');
-  }
-  let offset = 8;
-  let sawIhdr = false;
-  let sawIend = false;
-  let sawIdat = false;
-  while (offset < bytes.length) {
-    if (sawIend || offset + 12 > bytes.length) throw new Error('Brand image must be a valid PNG');
-    const length = bytes.readUInt32BE(offset);
-    if (length > 0x7fffffff || offset + 12 + length > bytes.length) {
-      throw new Error('Brand image must be a valid PNG');
+  const header = inspectBrandPngStructure(bytes);
+  if (header.interlace !== 0) {
+    const idatChunks = header.idatRanges.map((range) => bytes.subarray(range.start, range.end));
+    try {
+      inflateSync(Buffer.concat(idatChunks), {
+        maxOutputLength: maxInterlacedPngInflateBytes(header.width, header.height),
+      });
+    } catch {
+      throw new Error(BRAND_IMAGE_ERROR_MESSAGES.corruptPng);
     }
-    const type = bytes.subarray(offset + 4, offset + 8).toString('ascii');
-    if (!/^[A-Za-z]{4}$/.test(type)) throw new Error('Brand image must be a valid PNG');
-    if (APNG_CHUNKS.has(type)) throw new Error('Animated PNG (APNG) brand images are not supported');
-    if (!sawIhdr) {
-      if (type !== 'IHDR' || length !== 13) throw new Error('Brand image must be a valid PNG');
-      const w = bytes.readUInt32BE(offset + 8);
-      const h = bytes.readUInt32BE(offset + 12);
-      if (
-        w < 1 ||
-        h < 1 ||
-        w > SPACE_EXTENSION_MAX_BRAND_IMAGE_DIMENSION ||
-        h > SPACE_EXTENSION_MAX_BRAND_IMAGE_DIMENSION ||
-        w * h > SPACE_EXTENSION_MAX_BRAND_IMAGE_PIXELS
-      ) {
-        throw new Error('Brand image dimensions exceed 1024x1024 limit');
-      }
-      sawIhdr = true;
-    } else if (type === 'IHDR') {
-      throw new Error('Brand image must be a valid PNG');
-    } else if (type === 'IDAT') {
-      sawIdat = true;
-    } else if (type === 'IEND') {
-      if (length !== 0) throw new Error('Brand image must be a valid PNG');
-      sawIend = true;
-    }
-    offset += 12 + length;
   }
-  if (!sawIhdr || !sawIend || !sawIdat) throw new Error('Brand image must be a valid PNG');
-  const decoded = PNG.sync.read(bytes, { checkCRC: true });
+  let decoded;
+  try {
+    decoded = PNG.sync.read(bytes, { checkCRC: true });
+  } catch {
+    throw new Error(BRAND_IMAGE_ERROR_MESSAGES.corruptPng);
+  }
+  assertValidBrandPngDimensions(decoded.width, decoded.height);
   if (
-    decoded.width < 1 ||
-    decoded.height < 1 ||
-    decoded.width > SPACE_EXTENSION_MAX_BRAND_IMAGE_DIMENSION ||
-    decoded.height > SPACE_EXTENSION_MAX_BRAND_IMAGE_DIMENSION ||
-    decoded.width * decoded.height > SPACE_EXTENSION_MAX_BRAND_IMAGE_PIXELS
+    decoded.width !== header.width ||
+    decoded.height !== header.height ||
+    decoded.data.length !== decoded.width * decoded.height * 4
   ) {
-    throw new Error('Brand image dimensions exceed 1024x1024 limit');
+    throw new Error(BRAND_IMAGE_ERROR_MESSAGES.corruptPng);
   }
 }
 

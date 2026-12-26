@@ -15,6 +15,7 @@ import {
   ExtensionMenuDispatchGuard,
   buildExtensionMenuModel,
   computeExtensionMenuEligibility,
+  hasBlockingModalDialog,
   projectExtensionMenuPreviews,
   type ExtensionMenuLiveTargetState,
 } from './extensionMenus.js';
@@ -78,9 +79,11 @@ test('computeExtensionMenuEligibility fails closed for unfocused window, any blo
     permissionModalOpen: false,
     confirmDialogOpen: false,
     proposalDialogOpen: false,
+    automationProposalDialogOpen: false,
     composerEditable: true,
   };
   assert.equal(computeExtensionMenuEligibility(clean), true);
+  assert.equal(hasBlockingModalDialog(), false);
 
   for (const key of Object.keys(clean) as Array<keyof typeof clean>) {
     const mutated = { ...clean, [key]: !clean[key] };
@@ -243,6 +246,31 @@ test('ExtensionMenuDispatchGuard enforces once-only dispatchId, live context/foc
   assert.equal(rDisabled.ok, false);
   assert.equal(inserted.length, 2);
   assert.ok(rejected.length >= 4);
+
+  // 8. Blocking aria-modal dialog blocks dispatch even when liveState reports eligible -> zero write
+  liveCatalog = [entry];
+  const rBlockingModal = guard.consumeDispatch(
+    {
+      ...payload1,
+      dispatchId: '88888888-8888-4888-8888-888888888888',
+      expectedContextGeneration: 5,
+      expectedSurface: 'partner',
+      expectedSessionId: 'sess-other',
+    },
+    {
+      getLiveState: () => liveState,
+      getCatalog: () => ({ uiCatalog: liveCatalog, error: null }),
+      hasBlockingModal: () => true,
+      onInsertTemplate: (text) => {
+        inserted.push(text);
+        return true;
+      },
+      onRejected: (reason) => rejected.push(reason),
+    },
+  );
+  assert.equal(rBlockingModal.ok, false);
+  if (!rBlockingModal.ok) assert.equal(rBlockingModal.reason, 'ineligible-target');
+  assert.equal(inserted.length, 2);
 });
 
 test('ExtensionTitlebarMenu omits on macOS and empty catalog, renders on non-macOS, and projectExtensionMenuPreviews returns read-only preview data', () => {
@@ -1225,5 +1253,265 @@ test(
     });
     assert.equal(afterUnsupported.preparedCount, 2);
     assert.deepEqual(afterUnsupported.inserted, ['Reimbursement template\n']);
+  },
+);
+
+test(
+  'browser: titlebar menu captures open-time context snapshot, auto-closes on session/surface change or blur, and rejects stale callbacks and aria-modal dialogs with zero write',
+  { skip: !browserPath || darwinCi },
+  async (t) => {
+    const entry = makeEntry(1, {
+      commands: [
+        {
+          id: 'cmd-01',
+          title: 'Insert Note',
+          action: { type: 'composer.insertText', text: 'Titlebar snapshot text\n' },
+        },
+      ],
+      contributes: {
+        composerQuickActions: [],
+        composerMenus: [],
+        commandPalette: [],
+        applicationMenus: [{ id: 'grp-01', title: 'Group 01', commands: ['cmd-01'] }],
+      },
+    });
+
+    const entryCode = `
+      import React, { useEffect, useState } from 'react';
+      import { createRoot } from 'react-dom/client';
+      import { I18nProvider } from ${JSON.stringify(fileURLToPath(new URL('../../i18n/I18nProvider.tsx', import.meta.url)))};
+      import { registerDraftTemplateReceiver } from ${JSON.stringify(fileURLToPath(new URL('../../shell/inputBridge.ts', import.meta.url)))};
+      import { ExtensionTitlebarMenu } from ${JSON.stringify(fileURLToPath(new URL('./ExtensionTitlebarMenu.tsx', import.meta.url)))};
+      import { useExtensionMenuBridge } from ${JSON.stringify(fileURLToPath(new URL('./useExtensionMenuBridge.ts', import.meta.url)))};
+
+      const entry = ${JSON.stringify(entry)};
+      const inserted = [];
+      let dispatchListener = null;
+      let latestOpenSnapshot = null;
+      let dispatchFn = null;
+
+      window.kodaxSpace = {
+        platform: 'win32',
+        invoke: async (channel) => {
+          if (channel === 'extension.menuContext.update') {
+            return { ok: true, data: { accepted: true, menuRevision: 1 } };
+          }
+          return { ok: false, error: { code: 'ERR_TEST_UNAVAILABLE', message: 'unused' } };
+        },
+        on: (channel, listener) => {
+          if (channel === 'extension.menuDispatch') dispatchListener = listener;
+          return () => {
+            if (dispatchListener === listener) dispatchListener = null;
+          };
+        },
+      };
+
+      const fakeCatalog = {
+        getSnapshot: () => ({
+          extensions: [],
+          uiCatalog: [entry],
+          loading: false,
+          error: null,
+          generation: 1,
+        }),
+      };
+
+      const itemRef = {
+        installationId: entry.installationId,
+        extensionId: entry.extensionId,
+        extensionName: entry.extensionName,
+        installedAt: entry.installedAt,
+        commandId: 'cmd-01',
+        title: 'Insert Note',
+        actionType: 'composer.insertText',
+        enabled: true,
+      };
+
+      window.__snapshotTest = {
+        inserted,
+        captureCurrentSnapshot: () => latestOpenSnapshot,
+        fireStaleTitlebarCallback: (snap) => dispatchFn && dispatchFn(itemRef, snap),
+        fireNativeDispatch: (payload) => dispatchListener && dispatchListener(payload),
+      };
+
+      function Harness() {
+        const [sessionId, setSessionId] = useState('sess-A');
+        const [surface, setSurface] = useState('code');
+        const [open, setOpen] = useState(false);
+        const [showUntrackedModal, setShowUntrackedModal] = useState(false);
+
+        useEffect(() => registerDraftTemplateReceiver((text) => inserted.push(text)), []);
+
+        const bridge = useExtensionMenuBridge({
+          catalog: fakeCatalog,
+          surface,
+          sessionId,
+          projectRoot: '/repo',
+          eligibility: {
+            settingsOpen: false,
+            automationsOpen: false,
+            visibleExtensionOpen: false,
+            connectorDialogOpen: false,
+            wikiPopoutOpen: false,
+            rightSidebarWorkspaceMode: false,
+            commandPaletteOpen: false,
+            helpOverlayOpen: false,
+            permissionModalOpen: false,
+            confirmDialogOpen: false,
+            proposalDialogOpen: false,
+          },
+        });
+        latestOpenSnapshot = bridge.contextSnapshot;
+        dispatchFn = bridge.dispatchTitlebarCommand;
+
+        return React.createElement(
+          'div',
+          null,
+          React.createElement('button', { 'data-testid': 'switch-sess', onClick: () => setSessionId('sess-B') }, 'sess'),
+          React.createElement('button', { 'data-testid': 'switch-surface', onClick: () => setSurface('partner') }, 'surface'),
+          React.createElement('button', { 'data-testid': 'toggle-modal', onClick: () => setShowUntrackedModal((v) => !v) }, 'modal'),
+          React.createElement(ExtensionTitlebarMenu, {
+            isMac: false,
+            uiCatalog: [entry],
+            surface,
+            eligible: bridge.eligible,
+            contextSnapshot: bridge.contextSnapshot,
+            open,
+            onOpenChange: setOpen,
+            onSelectCommand: bridge.dispatchTitlebarCommand,
+          }),
+          showUntrackedModal
+            ? React.createElement('div', {
+                role: 'dialog',
+                'aria-modal': 'true',
+                'data-testid': 'untracked-modal',
+              }, 'Blocking modal')
+            : null,
+        );
+      }
+
+      createRoot(document.getElementById('root')).render(
+        React.createElement(I18nProvider, null, React.createElement(Harness)),
+      );
+    `;
+
+    const bundled = await build({
+      stdin: {
+        contents: entryCode,
+        resolveDir: fileURLToPath(new URL('.', import.meta.url)),
+        loader: 'tsx',
+      },
+      bundle: true,
+      format: 'iife',
+      write: false,
+      jsx: 'automatic',
+      define: { 'process.env.NODE_ENV': '"test"', 'import.meta.env': '{}' },
+    });
+
+    const browser = await chromium.launch({ executablePath: browserPath, headless: true });
+    t.after(() => browser.close());
+    const page = await browser.newPage({ viewport: { width: 900, height: 640 } });
+    page.setDefaultTimeout(5000);
+    await page.route('**/*', (route) =>
+      route.fulfill({
+        body: '<!doctype html><html><body><div id="root"></div></body></html>',
+        contentType: 'text/html',
+      }),
+    );
+    await page.goto('https://titlebar-snapshot.test/');
+    await page.addScriptTag({ content: bundled.outputFiles[0]!.text });
+
+    const trigger = page.getByTestId('titlebar-extensions-menu-trigger');
+    const dropdown = page.getByTestId('titlebar-extensions-menu-dropdown');
+
+    // 1. Open menu in sess-A, switch to sess-B -> dropdown auto-closes & stale open-time callback writes nothing
+    await trigger.click();
+    await dropdown.waitFor({ state: 'visible' });
+    const snapSessA = await page.evaluate(() =>
+      (window as unknown as { __snapshotTest: { captureCurrentSnapshot: () => unknown } }).__snapshotTest.captureCurrentSnapshot(),
+    );
+    await page.getByTestId('switch-sess').click();
+    await dropdown.waitFor({ state: 'hidden' });
+    const insertedAfterSessSwitch = await page.evaluate((snap) => {
+      const api = (window as unknown as {
+        __snapshotTest: { fireStaleTitlebarCallback: (s: unknown) => void; inserted: string[] };
+      }).__snapshotTest;
+      api.fireStaleTitlebarCallback(snap);
+      return [...api.inserted];
+    }, snapSessA);
+    assert.deepEqual(insertedAfterSessSwitch, []);
+
+    // 2. Open menu on code surface, switch to partner -> dropdown auto-closes & stale callback writes nothing
+    await trigger.click();
+    await dropdown.waitFor({ state: 'visible' });
+    const snapCode = await page.evaluate(() =>
+      (window as unknown as { __snapshotTest: { captureCurrentSnapshot: () => unknown } }).__snapshotTest.captureCurrentSnapshot(),
+    );
+    await page.getByTestId('switch-surface').click();
+    await dropdown.waitFor({ state: 'hidden' });
+    const insertedAfterSurfaceSwitch = await page.evaluate((snap) => {
+      const api = (window as unknown as {
+        __snapshotTest: { fireStaleTitlebarCallback: (s: unknown) => void; inserted: string[] };
+      }).__snapshotTest;
+      api.fireStaleTitlebarCallback(snap);
+      return [...api.inserted];
+    }, snapCode);
+    assert.deepEqual(insertedAfterSurfaceSwitch, []);
+
+    // 3. Open menu, blur window -> dropdown auto-closes & stale callback writes nothing
+    await trigger.click();
+    await dropdown.waitFor({ state: 'visible' });
+    const snapBeforeBlur = await page.evaluate(() =>
+      (window as unknown as { __snapshotTest: { captureCurrentSnapshot: () => unknown } }).__snapshotTest.captureCurrentSnapshot(),
+    );
+    await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+    await dropdown.waitFor({ state: 'hidden' });
+    const insertedAfterBlur = await page.evaluate((snap) => {
+      const api = (window as unknown as {
+        __snapshotTest: { fireStaleTitlebarCallback: (s: unknown) => void; inserted: string[] };
+      }).__snapshotTest;
+      api.fireStaleTitlebarCallback(snap);
+      return [...api.inserted];
+    }, snapBeforeBlur);
+    assert.deepEqual(insertedAfterBlur, []);
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+
+    // 4. Open untracked [role="dialog"][aria-modal="true"] -> blocks both titlebar & native dispatch with zero write
+    await page.getByTestId('toggle-modal').click();
+    await page.getByTestId('untracked-modal').waitFor({ state: 'visible' });
+    const insertedWithModal = await page.evaluate(() => {
+      const api = (window as unknown as {
+        __snapshotTest: {
+          captureCurrentSnapshot: () => { contextGeneration: number; surface: string; sessionId: string | null };
+          fireStaleTitlebarCallback: (s: unknown) => void;
+          fireNativeDispatch: (p: unknown) => void;
+          inserted: string[];
+        };
+      }).__snapshotTest;
+      const snap = api.captureCurrentSnapshot();
+      api.fireStaleTitlebarCallback(snap);
+      api.fireNativeDispatch({
+        dispatchId: '77777777-7777-4777-8777-777777777777',
+        menuRevision: 1,
+        installationId: '10000000-0000-4000-8000-000000000001',
+        installedAt: 100,
+        commandId: 'cmd-01',
+        expectedContextGeneration: snap.contextGeneration,
+        expectedSurface: snap.surface,
+        expectedSessionId: snap.sessionId,
+      });
+      return [...api.inserted];
+    });
+    assert.deepEqual(insertedWithModal, []);
+
+    // 5. Close modal -> clicking menu item writes cleanly once
+    await page.getByTestId('toggle-modal').click();
+    await trigger.click();
+    await dropdown.waitFor({ state: 'visible' });
+    await page.getByTestId('titlebar-extension-cmd-example.menu-01-cmd-01').click();
+    const insertedFinal = await page.evaluate(() => [
+      ...(window as unknown as { __snapshotTest: { inserted: string[] } }).__snapshotTest.inserted,
+    ]);
+    assert.deepEqual(insertedFinal, ['Titlebar snapshot text\n']);
   },
 );

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   ExtensionMenuCommandItem,
   ExtensionMenuDispatchPayloadT,
@@ -15,9 +15,11 @@ import {
   ExtensionMenuDispatchGuard,
   computeExtensionMenuEligibility,
   createExtensionMenuDispatchId,
+  hasBlockingModalDialog,
   type ExtensionMenuEligibilityInputs,
   type ExtensionMenuGuardRejectionReason,
   type ExtensionMenuLiveTargetState,
+  type ExtensionMenuOpenSnapshot,
 } from './extensionMenus.js';
 
 export interface UseExtensionMenuBridgeOptions {
@@ -31,7 +33,11 @@ export interface UseExtensionMenuBridgeOptions {
 
 export interface ExtensionMenuBridgeHandle {
   readonly eligible: boolean;
-  readonly dispatchTitlebarCommand: (item: ExtensionMenuCommandItem) => void;
+  readonly contextSnapshot: ExtensionMenuOpenSnapshot;
+  readonly dispatchTitlebarCommand: (
+    item: ExtensionMenuCommandItem,
+    openSnapshot?: ExtensionMenuOpenSnapshot | null,
+  ) => void;
 }
 
 function isCatalogRejection(reason: ExtensionMenuGuardRejectionReason): boolean {
@@ -67,7 +73,14 @@ export function useExtensionMenuBridge(
 
   useEffect(() => {
     const onFocus = (): void => setWindowFocused(true);
-    const onBlur = (): void => setWindowFocused(false);
+    const onBlur = (): void => {
+      liveTargetRef.current = {
+        ...liveTargetRef.current,
+        windowFocused: false,
+        eligible: false,
+      };
+      setWindowFocused(false);
+    };
     const onNewConversation = (): void => setNewConversationTick((n) => n + 1);
     window.addEventListener('focus', onFocus);
     window.addEventListener('blur', onBlur);
@@ -143,6 +156,7 @@ export function useExtensionMenuBridge(
       getLiveState: () => liveTargetRef.current,
       getCatalog: () => catalogRef.current.getSnapshot(),
       getSurfacePrefs: () => getSurfacePrefsRef.current?.(liveTargetRef.current.surface),
+      hasBlockingModal: hasBlockingModalDialog,
       onInsertTemplate: (text) => requestInsertDraftTemplate(text),
       onPrepareSkill: (command) => {
         if (!liveTargetRef.current.sessionId) {
@@ -169,22 +183,28 @@ export function useExtensionMenuBridge(
     });
   }, [consumePayload]);
 
+  const contextSnapshot = useMemo<ExtensionMenuOpenSnapshot>(
+    () => ({ contextGeneration, surface, sessionId }),
+    [contextGeneration, surface, sessionId],
+  );
+
   const dispatchTitlebarCommand = useCallback(
-    (item: ExtensionMenuCommandItem): void => {
-      const live = liveTargetRef.current;
+    (item: ExtensionMenuCommandItem, openSnapshot?: ExtensionMenuOpenSnapshot | null): void => {
+      if (openSnapshot === null) return;
+      const expected = openSnapshot ?? liveTargetRef.current;
       consumePayload({
         dispatchId: createExtensionMenuDispatchId(),
         menuRevision: 0,
         installationId: item.installationId,
         installedAt: item.installedAt,
         commandId: item.commandId,
-        expectedContextGeneration: live.contextGeneration,
-        expectedSurface: live.surface,
-        expectedSessionId: live.sessionId,
+        expectedContextGeneration: expected.contextGeneration,
+        expectedSurface: expected.surface,
+        expectedSessionId: expected.sessionId,
       });
     },
     [consumePayload],
   );
 
-  return { eligible, dispatchTitlebarCommand };
+  return { eligible, contextSnapshot, dispatchTitlebarCommand };
 }

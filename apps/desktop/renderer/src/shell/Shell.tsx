@@ -94,7 +94,10 @@ import {
 import { ExtensionTitlebarMenu } from '../features/extensions/ExtensionTitlebarMenu.js';
 import { useSkillStatus } from '../features/extensions/SkillStatusProvider.js';
 import { useExtensionMenuBridge } from '../features/extensions/useExtensionMenuBridge.js';
-import type { ExtensionMenuCommandItem } from '../features/extensions/extensionMenus.js';
+import type {
+  ExtensionMenuCommandItem,
+  ExtensionMenuOpenSnapshot,
+} from '../features/extensions/extensionMenus.js';
 import { interactionsForSession } from '../features/session/sessionInteractionRouting.js';
 import { useConfirmStore } from '../store/confirmStore.js';
 import { PartnerExtensionView } from '../features/extensions/PartnerExtensionView.js';
@@ -440,6 +443,7 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [helpOverlayOpen, setHelpOverlayOpen] = useState(false);
   const [proposalDialogOpen, setProposalDialogOpen] = useState(false);
+  const [automationProposalDialogOpen, setAutomationProposalDialogOpen] = useState(false);
   const {
     catalog: extensionCatalogStore,
     snapshot: extensionCatalog,
@@ -1566,6 +1570,7 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
   const { noSessionDialogOpen } = useSkillStatus();
   const {
     eligible: extensionMenuEligible,
+    contextSnapshot: extensionMenuContextSnapshot,
     dispatchTitlebarCommand: handleSelectExtensionMenuCommand,
   } = useExtensionMenuBridge({
     catalog: extensionCatalogStore,
@@ -1585,6 +1590,7 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
       permissionModalOpen,
       confirmDialogOpen,
       proposalDialogOpen,
+      automationProposalDialogOpen,
       noSessionSkillDialogOpen: noSessionDialogOpen,
     },
   });
@@ -1626,6 +1632,7 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
           focusMode={fullscreenRead}
           diagnosticsOpen={diagnosticsOpen}
           extensionMenuEligible={extensionMenuEligible}
+          extensionMenuContextSnapshot={extensionMenuContextSnapshot}
           onSelectExtensionMenuCommand={handleSelectExtensionMenuCommand}
           onToggleLeftSidebar={toggleLeftSidebar}
           onToggleRightSidebar={() => {
@@ -2045,7 +2052,7 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
         onSetTaskDockWidthMode={setTaskDockWidthPreset}
       />
       <SpaceExtensionProposalDialog onOpenChange={setProposalDialogOpen} />
-      <AutomationProposalCard />
+      <AutomationProposalCard onOpenChange={setAutomationProposalDialogOpen} />
       <HelpOverlayController onOpenChange={setHelpOverlayOpen} />
       <CommandPaletteController onOpenChange={setCommandPaletteOpen} />
 
@@ -2065,7 +2072,11 @@ interface AppTopMenuProps {
   readonly focusMode: boolean;
   readonly diagnosticsOpen: boolean;
   readonly extensionMenuEligible?: boolean;
-  readonly onSelectExtensionMenuCommand?: (item: ExtensionMenuCommandItem) => void;
+  readonly extensionMenuContextSnapshot?: ExtensionMenuOpenSnapshot;
+  readonly onSelectExtensionMenuCommand?: (
+    item: ExtensionMenuCommandItem,
+    openSnapshot?: ExtensionMenuOpenSnapshot,
+  ) => void;
   readonly onToggleLeftSidebar: () => void;
   readonly onToggleRightSidebar: () => void;
   readonly onToggleFocusMode: () => void;
@@ -2124,6 +2135,7 @@ export function AppTopMenu({
   focusMode,
   diagnosticsOpen,
   extensionMenuEligible = true,
+  extensionMenuContextSnapshot,
   onSelectExtensionMenuCommand,
   onToggleLeftSidebar,
   onToggleRightSidebar,
@@ -2479,6 +2491,7 @@ export function AppTopMenu({
           uiCatalog={optionalExtensions.snapshot.uiCatalog}
           surface={currentSurface}
           eligible={extensionMenuEligible}
+          contextSnapshot={extensionMenuContextSnapshot}
           surfacePrefs={optionalExtensions.homePrefsSnapshot.prefs[currentSurface]}
           open={openMenu === 'extensions'}
           onOpenChange={(nextOpen) => setOpenMenu(nextOpen ? 'extensions' : null)}

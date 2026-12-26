@@ -2037,6 +2037,68 @@ test('host API v7 applicationMenus rejects duplicates, capacity overflow, surfac
       },
     ],
     [
+      'mid-word mnemonic accelerator in applicationMenus title',
+      {
+        contributes: {
+          applicationMenus: [{ id: 'g1', title: 'E&xit', commands: ['cmd-0'] }],
+        },
+      },
+    ],
+    [
+      'mnemonic accelerator in referenced command title for applicationMenus',
+      {
+        commands: [
+          {
+            id: 'cmd-0',
+            title: 'Save &As',
+            action: { type: 'composer.insertText', text: '模板 0' },
+          },
+        ],
+      },
+    ],
+    [
+      'mid-word mnemonic accelerator in referenced command title for applicationMenus',
+      {
+        commands: [
+          {
+            id: 'cmd-0',
+            title: 'E&xit Now',
+            action: { type: 'composer.insertText', text: '模板 0' },
+          },
+        ],
+      },
+    ],
+    [
+      'URL in referenced command title for applicationMenus',
+      {
+        commands: [
+          {
+            id: 'cmd-0',
+            title: 'Open https://evil.example',
+            action: { type: 'composer.insertText', text: '模板 0' },
+          },
+        ],
+      },
+    ],
+    [
+      'mnemonic accelerator in manifest name when applicationMenus declared',
+      {
+        name: 'Sales &Ops',
+      },
+    ],
+    [
+      'mid-word mnemonic accelerator in manifest name when applicationMenus declared',
+      {
+        name: 'E&xit Pack',
+      },
+    ],
+    [
+      'URL in manifest name when applicationMenus declared',
+      {
+        name: 'https://evil.example pack',
+      },
+    ],
+    [
       'system role field on applicationMenus group rejected',
       {
         contributes: {
@@ -2086,6 +2148,24 @@ test('host API v7 applicationMenus rejects duplicates, capacity overflow, surfac
       `expected rejection for: ${label}`,
     );
   }
+
+  // Ordinary ampersands surrounded by spaces remain valid in manifest name, menu title, and command title
+  const validAmpersands = spaceExtensionManifestSchema.safeParse(
+    validMenuPack({
+      name: 'Sales & Ops',
+      commands: [
+        {
+          id: 'cmd-0',
+          title: 'Draft & Send',
+          action: { type: 'composer.insertText', text: '模板 0' },
+        },
+      ],
+      contributes: {
+        applicationMenus: [{ id: 'g1', title: 'Clients & Deals', commands: ['cmd-0'] }],
+      },
+    }),
+  );
+  assert.equal(validAmpersands.success, true);
 });
 
 test('extension menu context update and menu dispatch channels validate strict payloads', () => {

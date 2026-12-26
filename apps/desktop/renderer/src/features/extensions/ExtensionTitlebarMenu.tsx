@@ -9,6 +9,7 @@ import { useI18n } from '../../i18n/I18nProvider.js';
 import {
   buildExtensionMenuModel,
   type ExtensionMenuCommandItem,
+  type ExtensionMenuOpenSnapshot,
   type ExtensionMenuSourceGroup,
 } from './extensionMenus.js';
 import { useSkillStatus } from './SkillStatusProvider.js';
@@ -18,11 +19,15 @@ export interface ExtensionTitlebarMenuProps {
   readonly uiCatalog: readonly SpaceExtensionUiCatalogEntryT[];
   readonly surface: Surface;
   readonly eligible: boolean;
+  readonly contextSnapshot?: ExtensionMenuOpenSnapshot;
   readonly surfacePrefs?: SpaceExtensionSurfaceHomePrefsT | null;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly onMouseEnterTrigger?: () => void;
-  readonly onSelectCommand: (item: ExtensionMenuCommandItem) => void;
+  readonly onSelectCommand: (
+    item: ExtensionMenuCommandItem,
+    openSnapshot?: ExtensionMenuOpenSnapshot,
+  ) => void;
 }
 
 type SkillStatusHandle = ReturnType<typeof useSkillStatus>;
@@ -118,6 +123,7 @@ export function ExtensionTitlebarMenu({
   uiCatalog,
   surface,
   eligible,
+  contextSnapshot,
   surfacePrefs,
   open,
   onOpenChange,
@@ -127,6 +133,12 @@ export function ExtensionTitlebarMenu({
   const { effectiveLocale, t } = useI18n();
   const skills = useSkillStatus();
   const [overflowExpanded, setOverflowExpanded] = useState(false);
+  const [openedContext, setOpenedContext] = useState<{
+    readonly snapshot: ExtensionMenuOpenSnapshot | undefined;
+    readonly surface: Surface;
+    readonly eligible: boolean;
+  } | null>(() => (open ? { snapshot: contextSnapshot, surface, eligible } : null));
+  const prevOpenRef = useRef(open);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const focusFirstOnOpenRef = useRef(false);
@@ -145,6 +157,33 @@ export function ExtensionTitlebarMenu({
     [effectiveLocale, eligible, isMac, surface, surfacePrefs, uiCatalog],
   );
 
+  // Capture open-time context snapshot on open; auto-close whenever context changes while open.
+  useEffect(() => {
+    const wasOpen = prevOpenRef.current;
+    prevOpenRef.current = open;
+    if (!open) {
+      setOpenedContext(null);
+      return;
+    }
+    if (!wasOpen || openedContext === null) {
+      setOpenedContext({ snapshot: contextSnapshot, surface, eligible });
+      return;
+    }
+    const prevSnap = openedContext.snapshot;
+    const contextChanged =
+      openedContext.surface !== surface ||
+      openedContext.eligible !== eligible ||
+      (prevSnap !== undefined &&
+        contextSnapshot !== undefined &&
+        (prevSnap.contextGeneration !== contextSnapshot.contextGeneration ||
+          prevSnap.surface !== contextSnapshot.surface ||
+          prevSnap.sessionId !== contextSnapshot.sessionId));
+    if (contextChanged) {
+      setOpenedContext(null);
+      onOpenChange(false);
+    }
+  }, [contextSnapshot, eligible, onOpenChange, open, openedContext, surface]);
+
   useEffect(() => {
     if (!open) {
       setOverflowExpanded(false);
@@ -157,7 +196,11 @@ export function ExtensionTitlebarMenu({
         triggerRef.current?.focus();
       }
     };
+    const onWinBlur = (): void => {
+      onOpenChange(false);
+    };
     window.addEventListener('keydown', onWinKeyDown);
+    window.addEventListener('blur', onWinBlur);
     if (focusFirstOnOpenRef.current) {
       focusFirstOnOpenRef.current = false;
       const first = menuRef.current?.querySelector<HTMLButtonElement>(
@@ -167,6 +210,7 @@ export function ExtensionTitlebarMenu({
     }
     return () => {
       window.removeEventListener('keydown', onWinKeyDown);
+      window.removeEventListener('blur', onWinBlur);
     };
   }, [onOpenChange, open]);
 
@@ -181,8 +225,9 @@ export function ExtensionTitlebarMenu({
 
   const handleActivate = (item: ExtensionMenuCommandItem): void => {
     if (!item.enabled) return;
+    const openSnapshot = openedContext?.snapshot ?? contextSnapshot;
     onOpenChange(false);
-    onSelectCommand(item);
+    onSelectCommand(item, openSnapshot);
   };
 
   const handleTriggerKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>): void => {

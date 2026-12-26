@@ -15,6 +15,7 @@ import {
   type SupportedLocaleT,
   type Surface,
 } from '@kodax-space/space-ipc-schema';
+import { getDiagnosticsLogger } from '../diagnostics/runtime.js';
 
 export {
   MAX_TOP_LEVEL_EXTENSION_MENU_SOURCES,
@@ -511,8 +512,14 @@ export class ExtensionApplicationMenuController {
     try {
       const prefs = await this.host.getHomePrefs();
       this.applyHomePrefs(prefs);
-    } catch {
+    } catch (error) {
       // Fail closed: keep existing cached prefs or defaults.
+      getDiagnosticsLogger()?.warn(
+        'space-extensions',
+        'menu_refresh_home_prefs_failed',
+        'Failed to refresh extension home preferences for application menu',
+        { error: error instanceof Error ? error.message : String(error) },
+      );
     }
   }
 
@@ -528,8 +535,14 @@ export class ExtensionApplicationMenuController {
       if (prefs) this.cachedHomePrefs = prefs;
       this.registry.bumpMenuRevision();
       this.rebuildFromCache();
-    } catch {
+    } catch (error) {
       // Fail closed: keep empty menu if catalog cannot be read.
+      getDiagnosticsLogger()?.warn(
+        'space-extensions',
+        'menu_refresh_catalog_failed',
+        'Failed to refresh extension catalog for application menu',
+        { error: error instanceof Error ? error.message : String(error) },
+      );
       if (token !== this.refreshToken) return;
       this.cachedCatalog = [];
       this.registry.bumpMenuRevision();

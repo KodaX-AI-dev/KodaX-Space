@@ -4,7 +4,6 @@
 // 我们维护一个 "current webContents getter"，main.ts 在 createMainWindow 时调
 // setRendererTarget(getter) 注入，handler/host 用 pushToRenderer 走这个 getter 间接拿当前 webContents。
 
-import { createRequire } from 'node:module';
 import {
   PUSH_CHANNEL_NAMES,
   getPushChannel,
@@ -12,8 +11,15 @@ import {
   type PushPayload,
 } from '@kodax-space/space-ipc-schema';
 import type { WebContents } from 'electron';
+import { getDiagnosticsLogger } from '../diagnostics/runtime.js';
+
+export interface BroadcastWindow {
+  readonly isDestroyed: () => boolean;
+  readonly webContents: WebContents;
+}
 
 let targetGetter: (() => WebContents | null) | null = null;
+let allWindowsProvider: (() => readonly BroadcastWindow[]) | null = null;
 
 type LiveChangeObserver = (update: PushPayload<'session.liveChanged'>) => void;
 const liveChangeObservers = new Set<LiveChangeObserver>();
@@ -41,12 +47,42 @@ export function setRendererTarget(getter: () => WebContents | null): void {
   targetGetter = getter;
 }
 
+/** main.ts injects `() => BrowserWindow.getAllWindows()` for cross-window broadcasts. */
+export function setAllWindowsProvider(
+  getter: (() => readonly BroadcastWindow[]) | null,
+): void {
+  allWindowsProvider = getter;
+}
+
 /** True only for the current primary application renderer. */
 export function isRendererTarget(sender: WebContents): boolean {
   const target = targetGetter?.();
   return (
     target !== null && target !== undefined && !target.isDestroyed() && sender.id === target.id
   );
+}
+
+function validatePushPayload<C extends PushChannelName>(
+  channel: C,
+  payload: PushPayload<C>,
+): PushPayload<C> | null {
+  if (!PUSH_CHANNEL_NAMES.has(channel)) {
+    console.error(`[push] channel not in PUSH_CHANNEL_NAMES: ${channel}`);
+    return null;
+  }
+  const def = getPushChannel(channel);
+  if (!def) {
+    console.error(`[push] no schema for channel: ${channel}`);
+    return null;
+  }
+  const parsed = def.payload.safeParse(payload);
+  if (!parsed.success) {
+    // 只打 issue paths，不打值——payload 在 Real adapter 接入后可能携带 prompt / API key / 文件内容
+    const paths = parsed.error.issues.map((i) => i.path.join('.')).join(', ');
+    console.error(`[push] ${channel} payload schema invalid at: ${paths}`);
+    return null;
+  }
+  return parsed.data as PushPayload<C>;
 }
 
 /**
@@ -59,24 +95,11 @@ export function pushToRenderer<C extends PushChannelName>(
   channel: C,
   payload: PushPayload<C>,
 ): void {
-  if (!PUSH_CHANNEL_NAMES.has(channel)) {
-    console.error(`[push] channel not in PUSH_CHANNEL_NAMES: ${channel}`);
-    return;
+  const validated = validatePushPayload(channel, payload);
+  if (validated === null) return;
+  if (channel === 'session.liveChanged') {
+    notifyLiveChangeObservers(validated as PushPayload<'session.liveChanged'>);
   }
-  const def = getPushChannel(channel);
-  if (!def) {
-    console.error(`[push] no schema for channel: ${channel}`);
-    return;
-  }
-  const parsed = def.payload.safeParse(payload);
-  if (!parsed.success) {
-    // 只打 issue paths，不打值——payload 在 Real adapter 接入后可能携带 prompt / API key / 文件内容
-    const paths = parsed.error.issues.map((i) => i.path.join('.')).join(', ');
-    console.error(`[push] ${channel} payload schema invalid at: ${paths}`);
-    return;
-  }
-  if (channel === 'session.liveChanged')
-    notifyLiveChangeObservers(parsed.data as PushPayload<'session.liveChanged'>);
 
   // 区分两种"无窗口"——便于调试启动期事件丢失
   if (targetGetter === null) {
@@ -91,7 +114,7 @@ export function pushToRenderer<C extends PushChannelName>(
     return;
   }
   try {
-    wc.send(channel, parsed.data);
+    wc.send(channel, validated);
   } catch (err) {
     // wc.send 在 webContents 进入异常状态时会 throw；不让一次 push 失败拖垮整个事件流
     const msg = err instanceof Error ? err.message : String(err);
@@ -101,59 +124,46 @@ export function pushToRenderer<C extends PushChannelName>(
 
 /**
  * Broadcasts a validated push event to all open BrowserWindows (used for cross-window preference sync).
- * Falls back to `pushToRenderer` when running outside an Electron runtime (e.g. unit tests).
+ * Falls back to `pushToRenderer` when no all-windows provider is configured or no windows are open.
  */
 export function pushToAllWindows<C extends PushChannelName>(
   channel: C,
   payload: PushPayload<C>,
 ): void {
-  if (!PUSH_CHANNEL_NAMES.has(channel)) {
-    console.error(`[push] channel not in PUSH_CHANNEL_NAMES: ${channel}`);
-    return;
-  }
-  const def = getPushChannel(channel);
-  if (!def) {
-    console.error(`[push] no schema for channel: ${channel}`);
-    return;
-  }
-  const parsed = def.payload.safeParse(payload);
-  if (!parsed.success) {
-    const paths = parsed.error.issues.map((i) => i.path.join('.')).join(', ');
-    console.error(`[push] ${channel} payload schema invalid at: ${paths}`);
-    return;
-  }
+  const validated = validatePushPayload(channel, payload);
+  if (validated === null) return;
 
-  let windows: readonly { readonly isDestroyed: () => boolean; readonly webContents: WebContents }[] =
-    [];
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const meta = typeof require !== 'undefined' ? null : (import.meta as any);
-    const req = meta ? createRequire(meta.url) : require;
-    const electronMod = req('electron') as {
-      readonly BrowserWindow?: {
-        readonly getAllWindows: () => Array<{
-          readonly isDestroyed: () => boolean;
-          readonly webContents: WebContents;
-        }>;
-      };
-    };
-    windows = electronMod.BrowserWindow?.getAllWindows() ?? [];
-  } catch {
-    windows = [];
+  let windows: readonly BroadcastWindow[] = [];
+  if (allWindowsProvider) {
+    try {
+      windows = allWindowsProvider();
+    } catch (err) {
+      getDiagnosticsLogger()?.warn(
+        'ipc',
+        'push_all_windows_lookup_failed',
+        'Failed to enumerate open windows for IPC broadcast; falling back to primary renderer',
+        { channel, error: err instanceof Error ? err.message : String(err) },
+      );
+      windows = [];
+    }
   }
 
   if (windows.length === 0) {
-    pushToRenderer(channel, parsed.data as PushPayload<C>);
+    pushToRenderer(channel, validated);
     return;
   }
 
   for (const win of windows) {
     if (win.isDestroyed() || win.webContents.isDestroyed()) continue;
     try {
-      win.webContents.send(channel, parsed.data);
+      win.webContents.send(channel, validated);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      console.error(`[push] ${channel} broadcast send threw: ${msg}`);
+      getDiagnosticsLogger()?.warn(
+        'ipc',
+        'push_all_windows_send_failed',
+        'Failed to broadcast IPC push to a window',
+        { channel, error: err instanceof Error ? err.message : String(err) },
+      );
     }
   }
 }

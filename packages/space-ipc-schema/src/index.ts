@@ -1019,14 +1019,27 @@ export {
 export {
   MAX_TOP_LEVEL_EXTENSION_MENU_SOURCES,
   buildExtensionMenuModel,
+  buildGroupOrderIndex,
+  buildItemOrderIndex,
   escapeNativeMenuLabel,
+  extensionGroupRankKey,
+  extensionItemRankKey,
   isApplicationMenuCommandVisible,
+  sortByUserRank,
   type BuildExtensionMenuModelOptions,
   type ExtensionMenuCommandItem,
   type ExtensionMenuModel,
   type ExtensionMenuSourceGroup,
   type ExtensionMenuSubGroup,
 } from './extension-menu.js';
+export {
+  BRAND_IMAGE_ERROR_MESSAGES,
+  assertValidBrandPngDimensions,
+  inspectBrandPngStructure,
+  maxInterlacedPngInflateBytes,
+  type BrandPngChunkRange,
+  type ParsedBrandPngHeader,
+} from './brand-png.js';
 export {
   spaceExpertTypeSchema,
   spaceExpertListingTypeSchema,

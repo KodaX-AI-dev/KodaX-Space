@@ -240,7 +240,11 @@ export function AutomationProposalModal({
   );
 }
 
-export function AutomationProposalCard(): JSX.Element | null {
+export function AutomationProposalCard({
+  onOpenChange,
+}: {
+  readonly onOpenChange?: (open: boolean) => void;
+} = {}): JSX.Element | null {
   const { t } = useI18n();
   const [proposals, setProposals] = useState<readonly AutomationProposalT[]>([]);
   const [busy, setBusy] = useState(false);
@@ -278,6 +282,13 @@ export function AutomationProposalCard(): JSX.Element | null {
   }, []);
 
   const current = proposals[0];
+
+  useEffect(() => {
+    onOpenChange?.(current !== undefined);
+    return () => {
+      onOpenChange?.(false);
+    };
+  }, [current, onOpenChange]);
 
   const handleDismiss = useCallback(async () => {
     const bridge = window.kodaxSpace;
