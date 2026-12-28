@@ -1091,10 +1091,8 @@ test('F155: pure declarative quick-action extensions transform Space dynamically
     await bar.getByRole('button', { name: '翻译' }).click();
     await expect(composer).toHaveText('/review ');
 
-    await composer.click();
-    await page.keyboard.press(selectAllKey);
-    await page.keyboard.press('Backspace');
-    await page.keyboard.type('保留我选中的用户文字');
+    await composer.fill('保留我选中的用户文字');
+    await expect(composer).toHaveText('保留我选中的用户文字');
 
     // Scenario D: install & enable Developer Essentials alongside Office Essentials
     const devInstalled = await page.evaluate(async (filePath) => {
