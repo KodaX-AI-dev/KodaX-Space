@@ -20,6 +20,7 @@ const HOST_METHODS = [
   'session.create',
   'session.settings.get',
   'session.settings.update',
+  'session.policy.get',
   'session.policy.update',
   'session.cancel',
   'input.submit',
@@ -316,6 +317,9 @@ test('updateSessionSettings skips wiki mount sync when provider did not change a
       if (method === 'session.get') {
         return { session: sessionSummary, phase: 'idle' };
       }
+      if (method === 'session.policy.get') {
+        return { policy: {} };
+      }
       if (method === 'session.settings.get') {
         return {
           settings: { provider: hostProvider, permissionMode: 'auto' },
@@ -607,6 +611,7 @@ test('startManagedRun reuses settings and partner identity within a single submi
         };
       }
       if (method === 'skill.list') return { items: [] };
+      if (method === 'session.policy.get') return { policy: {} };
       throw new Error(`unexpected method ${method}`);
     },
   } as unknown as KodaXHostClient<'local'>;
@@ -739,6 +744,7 @@ test('syncSession reuses initialSettings when roots match and falls back to fres
       if (method === 'session.get') {
         return { session: { id: 's_cas_1' }, phase: 'idle' };
       }
+      if (method === 'session.policy.get') return { policy: {} };
       if (method === 'session.policy.update') return { ok: true };
       throw new Error(`unexpected method ${method}`);
     },

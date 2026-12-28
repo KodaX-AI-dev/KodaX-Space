@@ -13,6 +13,7 @@ import { getKodaxDir } from '../kodax/data-paths.js';
 import { isHostError } from '../kodax/runtime/host-catalog.js';
 import { prepareWikiSessionMounts } from './mounts.js';
 import { wikiRegistryStore, type WikiRegistryStore } from './registry-store.js';
+import { setWikiSessionAllowedRoots } from './session-access-store.js';
 import { beginWikiSnapshot, finishWikiSnapshotIfChanged } from './snapshots.js';
 import type {
   FinishWikiSnapshotResult,
@@ -38,7 +39,7 @@ export type WikiSessionSettingsSnapshot = Pick<
 export interface WikiSyncHostClient {
   call<
     M extends
-      | 'session.get'
+      | 'session.policy.get'
       | 'session.settings.get'
       | 'session.settings.update'
       | 'session.policy.update',
@@ -351,13 +352,18 @@ export class WikiSessionSyncCoordinator {
 
   async syncSession(input: SyncWikiSessionInput): Promise<PreparedWikiSessionMounts> {
     return this.runSerialized(input.sessionId, async () => {
+      const effectiveKodaxHome = input.kodaxHome ?? this.kodaxHome ?? getKodaxDir();
       const evaluated = await evaluateProjectMounts(this.store, input.projectRoot, {
         ...(input.activeProvider !== undefined ? { activeProvider: input.activeProvider } : {}),
-        ...((input.kodaxHome ?? this.kodaxHome)
-          ? { kodaxHome: input.kodaxHome ?? this.kodaxHome }
-          : {}),
+        kodaxHome: effectiveKodaxHome,
       });
       const { prepared } = evaluated;
+
+      await setWikiSessionAllowedRoots(
+        effectiveKodaxHome,
+        input.sessionId,
+        prepared.activeMounts.map((mount) => mount.rootDir),
+      );
 
       await syncSessionRoots(
         input.client,
@@ -380,25 +386,38 @@ export class WikiSessionSyncCoordinator {
         this.lastPromptBySession.set(input.sessionId, promptText);
       } else {
         const shouldSkip =
-          !input.forcePolicyUpdate &&
-          ((promptText === '' && previousPrompt === undefined) || promptText === previousPrompt);
+          !input.forcePolicyUpdate && previousPrompt !== undefined && promptText === previousPrompt;
         if (!shouldSkip) {
-          const { session } = await input.client.call('session.get', {
-            sessionId: input.sessionId,
-          });
-          const existingPolicy = (session as { readonly policy?: WikiSessionPolicy }).policy;
-          const hadWikiEntry = Boolean(
-            existingPolicy?.prompt?.context?.some((entry) => entry.key === WIKI_MOUNTS_PROMPT_KEY),
-          );
-          if (promptText !== '' || hadWikiEntry) {
-            const nextPolicy = mergeWikiPromptIntoPolicy(existingPolicy, promptText);
-            await input.client.call('session.policy.update', {
-              requestId: randomUUID(),
+          for (let attempt = 0; attempt < MAX_SETTINGS_CAS_ATTEMPTS; attempt += 1) {
+            const { policy: existingPolicy } = await input.client.call('session.policy.get', {
               sessionId: input.sessionId,
-              policy: nextPolicy,
             });
+            const hadWikiEntry = Boolean(
+              existingPolicy?.prompt?.context?.some(
+                (entry) => entry.key === WIKI_MOUNTS_PROMPT_KEY,
+              ),
+            );
+            if (promptText !== '' || hadWikiEntry) {
+              const nextPolicy = mergeWikiPromptIntoPolicy(existingPolicy, promptText);
+              const promptOnlyPolicy: WikiSessionPolicy =
+                nextPolicy.prompt !== undefined ? { prompt: nextPolicy.prompt } : {};
+              try {
+                await input.client.call('session.policy.update', {
+                  requestId: randomUUID(),
+                  sessionId: input.sessionId,
+                  ifPrompt: existingPolicy?.prompt ?? null,
+                  policy: promptOnlyPolicy,
+                });
+              } catch (error) {
+                if (attempt < MAX_SETTINGS_CAS_ATTEMPTS - 1 && isHostError(error, 'conflict')) {
+                  continue;
+                }
+                throw error;
+              }
+            }
+            this.lastPromptBySession.set(input.sessionId, promptText);
+            break;
           }
-          this.lastPromptBySession.set(input.sessionId, promptText);
         }
       }
 

@@ -11,7 +11,12 @@ import os from 'node:os';
 import path from 'node:path';
 import type { HostCallParams, HostCallResult } from '@kodax-ai/kodax/client';
 import type { PartnerSourceExtractionFormat } from '../kodax/partner-source-extraction-protocol.js';
+import { getKodaxDir } from '../kodax/data-paths.js';
 import { isHostError } from '../kodax/runtime/host-catalog.js';
+import {
+  removeWikiSessionAllowedRoots,
+  setWikiSessionAllowedRoots,
+} from './session-access-store.js';
 import {
   LARGE_PLAIN_TEXT_THRESHOLD_BYTES,
   detectBinaryExtractionFormat,
@@ -26,18 +31,9 @@ import {
   pathExists,
   resolveSafeWikiPath,
 } from './fs-utils.js';
-import {
-  readWikiManifest,
-  readWikiPolicy,
-  registerRawSource,
-  scanRawChanges,
-} from './manifest.js';
+import { readWikiManifest, readWikiPolicy, registerRawSource, scanRawChanges } from './manifest.js';
 import { isProviderAllowed } from './mounts.js';
-import {
-  beginWikiSnapshot,
-  finishWikiSnapshot,
-  finishWikiSnapshotIfChanged,
-} from './snapshots.js';
+import { beginWikiSnapshot, finishWikiSnapshot, finishWikiSnapshotIfChanged } from './snapshots.js';
 import type {
   FinishWikiSnapshotResult,
   WikiFileChange,
@@ -189,6 +185,7 @@ export interface RunMaintenanceTaskInput {
    * sets `permissionMode: 'plan'` and `writableRoots: null`, and disables snapshot capture by default.
    */
   readonly readOnly?: boolean;
+  readonly kodaxHome?: string;
   readonly client: WikiMaintenanceHostClient;
   readonly issueLeases: WikiMaintenanceLeaseIssuer;
   readonly signal?: AbortSignal;
@@ -308,7 +305,9 @@ async function copySourceIntoRaw(
   const resolvedSrc = path.resolve(srcPath);
   const stat = await fs.lstat(resolvedSrc);
   if (!stat.isFile() || stat.isSymbolicLink()) {
-    throw new Error(`Source must be a regular file (symlinks/directories are not allowed): ${srcPath}`);
+    throw new Error(
+      `Source must be a regular file (symlinks/directories are not allowed): ${srcPath}`,
+    );
   }
 
   const resolvedRoot = path.resolve(wikiRoot);
@@ -349,7 +348,11 @@ async function copySourceIntoRaw(
   }
 
   const fallbackRel = `raw/${stem}-${stamp}-${randomUUID().slice(0, 6)}${ext}`;
-  await fs.copyFile(resolvedSrc, resolveSafeWikiPath(resolvedRoot, fallbackRel), fsConstants.COPYFILE_EXCL);
+  await fs.copyFile(
+    resolvedSrc,
+    resolveSafeWikiPath(resolvedRoot, fallbackRel),
+    fsConstants.COPYFILE_EXCL,
+  );
   return fallbackRel;
 }
 
@@ -375,7 +378,10 @@ async function probeUnsupportedBinary(filePath: string, bytes: number): Promise<
   }
 }
 
-function estimateContentTokens(bytes: number, binaryFormat: PartnerSourceExtractionFormat | null): number {
+function estimateContentTokens(
+  bytes: number,
+  binaryFormat: PartnerSourceExtractionFormat | null,
+): number {
   if (binaryFormat === 'PDF') {
     return Math.min(MAX_SINGLE_FILE_CONTENT_TOKENS, Math.max(500, Math.round(bytes * 0.18)));
   }
@@ -430,8 +436,7 @@ export async function estimateWikiIngest(
       const unsupportedBinary = needsBinaryExtraction
         ? false
         : await probeUnsupportedBinary(resolvedFile, bytes);
-      const needsChunking =
-        needsBinaryExtraction || bytes > LARGE_PLAIN_TEXT_THRESHOLD_BYTES;
+      const needsChunking = needsBinaryExtraction || bytes > LARGE_PLAIN_TEXT_THRESHOLD_BYTES;
 
       const contentTokens = unsupportedBinary ? 0 : estimateContentTokens(bytes, binaryFormat);
       const estimatedInputTokens = unsupportedBinary
@@ -495,8 +500,7 @@ export async function estimateWikiIngest(
     indexTokens * 2 + input.filePaths.length * 1200,
   );
   const organizeEstimatedOutputTokens = Math.max(1500, input.filePaths.length * 600);
-  const organizeEstimatedTotalTokens =
-    organizeEstimatedInputTokens + organizeEstimatedOutputTokens;
+  const organizeEstimatedTotalTokens = organizeEstimatedInputTokens + organizeEstimatedOutputTokens;
 
   const includeOrganize = input.runOrganizeAfterBatch ?? organizeRecommended;
   const totalEstimatedTokens =
@@ -661,9 +665,7 @@ async function waitForMaintenanceRun(
   const issueStop = (): void => {
     if (stopIssued) return;
     stopIssued = true;
-    void client
-      .call('run.stop', { requestId: randomUUID(), runId })
-      .catch(() => undefined);
+    void client.call('run.stop', { requestId: randomUUID(), runId }).catch(() => undefined);
   };
 
   if (signal?.aborted) {
@@ -736,6 +738,8 @@ export async function runMaintenanceTask(
     ? await fs.mkdtemp(path.join(os.tmpdir(), 'kodax-wiki-ro-'))
     : null;
   const sessionProjectRoot = tempReadOnlyRoot ?? resolvedRoot;
+  const accessKodaxHome = input.kodaxHome ?? getKodaxDir();
+  let maintenanceSessionId: string | null = null;
 
   try {
     const { session } = await input.client.call('session.create', {
@@ -757,6 +761,8 @@ export async function runMaintenanceTask(
         },
       },
     });
+    maintenanceSessionId = session.id;
+    await setWikiSessionAllowedRoots(accessKodaxHome, session.id, [resolvedRoot]);
 
     const currentSettings = await input.client.call('session.settings.get', {
       sessionId: session.id,
@@ -796,7 +802,8 @@ export async function runMaintenanceTask(
     const captureSnapshot =
       input.captureSnapshot !== undefined ? input.captureSnapshot : !isReadOnly;
     const snapshotHandle =
-      input.existingSnapshotHandle ?? (captureSnapshot ? await beginWikiSnapshot(resolvedRoot) : null);
+      input.existingSnapshotHandle ??
+      (captureSnapshot ? await beginWikiSnapshot(resolvedRoot) : null);
 
     // Snapshot I/O can outlive the Host that issued the leases.
     assertCanSubmit?.();
@@ -820,9 +827,7 @@ export async function runMaintenanceTask(
       const finishOpts = {
         kind: input.kind,
         summary:
-          waited.status === 'completed'
-            ? input.summary
-            : `${input.summary} (${waited.status})`,
+          waited.status === 'completed' ? input.summary : `${input.summary} (${waited.status})`,
         ...(waited.usage ? { usage: waited.usage } : {}),
         ...(input.sources && input.sources.length > 0 ? { sources: input.sources } : {}),
         ...(waited.status !== 'completed' ? { skipAutoRegisterRaw: true } : {}),
@@ -847,6 +852,11 @@ export async function runMaintenanceTask(
       ...(snapshot ? { snapshot } : {}),
     };
   } finally {
+    if (maintenanceSessionId) {
+      await removeWikiSessionAllowedRoots(accessKodaxHome, maintenanceSessionId).catch(
+        () => undefined,
+      );
+    }
     if (tempReadOnlyRoot) {
       await fs.rm(tempReadOnlyRoot, { recursive: true, force: true }).catch(() => undefined);
     }

@@ -69,6 +69,15 @@ async function extractPdfText(bytes: Buffer): Promise<string> {
   // GitHub's Node 20 release runners do not yet expose the ES2024 Promise capability helper used by
   // the standard build, so install the equivalent inside this isolated Worker before importing it.
   ensurePromiseWithResolvers();
+  // Preload the PDF.js fake-worker handler in-thread before importing pdf.mjs. When this worker is
+  // bundled as a single CJS file by esbuild, pdf.mjs would otherwise dynamically import relative
+  // `./pdf.worker.mjs` next to the bundle, which does not exist inside dist-electron or app.asar.
+  const pdfjsWorker = await import('pdfjs-dist/build/pdf.worker.mjs');
+  (
+    globalThis as typeof globalThis & {
+      pdfjsWorker?: { readonly WorkerMessageHandler: unknown };
+    }
+  ).pdfjsWorker = pdfjsWorker;
   const pdfjs = await import('pdfjs-dist/build/pdf.mjs');
   const loadingTask = pdfjs.getDocument({
     data: new Uint8Array(bytes),

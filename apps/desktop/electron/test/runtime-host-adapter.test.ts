@@ -427,9 +427,24 @@ function v1SessionBridge(
       await current().runs.abort(runId as string);
       return {};
     },
-    'session.policy.update': async ({ sessionId: id, policy }) => {
-      v2Policies.push({ sessionId: id as string, policy: policy as Record<string, unknown> });
-      return { policy };
+    'session.policy.get': async ({ sessionId: id }) => {
+      const latest = [...v2Policies].reverse().find((entry) => entry.sessionId === id);
+      return { policy: latest?.policy ?? {} };
+    },
+    'session.policy.update': async ({ sessionId: id, policy, ifPrompt }) => {
+      const incoming = (policy ?? {}) as Record<string, unknown>;
+      const latest = [...v2Policies].reverse().find((entry) => entry.sessionId === id);
+      const nextPolicy =
+        ifPrompt !== undefined
+          ? (() => {
+              const base = { ...(latest?.policy ?? {}) };
+              if (incoming.prompt !== undefined) base.prompt = incoming.prompt;
+              else delete base.prompt;
+              return base;
+            })()
+          : incoming;
+      v2Policies.push({ sessionId: id as string, policy: nextPolicy });
+      return { policy: nextPolicy };
     },
     'session.cancel': async ({ requestId, sessionId: id, ifRunId }) => {
       try {
@@ -660,7 +675,8 @@ function v1SessionBridge(
             status: (item.status as string | undefined) ?? 'running',
             spawnedAgents:
               (item.totalSpawned as number | undefined) ??
-              ((item.progress as { spawnedAgents?: number } | undefined)?.spawnedAgents ?? 0),
+              (item.progress as { spawnedAgents?: number } | undefined)?.spawnedAgents ??
+              0,
             startedAt:
               typeof item.startedAt === 'number'
                 ? item.startedAt
@@ -705,7 +721,7 @@ function v1SessionBridge(
           ...(snapshot.displayName !== undefined ? { displayName: snapshot.displayName } : {}),
           status: (snapshot.status as string | undefined) ?? 'running',
           spawnedAgents:
-            ((snapshot.progress as { spawnedAgents?: number } | undefined)?.spawnedAgents ?? 0),
+            (snapshot.progress as { spawnedAgents?: number } | undefined)?.spawnedAgents ?? 0,
           startedAt,
           updatedAt,
           ...(snapshot.endedAt !== undefined ? { endedAt: toMs(snapshot.endedAt) } : {}),
@@ -744,7 +760,16 @@ function v1SessionBridge(
         },
       };
     },
-    'workflow.start': async ({ sessionId: id, name, request, script, args, provider, model, leases }) => {
+    'workflow.start': async ({
+      sessionId: id,
+      name,
+      request,
+      script,
+      args,
+      provider,
+      model,
+      leases,
+    }) => {
       const source =
         name !== undefined
           ? { kind: 'name' as const, name: name as string }
@@ -835,9 +860,7 @@ function v1SessionBridge(
       const state = await current().daemon.inspect();
       const { preflight, owner } = state;
       const clientCount =
-        'clients' in preflight && Array.isArray(preflight.clients)
-          ? preflight.clients.length
-          : 1;
+        'clients' in preflight && Array.isArray(preflight.clients) ? preflight.clients.length : 1;
       return {
         canStop: preflight.canStop,
         owner: { pid: owner.pid },
@@ -1035,6 +1058,7 @@ const V1_BRIDGE_METHODS = [
   'session.rewind',
   'session.settings.get',
   'session.settings.update',
+  'session.policy.get',
   'session.policy.update',
   'session.cancel',
   'session.goal.get',
@@ -1213,8 +1237,12 @@ function v1BridgeHostClient(current: () => FixtureRuntime): KodaXHostClient<'loc
         },
       );
     },
-    call: async (method: string, params: V1BridgeParams = {}, options?: { signal?: AbortSignal }) => {
-      if (method === 'session.list' && !(hostAnswers.get(current())?.[method])) {
+    call: async (
+      method: string,
+      params: V1BridgeParams = {},
+      options?: { signal?: AbortSignal },
+    ) => {
+      if (method === 'session.list' && !hostAnswers.get(current())?.[method]) {
         const doc = await v1ToHostDocument(current());
         activeHostObserver?.onView(doc, { epoch: 'epoch-1', reset: false });
         return { items: doc.sessions };
@@ -1289,9 +1317,7 @@ function v1BridgeHostClient(current: () => FixtureRuntime): KodaXHostClient<'loc
 }
 
 type TestRuntimeHostAdapterOptions = RuntimeHostAdapterOptions & {
-  readonly runtimeFactory?: (
-    options: FixtureConnectOptions,
-  ) => Promise<FixtureRuntime>;
+  readonly runtimeFactory?: (options: FixtureConnectOptions) => Promise<FixtureRuntime>;
 };
 
 /** The production adapter; a fake Runtime without its own v2 double gets the v1 bridge. */
@@ -1334,7 +1360,11 @@ class RuntimeHostAdapter extends ProductionRuntimeHostAdapter {
             custom.close();
             bridged.close();
           },
-          call: (async (method: string, params?: unknown, callOptions?: { signal?: AbortSignal }) => {
+          call: (async (
+            method: string,
+            params?: unknown,
+            callOptions?: { signal?: AbortSignal },
+          ) => {
             if (customHandlers === undefined || method in customHandlers) {
               return custom.call(method as never, params as never, callOptions as never);
             }
@@ -3483,8 +3513,7 @@ test('daemon startup reconciles an unowned inline policy before Runtime initiali
   );
   assert.equal(timingEvents[1]?.data?.ownerStatus, 'unowned');
   const runtimeConnectTiming = timingEvents.find(
-    ({ scope, stage }) =>
-      scope === 'runtime-host-initialize' && stage === 'host_client_connect',
+    ({ scope, stage }) => scope === 'runtime-host-initialize' && stage === 'host_client_connect',
   );
   assert.equal(runtimeConnectTiming?.data?.runtimeId, 'rt_test');
   assert.equal(typeof runtimeConnectTiming?.data?.runtimeAgeMs, 'number');
@@ -7404,10 +7433,9 @@ test('exact Skill admission respects inherited permissions after clearing an ove
   });
   const adapter = createV2Adapter(createFakeRuntime(), host.factory);
   t.after(() => adapter.close());
-  await assert.rejects(
-    adapter.prepareSkillSettings('north', { permissionMode: 'full-access' }),
-    { reason: 'denied' },
-  );
+  await assert.rejects(adapter.prepareSkillSettings('north', { permissionMode: 'full-access' }), {
+    reason: 'denied',
+  });
   assert.deepEqual(updates, []);
   await adapter.prepareSkillSettings('north', { permissionMode: 'accept-edits', model: 'local' });
   assert.deepEqual(updates, [{ model: 'local' }]);
@@ -7438,7 +7466,10 @@ test('recover an exact Skill only from a matching submitted input, never by re-s
   }
   input = valid;
   assert.equal(await recover(), 'run');
-  assert.equal(host.calls.some(({ method }) => method === 'input.submit'), false);
+  assert.equal(
+    host.calls.some(({ method }) => method === 'input.submit'),
+    false,
+  );
 });
 
 test('only a matching submitted exact Skill receipt identifies an admitted Run', async (t) => {
@@ -7545,7 +7576,10 @@ test('exact Skill admission distinguishes Host refusals from uncertain outcomes'
         },
       },
     });
-    await assert.rejects(run, refusal ? { reason: refusal } : (error: unknown) => error === failure);
+    await assert.rejects(
+      run,
+      refusal ? { reason: refusal } : (error: unknown) => error === failure,
+    );
     assert.equal(adapter.activeRunId(sessionId), undefined);
   }
 });
@@ -8447,7 +8481,12 @@ test('a draining Host rejects new runs, queued inputs and workflows but still co
     );
     await assert.rejects(adapter.compactSession({ sessionId }), /draining/i);
     await assert.rejects(
-      adapter.startRuntimeActorTask({ sessionId, agentId: 'review', objective: 'x', readOnly: true }),
+      adapter.startRuntimeActorTask({
+        sessionId,
+        agentId: 'review',
+        objective: 'x',
+        readOnly: true,
+      }),
       /draining/i,
     );
     await assert.rejects(
@@ -8971,9 +9010,7 @@ test('after-turn submission uses the provider from the SDK effective Session set
   });
 
   assert.deepEqual(lastV2Lease('credential').providers, ['openai']);
-  const submitted = fake.calls.submitted[0] as Parameters<
-    FixtureRuntime['runs']['acceptInput']
-  >[0];
+  const submitted = fake.calls.submitted[0] as Parameters<FixtureRuntime['runs']['acceptInput']>[0];
   assert.match(submitted.inputId, /^space-input-/);
   assert.equal(submitted.delivery, 'after_turn');
   assert.equal(submitted.targetRunId, undefined);
@@ -9045,9 +9082,7 @@ test('interrupt submission reuses the active run bindings and returns the factua
     sessionId: 's_1',
     afterRunId: active.runId,
   });
-  const submitted = fake.calls.submitted[0] as Parameters<
-    FixtureRuntime['runs']['acceptInput']
-  >[0];
+  const submitted = fake.calls.submitted[0] as Parameters<FixtureRuntime['runs']['acceptInput']>[0];
   assert.equal(submitted.targetRunId, active.runId);
   assert.equal(submitted.delivery, 'steer');
   assert.equal(submitted.text, 'steer now');
@@ -9109,9 +9144,7 @@ test('a cold steer borrows the Session leases without crossing persisted history
   });
 
   assert.equal(persistedReads, 0);
-  const submitted = fake.calls.submitted[0] as Parameters<
-    FixtureRuntime['runs']['acceptInput']
-  >[0];
+  const submitted = fake.calls.submitted[0] as Parameters<FixtureRuntime['runs']['acceptInput']>[0];
   assert.equal(submitted.delivery, 'steer');
   assert.equal(submitted.targetRunId, runId);
   assert.equal(submitted.authorization?.credential?.leaseId, lastV2Lease('credential').id);
@@ -9199,7 +9232,7 @@ test('steer target conflicts map to factual pre-admission rejections and clear s
       clearsActiveRun: false,
     },
     {
-      message: 'Steer cannot enter another client\'s Run.',
+      message: "Steer cannot enter another client's Run.",
       expected: 'unsupported_capability' as const,
       clearsActiveRun: false,
     },
@@ -9234,10 +9267,7 @@ test('steer target conflicts map to factual pre-admission rejections and clear s
         afterRunId: active.runId,
         reason: entry.expected,
       });
-      assert.equal(
-        adapter.activeRunId('s_1'),
-        entry.clearsActiveRun ? undefined : active.runId,
-      );
+      assert.equal(adapter.activeRunId('s_1'), entry.clearsActiveRun ? undefined : active.runId);
     } finally {
       await adapter.close();
     }
@@ -10727,22 +10757,39 @@ test('background log reads follow the selected Host shell and return bounded cur
   await writeFile(log, 'first line\n', { flag: 'wx' });
   try {
     await adapter.readSessionLiveSnapshot(sessionId, true);
-    fake.publishView(sessionId, { backgroundShells: [{
-      id: shellId, command: 'example', outputFile: log, status: 'running', startedAt: Date.now(),
-    }] });
+    fake.publishView(sessionId, {
+      backgroundShells: [
+        {
+          id: shellId,
+          command: 'example',
+          outputFile: log,
+          status: 'running',
+          startedAt: Date.now(),
+        },
+      ],
+    });
     assert.deepEqual(await adapter.readBackgroundLog(sessionId, shellId), {
-      text: 'first line\n', truncated: false,
+      text: 'first line\n',
+      truncated: false,
     });
     await appendFile(log, 'x'.repeat(65_536));
     assert.deepEqual(await adapter.readBackgroundLog(sessionId, shellId), {
-      text: 'x'.repeat(65_536), truncated: true,
+      text: 'x'.repeat(65_536),
+      truncated: true,
     });
     await assert.rejects(adapter.readBackgroundLog(sessionId, 'wrong-shell'), /unavailable/);
     await assert.rejects(adapter.readBackgroundLog('missing-session', shellId), /unavailable/);
-    fake.publishView(sessionId, { backgroundShells: [{
-      id: shellId, command: 'example', outputFile: path.join(tmpdir(), 'other.log'),
-      status: 'running', startedAt: Date.now(),
-    }] });
+    fake.publishView(sessionId, {
+      backgroundShells: [
+        {
+          id: shellId,
+          command: 'example',
+          outputFile: path.join(tmpdir(), 'other.log'),
+          status: 'running',
+          startedAt: Date.now(),
+        },
+      ],
+    });
     await assert.rejects(adapter.readBackgroundLog(sessionId, shellId), /outside/);
   } finally {
     await adapter.close();
@@ -11304,7 +11351,10 @@ test('cold Workflow lookup pages past 50 sessions, stops on the owner and reuses
   const cold = runWaitAdapter(fake);
   try {
     details.length = 0;
-    assert.deepEqual((await cold.listWorkflows()).map((run) => run.runId), ['wf_51']);
+    assert.deepEqual(
+      (await cold.listWorkflows()).map((run) => run.runId),
+      ['wf_51'],
+    );
     assert.equal(repeatedPages(), 1);
     assert.deepEqual(details, ['wf_51']);
     assert.ok(pages.includes('oldest'));
@@ -11332,7 +11382,14 @@ test('v2 workflow reads, controls, result, runDir, and view.workflows events use
     runDir: 'C:\\repo\\.kodax\\workflows\\workflow_1',
     latestMessage: status === 'completed' ? 'Done' : 'Checking files',
     items: [],
-    counts: { pending: 0, running: status === 'completed' ? 0 : 1, completed: status === 'completed' ? 1 : 0, failed: 0, cancelled: 0, skipped: 0 },
+    counts: {
+      pending: 0,
+      running: status === 'completed' ? 0 : 1,
+      completed: status === 'completed' ? 1 : 0,
+      failed: 0,
+      cancelled: 0,
+      skipped: 0,
+    },
     progress: {
       spawnedAgents: 1,
       finishedAgents: status === 'completed' ? 1 : 0,
@@ -12065,6 +12122,7 @@ test('queued after-turn Q8 wiki save run captures baseline on run start, emits w
       revision: '2',
       workModeLocked: false,
     }),
+    'session.policy.get': async () => ({ policy: {} }),
     'session.policy.update': async () => ({}),
     'input.submit': async (params) => {
       queuedInputId = String(params.requestId ?? 'inp-queued-q8');

@@ -5174,23 +5174,28 @@ export class RuntimeHostAdapter {
     return { stopped: result.stopped };
   }
 
-  async readBackgroundLog(sessionId: string, shellId: string): Promise<{
+  async readBackgroundLog(
+    sessionId: string,
+    shellId: string,
+  ): Promise<{
     text: string;
     truncated: boolean;
   }> {
     const observation = this.observations.get(sessionId);
-    const shell = observation && this.isObserving(observation)
-      ? observation.productView?.view.backgroundShells?.find(({ id }) => id === shellId)
-      : undefined;
+    const shell =
+      observation && this.isObserving(observation)
+        ? observation.productView?.view.backgroundShells?.find(({ id }) => id === shellId)
+        : undefined;
     if (!shell?.outputFile || !path.isAbsolute(shell.outputFile)) {
       throw new Error('Background command log is unavailable for this session.');
     }
     const relativePath = path.basename(shell.outputFile);
     const logDirectory = path.dirname(shell.outputFile);
-    const allowedDirectories = process.platform === 'darwin'
-      ? [tmpdir(), DARWIN_RUNTIME_DAEMON_TMPDIR]
-      : [tmpdir()];
-    const root = allowedDirectories.find((directory) => path.relative(directory, logDirectory) === '');
+    const allowedDirectories =
+      process.platform === 'darwin' ? [tmpdir(), DARWIN_RUNTIME_DAEMON_TMPDIR] : [tmpdir()];
+    const root = allowedDirectories.find(
+      (directory) => path.relative(directory, logDirectory) === '',
+    );
     if (!root || !/^kodax-bg-\d+-[a-z0-9]{0,6}\.log$/.test(relativePath)) {
       throw new Error('Background command log is outside the local SDK log location.');
     }
@@ -6422,7 +6427,9 @@ export class RuntimeHostAdapter {
     for (const sessionId of sessionIds) {
       if (this.client !== client || this.state !== 'ready') return;
       try {
-        await this.applySessionPolicyAndWikis(client, sessionId, undefined, projectRoot);
+        await this.applySessionPolicyAndWikis(client, sessionId, undefined, projectRoot, {
+          forcePolicyUpdate: true,
+        });
       } catch (error) {
         if (!isSessionMissing(error)) {
           console.warn(
@@ -6502,6 +6509,7 @@ export class RuntimeHostAdapter {
     options?: {
       readonly partner?: boolean;
       readonly initialSettings?: WikiSessionSettingsSnapshot;
+      readonly forcePolicyUpdate?: boolean;
     },
   ): Promise<{
     readonly partner: boolean;
@@ -6538,6 +6546,7 @@ export class RuntimeHostAdapter {
       projectRoot: context.projectRoot,
       ...(context.activeProvider !== undefined ? { activeProvider: context.activeProvider } : {}),
       ...(basePolicy !== undefined ? { basePolicy } : {}),
+      ...(options?.forcePolicyUpdate ? { forcePolicyUpdate: true } : {}),
       ...(options?.initialSettings !== undefined
         ? { initialSettings: options.initialSettings }
         : {}),
