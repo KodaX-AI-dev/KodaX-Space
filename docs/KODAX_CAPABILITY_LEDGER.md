@@ -16,6 +16,11 @@ Space 初始化共享 Host 时仍检查 `REQUIRED_HOST_METHODS`，其中包括�
 
 目录续页由 Space 在 IPC 边界处理。Host 当前返回完整列表，Space 按顺序校验目录摘要，检测到变化时最多重读一次。MCP 运行状态和外部 Agent 分别按服务标识和 Agent 标识校验顺序，允许实时状态更新。目录分页不改变任务历史的显示窗口。见[真实 Host 目录测试](../tests/e2e/sdk-catalog-alignment.spec.ts)和[收据测试](../apps/desktop/electron/ipc/space-extension-skills.test.ts)。
 
+## 2026-12-28 · Space `0.2.0-alpha.7` / Registry SDK `0.8.0-alpha.6`
+
+- Host 保持 `kodax/2` revision 11。首页与应用菜单可先确认创建空会话，再通过 `skill.resolve` 核验指定来源。用户确认发送才调用 `input.submit`，重启后通过 `input.get` 核实收据。
+- Space 使用会话级挂载策略和工具钩子约束知识库读取。桌面操作参见 `space_manual` 的 wiki 与 extensions，Host 机制参见 SDK 内置 `kodax_manual`。
+
 ## 2026-12-24 · Space `0.2.0-alpha.6` / Registry SDK `0.8.0-alpha.6`
 
 - 根与桌面工作区统一锁定 npm 发布包 `@kodax-ai/kodax@0.8.0-alpha.6`，完整性为 `sha512-llUl5icDKonlZmwtGJmxXouWthdeemueq+GO8rBn76qKMxSiuj3aOkZcvToQQqXhcBt9IeiLfbjVpuMPccgKcA==`。`kodax/2` 仍为 revision 11。[SDK 发布记录](https://github.com/icetomoyo/KodaX/releases/tag/v0.8.0-alpha.6)

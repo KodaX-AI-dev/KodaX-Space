@@ -14,6 +14,24 @@ KodaX-Space is the Electron desktop client for the [KodaX SDK](https://github.co
 
 ## [Unreleased]
 
+## [0.2.0-alpha.7] - 2026-12-28
+
+Space uses `@kodax-ai/kodax@0.8.0-alpha.6` (`kodax/2` revision 11). [v0.1.47](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.47) remains the stable release.
+
+### Added
+
+- Extension packs can contribute home cards, selectable layouts, local brand images and application menus. Organize packs separately in Coder and Partner or switch to a minimal home. Existing v5 and v6 packs remain supported.
+- With no active session, choose a Skill from a home card or application menu, confirm creation of an empty session and verify the exact provider and Skill. Review the parameters before sending. Quick actions and the command palette require an existing session.
+
+### Fixed
+
+- Coder hides the composer while managing knowledge bases and restores the draft on return. Space checks mounts and provider permissions per session for built-in file and search tools. Unmounting leaves previous messages intact.
+- Desktop packages include the PDF extraction worker. Extension fixes cover Partner session selection, duplicate creation, menu reloads and cached brand images.
+
+### Documentation
+
+- [Release notes and downloads](https://github.com/KodaX-AI-dev/KodaX-Space/blob/v0.2.0-alpha.7/docs/releases/v0.2.0-alpha.7-release-readiness.md) · [中文用户手册](https://github.com/KodaX-AI-dev/KodaX-Space/blob/v0.2.0-alpha.7/docs/USER_MANUAL.zh-CN.md). Use `space_manual` for Wiki and extension workflows and the bundled SDK's `kodax_manual` for Host behavior.
+
 ## [0.2.0-alpha.6] - 2026-12-24
 
 This prerelease pairs Space with `@kodax-ai/kodax@0.8.0-alpha.6` (`kodax/2` revision 11). [v0.1.47](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.47) remains the stable release.

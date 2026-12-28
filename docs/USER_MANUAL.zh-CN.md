@@ -4,7 +4,7 @@
   <img src="../resources/icon.png" alt="KodaX Space 应用图标" width="96">
 </p>
 
-> 本手册适用于 [Space 0.2.0-alpha.6](releases/v0.2.0-alpha.6-release-readiness.md)，使用 KodaX 0.8.0-alpha.6（kodax/2 revision 11）。应用内可用 space_manual 查询操作步骤，用 kodax_manual 查询 SDK 和 CLI 机制。下方旧版说明保留当时的操作背景。
+> 本手册适用于 [Space 0.2.0-alpha.7](releases/v0.2.0-alpha.7-release-readiness.md)，使用 KodaX 0.8.0-alpha.6（kodax/2 revision 11）。应用内可用 space_manual 查询操作步骤，用 kodax_manual 查询 SDK 和 CLI 机制。下方旧版说明保留当时的操作背景。
 
 > 2026-12-22 预发布基线：**Space `0.2.0-alpha.2` / Registry SDK `@kodax-ai/kodax@0.8.0-alpha.3`（`kodax/2` revision 10）**。本版原样携带 `0.2.0-alpha.1`，只修复其后的五处问题，界面、快捷键与操作步骤均无变化，正文不改动；修复让正文已有的描述在边界情况下同样成立：Runtime 连接被替换后，已应答的权限弹窗与提问不会重新出现；向下读取中间消息时阅读位置保持不动、不会跳到最新消息，读完后仍停在原处；只有读者自己到达最新消息才恢复跟随。详见 [0.2.0-alpha.2 发布记录](releases/v0.2.0-alpha.2-release-readiness.md)。
 
@@ -772,6 +772,10 @@ Runtime owner。KodaX 0.7.97-rc.7 起，A2A 服务不再决定 Host 能否启动
 - SDK beta.4 继续将 `~/.kodax/rules/*.md` 和 `<project>/.kodax/rules/*.md` 的 Markdown 片段注入 Host 提示词，规则请在编辑器中修改。Agents → Context 只加载 `AGENTS.md`，并按原路径编辑全局、项目根或 `<project>/.kodax/AGENTS.md`；创建入口不会覆盖已加载的项目根文件，其他来源没有内联写入权限。
 
 ### 知识库（LLM Wiki，Coder 与 Partner 共用）
+
+在 Coder 打开知识库管理页时，对话输入框会隐藏，草稿会保留。请先将知识库挂载到目标项目，再关闭管理页，在该项目的对话中提问。
+
+Space 会话的内置文件与搜索工具会检查挂载状态和服务商白名单。解除挂载后，已引用的内容仍可能留在历史消息中。需要清空上下文时请新建会话。Shell 命令受系统沙箱和权限设置约束，详见 [ADR-016](ADR/ADR-016-wiki-mount-read-isolation.md)。
 
 当前服务商配置了快速档时，入库对话框允许勾选快速档，默认关闭。语义 Lint 默认开启快速档，可在执行前取消勾选。开关不可用时，请先在「模型与服务商」中保存快速档模型。
 
