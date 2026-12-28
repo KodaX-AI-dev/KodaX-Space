@@ -269,6 +269,8 @@ test('the manual teaches space_extension_propose authoring rules and icon allowl
 test('the manual covers LLM Wiki, native video, Responses API, live background status, and inline editors', () => {
   const wiki = own('wiki');
   assert.match(wiki, /全覆盖工作面/);
+  assert.match(wiki, /隐藏对话输入框/);
+  assert.match(wiki, /未挂载/);
   assert.match(wiki, /readOnlyRoots/);
   assert.match(wiki, /\[\[wikilink\]\]/);
   assert.match(wiki, /双层 Lint/);
