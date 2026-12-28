@@ -1,6 +1,6 @@
 # Known Issues
 
-Last Updated: 2026-12-23
+Last Updated: 2026-12-28
 
 > 2026-12-28 · [Space 0.2.0-alpha.7](releases/v0.2.0-alpha.7-release-readiness.md) uses KodaX 0.8.0-alpha.6 (kodax/2 revision 11). This prerelease adds v7 home and menu contributions and checks Wiki mounts per session. Issues 267, 268 and 270 remain open.
 
