@@ -62,7 +62,7 @@ function renderSourceGroups(
           {group.items.map((item) => {
             const isSkill = item.actionType === 'composer.prepareSkill';
             const skillStatus = isSkill ? skills.status(item) : null;
-            const skillDetail = isSkill ? skills.detail(item) : null;
+            const skillDetail = isSkill ? skills.detail(item, 'applicationMenus') : null;
             const skillReady = skillStatus?.state === 'ready';
             const skillCanCreate =
               isSkill && skillStatus?.state === 'needs-context' && skills.canCreateSessionForSkill;

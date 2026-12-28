@@ -59,7 +59,7 @@ function HomeCardButton({
   const skills = useSkillStatus();
   const isSkill = card.action.type === 'composer.prepareSkill';
   const skillStatus = isSkill ? skills.status(card) : null;
-  const skillDetail = isSkill ? skills.detail(card) : null;
+  const skillDetail = isSkill ? skills.detail(card, 'homeSections') : null;
   const skillReady = skillStatus?.state === 'ready';
   const skillCanCreate =
     isSkill && skillStatus?.state === 'needs-context' && skills.canCreateSessionForSkill;

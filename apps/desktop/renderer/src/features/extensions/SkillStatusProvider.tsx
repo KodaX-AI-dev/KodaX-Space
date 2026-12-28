@@ -792,14 +792,14 @@ export function useSkillStatus() {
     requestNoSessionPrepare,
   } = useContext(SkillStatus);
   const { t } = useI18n();
-  const detail = (command: Command): string => {
+  const detail = (command: Command, source?: 'homeSections' | 'applicationMenus'): string => {
     const value = status(command);
     if (value.state === 'ready')
       return t('extensions.skill.ready', {
         provider: value.target.provider,
         key: value.target.key,
       });
-    if (value.state === 'needs-context' && canCreateSessionForSkill)
+    if (source && value.state === 'needs-context' && canCreateSessionForSkill)
       return t('extensions.skill.noSessionReady');
     if (value.state === 'unsupported') return t('extensions.skillUnsupported');
     return t(`extensions.skill.${value.state}`);
