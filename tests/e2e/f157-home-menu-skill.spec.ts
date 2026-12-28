@@ -599,6 +599,11 @@ test('F157 T11: v7 home card Skill submission recovers original receipt across f
       .locator(`[data-testid="sidebar-session-row"][data-session-id="${createdSessionId}"]`)
       .click();
 
+    // A restored sidebar row can appear before the new Host publishes its descriptor.
+    await expect
+      .poll(() => space.app.evaluate(() => globalThis.skillWire.reads))
+      .toEqual([operationId]);
+
     const restartedHost = await readHostHandshakeAndIdentity(space, {
       sessionId: createdSessionId,
       id: operationId,
@@ -609,9 +614,6 @@ test('F157 T11: v7 home card Skill submission recovers original receipt across f
     expect(restartedHost.protocol).toBe('kodax/2');
     expect(restartedHost.revision).toBeGreaterThanOrEqual(11);
 
-    await expect
-      .poll(() => space.app.evaluate(() => globalThis.skillWire.reads))
-      .toEqual([operationId]);
     await expect(space.page.getByRole('textbox', { name: 'Skill parameters' })).toBeHidden();
 
     const recovered = await space.page.evaluate(
