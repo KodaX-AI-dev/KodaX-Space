@@ -100,9 +100,11 @@ test('F156: unavailable finance bindings explain why while local templates still
     await expect(composer).toHaveText(/已有草稿\s+请整理报销所需材料。/, { useInnerText: true });
     await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Shift+P' : 'Control+Shift+P');
     const palette = page.getByRole('dialog');
-    await palette.getByRole('textbox').fill('org.example.finance-actions:expense');
+    const query = palette.getByRole('textbox');
+    await query.fill('org.example.finance-actions:expense');
+    await expect(palette.getByRole('button')).toHaveCount(1);
     await expect(palette).toContainText(/Select a session to check this Skill/);
-    await page.keyboard.press('Enter');
+    await query.press('Enter');
     await expect(palette).toHaveCount(0);
     await expect(composer).toHaveText(/已有草稿\s+请整理报销所需材料。$/, { useInnerText: true });
     const sessions = await page.evaluate(() => window.kodaxSpace!.invoke('session.list', {}));
