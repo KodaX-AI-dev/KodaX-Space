@@ -12,6 +12,12 @@ import {
   providerIsConfigured,
 } from '../kodax/host.js';
 import { projectStore } from '../projects/store.js';
+import {
+  scheduleSessionIndex,
+  searchSessionBodies,
+  searchSessionSummaries,
+} from './session-search-service.js';
+import { onSearchContentChanged } from '../kodax/session-store.js';
 import { sessionFlagStore } from '../projects/session-flag-store.js';
 import { SessionOutputTracker, sessionOutputFileStore } from '../projects/session-output-files.js';
 import { settingsStore } from '../settings/store.js';
@@ -274,7 +280,9 @@ async function assertValidLocalVideoArtifact(
   }
   const stats = await fsp.stat(artifact.path);
   if (!stats.isFile() || stats.size <= 0) {
-    throw new Error(`video artifact is not a readable non-empty file: ${path.basename(artifact.path)}`);
+    throw new Error(
+      `video artifact is not a readable non-empty file: ${path.basename(artifact.path)}`,
+    );
   }
   const handle = await fsp.open(artifact.path, 'r');
   try {
@@ -913,14 +921,18 @@ export function registerSessionChannels(options: SessionChannelsOptions = {}): v
         }
         await ensureProviderKeyInjected(session.provider);
         const modelMedia = await import('../providers/model-images.js');
-        if (await modelMedia.modelRejectsImageInput(input.artifacts, session.provider, session.model)) {
+        if (
+          await modelMedia.modelRejectsImageInput(input.artifacts, session.provider, session.model)
+        ) {
           return {
             accepted: false as const,
             reason: 'image_input_unsupported' as const,
             queueMode: input.queueMode,
           };
         }
-        if (await modelMedia.modelRejectsVideoInput(input.artifacts, session.provider, session.model)) {
+        if (
+          await modelMedia.modelRejectsVideoInput(input.artifacts, session.provider, session.model)
+        ) {
           return {
             accepted: false as const,
             reason: 'video_input_unsupported' as const,
@@ -1032,7 +1044,18 @@ export function registerSessionChannels(options: SessionChannelsOptions = {}): v
   //     （比如 session 存了 /Users/foo/proj，renderer 传 /Users/foo/proj/ 应该匹配）
   // Read-only hydration deliberately stays outside executable Coder admission. Navigation must
   // not delay a mode switch or complete exit after all real work has stopped.
-  const SESSION_LIST_SCAN_LIMIT = 50_000;
+  let searchChange: NodeJS.Timeout | undefined;
+  onSearchContentChanged(() => {
+    if (searchChange) return;
+    searchChange = setTimeout(() => {
+      searchChange = undefined;
+      pushToRenderer('session.searchChanged', {});
+    }, 500);
+    searchChange.unref();
+  });
+  registerChannel('session.searchSummaries', searchSessionSummaries);
+  registerChannel('session.searchBody', searchSessionBodies);
+
   registerChannel('session.list', async (input) => {
     // reviewer MEDIUM-3: projectFilter 必须在传给 listMerged 前 normalize，
     // 让 SDK 层和 IPC 层比较同一形态（避免 Windows 路径 / 大小写 / trailing
@@ -1048,13 +1071,15 @@ export function registerSessionChannels(options: SessionChannelsOptions = {}): v
     // 比较兜底）。
     // F045: surface 过滤透传给 host.listMerged（在合并 in-flight ∪ persisted 后统一 filter）。
     // 不传 = 全部（含历史无 tag 的，向后兼容）。Coder = surface!=='partner'，Partner = 'partner'。
-    // F149: sessionIds 按 id 取（置顶任务可能在最近窗口外），扫描到 schema 上限再过滤。
+    // F149: sessionIds 按 id 取（置顶任务可能在最近窗口外），按 ID 读取摘要。
     const wantedIds = input?.sessionIds === undefined ? undefined : new Set(input.sessionIds);
     const merged = await kodaxHost.listMerged({
       projectRoot: projectFilter,
       surface: input?.surface,
-      limit: wantedIds === undefined ? input?.limit : SESSION_LIST_SCAN_LIMIT,
+      limit: input?.limit,
+      sessionIds: input?.sessionIds,
     });
+    if (!wantedIds && merged.length && input?.surface) scheduleSessionIndex(input.surface);
 
     // Persisted session 没有真运行时设置——磁盘上只 SDK lineage + gitRoot。先准备一份
     // user-defaults 兜底，给 sidebar UI 占位用。

@@ -13,7 +13,10 @@ import { kodaxHost } from '../kodax/host.js';
 import { runtimeHostAdapter } from '../kodax/runtime-host-adapter.js';
 import { setRendererTarget } from '../ipc/push.js';
 import {
+  invalidatePersistedSessionCache,
   listPersistedSessions,
+  readSessionsById,
+  setSessionStoreImpl,
   SPACE_EPHEMERAL_SESSION_TAG,
   sdkTagToSurface,
 } from '../kodax/session-store.js';
@@ -346,4 +349,137 @@ test('listMerged({surface}): filters persisted (tag-derived) sessions and treats
   // 不传 surface = 全量（含历史无 tag 的）
   const all = await kodaxHost.listMerged();
   assert.equal(all.length, 2);
+});
+
+test('global search shares the sidebar snapshot even when more than a page exists', async () => {
+  mockState.setCursorPaginationEnabled(true);
+  for (let i = 0; i < 550; i++) mockState.seed('snap' + i, '/r', 'session ' + i);
+  await listPersistedSessions({ projectRoot: '/r', surface: 'code' });
+  const sessions = await listPersistedSessions({ surface: 'code', limit: 50000 });
+  assert.equal(sessions.length, 550);
+  assert.equal(mockState.listCallCount(), 1);
+});
+
+test('selecting older sessions reads by id, preserving scope, without enumerating history', async () => {
+  const calls: string[] = [];
+  setSessionStoreImpl({
+    listSessions: async () => {
+      throw new Error('unexpected history scan');
+    },
+    readSessionSummary: async (id) => {
+      calls.push(id);
+      return {
+        id,
+        title: id,
+        msgCount: 1,
+        tag: id === 'partner' ? 'partner' : 'code',
+        runtimeInfo: { workspaceRoot: '/r', surface: id === 'acp' ? 'acp' : 'code' },
+      };
+    },
+    loadSession: async () => null,
+    deleteSession: async () => ({ ok: true }),
+    watchSessions: () => ({ close() {} }),
+  });
+  const rows = await readSessionsById(['one', 'acp', 'partner'], 'code');
+  assert.deepEqual(
+    rows.map((row) => row.sessionId),
+    ['one'],
+  );
+  assert.deepEqual(calls, ['one', 'acp', 'partner']);
+});
+
+test('a single changed session refreshes the sidebar and search without enumerating history', async () => {
+  let scans = 0;
+  const row = (id: string, day: number) => ({
+    id,
+    title: id,
+    msgCount: 1,
+    lastMessageAt: `2026-01-0${day}T00:00:00Z`,
+    runtimeInfo: { workspaceRoot: '/r', surface: 'code' },
+  });
+  const records = new Map([
+    ['a', row('a', 2)],
+    ['b', row('b', 1)],
+  ]);
+  const reads: string[] = [];
+  setSessionStoreImpl({
+    listSessions: async () => {
+      scans++;
+      return [...records.values()].sort((a, b) => b.lastMessageAt.localeCompare(a.lastMessageAt));
+    },
+    readSessionSummary: async (id) => {
+      reads.push(id);
+      return records.get(id) ?? null;
+    },
+    loadSession: async () => null,
+    deleteSession: async () => ({ ok: true }),
+    watchSessions: () => ({ close() {} }),
+  });
+  const recent = () => listPersistedSessions({ projectRoot: '/r', surface: 'code', limit: 1 });
+  const all = () => listPersistedSessions({ surface: 'code', limit: 50000 });
+  assert.equal((await recent())[0]?.sessionId, 'a');
+  records.set('b', { ...row('b', 3), title: 'Changed' });
+  invalidatePersistedSessionCache('b');
+  const [sidebar, search] = await Promise.all([recent(), all()]);
+  assert.equal(sidebar[0]?.title, 'Changed');
+  assert.deepEqual(
+    search.map((s) => s.sessionId),
+    ['b', 'a'],
+  );
+  assert.equal(scans, 1);
+  assert.deepEqual(reads, ['b']);
+  records.delete('b');
+  records.set('c', row('c', 4));
+  invalidatePersistedSessionCache('b');
+  invalidatePersistedSessionCache('c');
+  assert.deepEqual(
+    (await all()).map((s) => s.sessionId),
+    ['c', 'a'],
+  );
+  assert.equal(scans, 1);
+});
+
+test('a change during an ID refresh cannot cache stale surface membership', async () => {
+  let tag = 'code';
+  const row = () => ({ id: 'moved', title: 'Live', msgCount: 1, tag });
+  setSessionStoreImpl({
+    listSessions: async () => [row()],
+    readSessionSummary: async () => {
+      const captured = row();
+      if (tag === 'code') {
+        tag = 'partner';
+        invalidatePersistedSessionCache('moved');
+      }
+      return captured;
+    },
+    loadSession: async () => null,
+    deleteSession: async () => ({ ok: true }),
+    watchSessions: () => ({ close() {} }),
+  });
+  const coder = () => listPersistedSessions({ surface: 'code', limit: 50000 });
+  assert.equal((await coder()).length, 1);
+  invalidatePersistedSessionCache('moved');
+  await coder();
+  assert.deepEqual(await coder(), []);
+  const partner = await listPersistedSessions({ surface: 'partner', limit: 50000 });
+  assert.equal(partner[0]?.sessionId, 'moved');
+});
+
+test('a capped global scan does not mark a complete project scan limited', async () => {
+  const { listPersistedSessionPage } = await import('../kodax/session-store.js');
+  const elsewhere = { id: 'other', msgCount: 1, runtimeInfo: { workspaceRoot: '/else' } };
+  setSessionStoreImpl({
+    listSessions: async (opts) => (opts?.projectRoot ? [] : Array(50000).fill(elsewhere)),
+    loadSession: async () => null,
+    deleteSession: async () => ({ ok: true }),
+    watchSessions: () => ({ close() {} }),
+  });
+  assert.equal(
+    (await listPersistedSessionPage({ projectRoot: '/r', surface: 'code', limit: 50000 })).limited,
+    false,
+  );
+  assert.equal(
+    (await listPersistedSessionPage({ surface: 'partner', limit: 50000 })).limited,
+    true,
+  );
 });

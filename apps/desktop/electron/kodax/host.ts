@@ -26,6 +26,8 @@ import type {
 import { RealKodaXSession } from './real-session.js';
 import {
   listPersistedSessions,
+  readSessionsById,
+  type PersistedSessionMeta,
   loadPersistedSession,
   sdkTagToSurface,
   invalidatePersistedSessionListCache,
@@ -781,18 +783,28 @@ class KodaXHost {
    * NEVER throws：SDK 函数本身 NEVER throws；本层不再包 try/catch。
    */
   async listMerged(opts?: {
+    sessionIds?: readonly string[];
     projectRoot?: string;
     surface?: ManagedSession['surface'];
     limit?: number;
   }): Promise<ListMergedItem[]> {
+    const persisted = opts?.sessionIds
+      ? await readSessionsById(opts.sessionIds, opts.surface)
+      : await listPersistedSessions({
+          projectRoot: opts?.projectRoot,
+          limit: opts?.limit,
+          surface: opts?.surface,
+        });
+
+    return this.mergeSessions(persisted, opts?.surface);
+  }
+
+  mergeSessions(
+    persisted: readonly PersistedSessionMeta[],
+    surface?: ManagedSession['surface'],
+  ): ListMergedItem[] {
     const inFlight = this.listInFlight().filter((s) => s.ephemeral !== true);
     const inFlightIds = new Set(inFlight.map((s) => s.sessionId));
-    const persisted = await listPersistedSessions({
-      projectRoot: opts?.projectRoot,
-      limit: opts?.limit,
-      surface: opts?.surface,
-    });
-
     const persistedById = new Map(persisted.map((s) => [s.sessionId, s]));
     const items: ListMergedItem[] = inFlight.map((s) => {
       const summary = persistedById.get(s.sessionId);
@@ -842,8 +854,8 @@ class KodaXHost {
     // F045: surface filter 在合并后统一做（in-flight 来自 runtime，persisted 来自 mapper
     // 反推的 tag）。不传 surface = 不过滤（含历史无 tag 的，向后兼容）。Partner 的
     // persisted fallback 可以向 SDK 下推精确 tag；Coder 仍在 Space 层反推，以保留无 tag 历史会话。
-    if (opts?.surface !== undefined) {
-      return items.filter((it) => it.surface === opts.surface);
+    if (surface !== undefined) {
+      return items.filter((it) => it.surface === surface);
     }
     return items;
   }

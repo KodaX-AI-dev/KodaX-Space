@@ -232,6 +232,9 @@ test('the manual describes the Archived settings page and the live Run mark on t
   assert.match(uiMap, /只显示图标/);
   assert.match(uiMap, /不含置顶任务/);
   assert.match(uiMap, /展开显示 \/ 展示全部/);
+  assert.match(sessions, /筛选项目或会话/);
+  assert.match(sessions, /消息正文.*本地索引/);
+  assert.match(sessions, /全局搜索.*Ctrl\/Cmd\+P/);
 });
 
 test('the manual describes files pasted from the file manager as references', () => {

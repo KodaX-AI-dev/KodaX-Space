@@ -67,6 +67,7 @@ window.middle=()=>window.locate('middle');
 window.settle=(count=12)=>new Promise(resolve=>{let frames=0;const tick=()=>++frames<count?requestAnimationFrame(tick):resolve();requestAnimationFrame(tick)});
 window.select=id=>{deactivateSessionHistoryPaging(useAppStore.getState().currentSessionId);useAppStore.setState({currentSessionId:id});activateSessionHistoryPaging(id)};
 window.streaming=on=>useAppStore.setState({pendingSendBySession:on?{s:true}:{}});
+window.send=(id='s')=>useAppStore.getState().setPendingSend(id,true);
 window.detail=mode=>useAppStore.getState().setTranscriptView(mode);
 window.fontSize=size=>useAppStore.getState().setTranscriptFontSize(size);
 window.live=(count,tail,prefix='view-')=>replaceProductSessionView({sessionId:'s',runtimeId:'rt',epoch:'e1',revision:window.liveRevision=(window.liveRevision??1)+1,

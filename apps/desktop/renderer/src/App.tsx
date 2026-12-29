@@ -786,27 +786,7 @@ export default function App(): JSX.Element {
       }),
     );
 
-    // F060 Workflow Harness — 启动期播种已知 run，然后订阅 SDK 进程事件实时流（按 runId 覆盖式 upsert）。
-    const workflowReadRevision = useAppStore.getState().workflowObservationRevision;
-    bridge
-      .invoke('workflow.list', undefined)
-      .then((r) => {
-        if (r.ok) {
-          // 只播种右侧栏的 run 列表。workflow 的结果/失败**通知**不再从这里按 wall-clock 重排回
-          // transcript —— 改由 session.history 从 transcript 里 SDK 存的 `<task-completed>` 合成
-          // 消息**原位**还原(见 ipc/session.ts)。原来那套侧存储重排在 SDK 压缩把 transcript
-          // 时间戳压平后会乱序/置顶(治本待 SDK 逐条时间戳,见转交需求)。live 通知仍走 workflow.event。
-          seedWorkflowRuns(r.data.runs, {
-            stale: r.data.stale,
-            expectedRevision: workflowReadRevision,
-          });
-        } else {
-          seedWorkflowRuns([], { stale: true, expectedRevision: workflowReadRevision });
-        }
-      })
-      .catch(() => {
-        seedWorkflowRuns([], { stale: true, expectedRevision: workflowReadRevision });
-      });
+    // Live workflow events remain subscribed across session switches.
     unsubsRef.current.push(
       bridge.on('workflow.observation', (payload) => {
         seedWorkflowRuns(payload.runs ?? [], { observationStatus: payload.status });
@@ -880,6 +860,30 @@ export default function App(): JSX.Element {
     seedWorkflowRuns,
     appendWorkflowActivity,
   ]);
+
+  // The workflow dock is session-scoped. An unscoped read pages through
+  // every saved session, including on window reloads with no selection.
+  useEffect(() => {
+    if (!currentSessionId || !coderRuntimeReady || !currentSessionHistoryAllowsObservation) return;
+    const { sessions, workflowObservationRevision: expectedRevision } = useAppStore.getState();
+    if (sessions.find((s) => s.sessionId === currentSessionId)?.surface === 'partner') return;
+    let cancelled = false;
+    void window.kodaxSpace
+      ?.invoke('workflow.list', { sessionId: currentSessionId })
+      .then((result) => {
+        if (cancelled) return;
+        seedWorkflowRuns(result.ok ? result.data.runs : [], {
+          stale: !result.ok || result.data.stale,
+          expectedRevision,
+        });
+      })
+      .catch(() => {
+        if (!cancelled) seedWorkflowRuns([], { stale: true, expectedRevision });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [currentSessionId, coderRuntimeReady, currentSessionHistoryAllowsObservation, seedWorkflowRuns]);
 
   // Active work is snapshot-first. Its cumulative Runtime observation is the only source that can
   // restore an in-flight draft after reopening the Space window, so canonical history must not

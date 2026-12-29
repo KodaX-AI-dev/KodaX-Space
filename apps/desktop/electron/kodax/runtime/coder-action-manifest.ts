@@ -123,6 +123,8 @@ export const FROZEN_V0131_CODER_ENTRYPOINTS = [
   'session.flags.set',
   'session.outputFiles.list',
   'session.list',
+  'session.searchSummaries',
+  'session.searchBody',
   'session.listRunning',
   'session.liveSnapshot',
   'session.localNotice.append',

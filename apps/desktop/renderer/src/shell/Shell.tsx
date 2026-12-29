@@ -32,6 +32,7 @@ import type {
   SpaceExtensionT,
 } from '@kodax-space/space-ipc-schema';
 import { LeftSidebar } from './LeftSidebar.js';
+import { SessionSearchController } from './SessionSearch.js';
 import { ResizeHandle } from './ResizeHandle.js';
 import { useSmartPopoutDirector } from '../features/popout-director/useSmartPopoutDirector.js';
 import type {
@@ -2069,6 +2070,14 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
       <AutomationProposalCard onOpenChange={setAutomationProposalDialogOpen} />
       <HelpOverlayController onOpenChange={setHelpOverlayOpen} />
       <CommandPaletteController onOpenChange={setCommandPaletteOpen} />
+      {!settingsOpen && (
+        <SessionSearchController
+          onNavigate={() => {
+            navigateWorkspace();
+            setLeftSidebarMode('navigation');
+          }}
+        />
+      )}
 
       <ToastContainer />
       <ZoomController />

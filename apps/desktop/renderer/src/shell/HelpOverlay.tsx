@@ -52,6 +52,7 @@ const GROUPS: readonly ShortcutGroup[] = [
       { keys: ['Mod', 'K'], labelKey: 'help.quickAsk' },
       { keys: ['Mod', ','], labelKey: 'help.openSettings' },
       { keys: ['Mod', 'Shift', 'P'], labelKey: 'help.commandPalette' },
+      { keys: ['Mod', 'P'], labelKey: 'sidebar.globalSearch' },
       { keys: ['Ctrl', 'Shift', 'T'], labelKey: 'help.cycleTheme' },
       { keys: ['Mod', 'F'], labelKey: 'help.findTranscript' },
       { keys: ['Ctrl', '\\'], labelKey: 'help.toggleFocusMode' },

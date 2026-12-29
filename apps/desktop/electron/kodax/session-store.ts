@@ -22,7 +22,11 @@
 //                                                  （避免触碰真实用户 session 持久化状态）
 //
 // 重置：setSessionStoreImpl(null) 恢复默认。
-import { canonProjectRoot, type Surface } from '@kodax-space/space-ipc-schema';
+import {
+  canonProjectRoot,
+  DEFAULT_VISIBLE_SESSION_LIMIT,
+  type Surface,
+} from '@kodax-space/space-ipc-schema';
 import path from 'node:path';
 import { getKodaxDir } from './data-paths.js';
 import { getSessionTitleStore } from './session-title-store.js';
@@ -37,11 +41,11 @@ export function isEphemeralSessionTag(tag: string | undefined): boolean {
   return tag === SPACE_EPHEMERAL_SESSION_TAG || tag === 'quick-ask';
 }
 
-const DEFAULT_VISIBLE_SESSION_LIMIT = 200;
-const MAX_PERSISTED_SESSION_SUMMARIES_TO_SCAN = 50_000;
+export const MAX_PERSISTED_SESSION_SUMMARIES_TO_SCAN = 50_000;
 const PERSISTED_SESSION_SUMMARY_PAGE_SIZE = 500;
 const SESSION_LIST_CACHE_TTL_MS = 30_000;
 const SESSION_LIST_CACHE_MAX = 64;
+const SUMMARY_READ_BATCH = 12;
 const IS_WIN_MAIN = process.platform === 'win32';
 
 type SdkSessionSummary = Awaited<ReturnType<SdkSessionModule['listSessions']>>[number];
@@ -67,6 +71,7 @@ export function sdkTagToSurface(tag: string | undefined): Surface {
 }
 
 export interface SessionStoreImpl {
+  readonly readSessionSummary?: SessionManager['readSessionSummary'];
   readonly listSessions: SdkSessionModule['listSessions'];
   readonly deleteSession: SdkSessionModule['deleteSession'];
   readonly loadSession: SdkSessionModule['loadSession'];
@@ -84,6 +89,7 @@ export interface SessionStoreImpl {
   readonly watchSessionContents?: (callback: Parameters<SdkSessionModule['watchSessions']>[0]) => {
     close: () => void;
     ready?: Promise<void>;
+    snapshot?: () => ReadonlyMap<string, string> | null;
   };
   /** optional — mock impls can omit; default impl wires via createSessionManager when present. */
   readonly createSessionManager?: SdkSessionModule['createSessionManager'];
@@ -179,6 +185,12 @@ const DEFAULT_IMPL: SessionStoreImpl = {
   // Route reads through the singleton SessionManager so Space shares one
   // FileSessionStorage instance (reusing SDK directory/summary/location caches
   // instead of constructing a cold storage instance on every list/load call).
+  readSessionSummary: async (id) => {
+    const manager = await getManager();
+    return manager.readSessionSummary
+      ? manager.readSessionSummary(id)
+      : ((await loadGlobalSummarySnapshot()).find((s) => s.id === id) ?? null);
+  },
   listSessions: async (opts) => (await getManager()).listSessions(opts),
   deleteSession: async (id) => (await getManager()).deleteSession(id),
   loadSession: async (id) => (await getManager()).loadSession(id),
@@ -232,14 +244,23 @@ const DEFAULT_IMPL: SessionStoreImpl = {
 
 let activeImpl: SessionStoreImpl = DEFAULT_IMPL;
 
-interface CachedPersistedSessionList {
-  readonly expiresAt: number;
+interface SessionPage {
+  readonly limited: boolean;
   readonly sessions: PersistedSessionMeta[];
 }
 
 let sessionListCacheGeneration = 0;
 let sessionListWatcher: { close: () => void } | null = null;
-let sessionContentWatcher: { close: () => void; ready?: Promise<void> } | null = null;
+let sessionContentWatcher: ReturnType<
+  NonNullable<SessionStoreImpl['watchSessionContents']>
+> | null = null;
+export function sessionContentSnapshot(): ReadonlyMap<string, string> | null {
+  return sessionContentWatcher?.snapshot?.() ?? null;
+}
+export function sessionListGeneration(): number {
+  return sessionListCacheGeneration;
+}
+
 let sessionContentWatcherReady: Promise<void> = Promise.resolve();
 const sessionContentSubscribers = new Set<
   (event: { kind: 'add' | 'remove' | 'change'; sessionId: string }) => void
@@ -247,15 +268,33 @@ const sessionContentSubscribers = new Set<
 let globalSummaryCache: {
   readonly expiresAt: number;
   readonly summaries: CursorSessionSummary[];
+  readonly changed: Set<string>;
 } | null = null;
 let globalSummaryRequest: Promise<CursorSessionSummary[]> | null = null;
-const persistedSessionListCache = new Map<string, CachedPersistedSessionList>();
-const persistedSessionListRequests = new Map<string, Promise<PersistedSessionMeta[]>>();
+const persistedSessionListCache = new Map<string, SessionPage & { expiresAt: number }>();
+const persistedSessionListRequests = new Map<string, Promise<SessionPage>>();
+
+let notifySearchChange: (() => void) | undefined;
+export function onSearchContentChanged(notify: () => void): void {
+  notifySearchChange = notify;
+}
 
 /** Clear list/summary caches without evicting recently opened transcripts. */
-export function invalidatePersistedSessionListCache(): void {
+export function invalidatePersistedSessionListCache(sessionId?: string): void {
   sessionListCacheGeneration += 1;
-  globalSummaryCache = null;
+  notifySearchChange?.();
+  // A capped snapshot cannot backfill a removal. Bulk changes and legacy SDKs
+  // use the normal full refresh instead of issuing unbounded single-ID reads.
+  if (
+    sessionId &&
+    globalSummaryCache &&
+    globalSummaryCache.summaries.length < MAX_PERSISTED_SESSION_SUMMARIES_TO_SCAN &&
+    activeImpl.readSessionSummary &&
+    (activeImpl !== DEFAULT_IMPL || managerCache?.readSessionSummary)
+  ) {
+    globalSummaryCache.changed.add(sessionId);
+    if (globalSummaryCache.changed.size > SUMMARY_READ_BATCH) globalSummaryCache = null;
+  } else globalSummaryCache = null;
   globalSummaryRequest = null;
   persistedSessionListCache.clear();
   persistedSessionListRequests.clear();
@@ -363,30 +402,31 @@ async function listVisibleSummaryCandidates(opts: {
   readonly projectRoot?: string;
   readonly requestedLimit: number;
   readonly surface?: 'code' | 'partner';
-}): Promise<CursorSessionSummary[]> {
-  // KodaX 0.7.67's project-scoped path scans every JSONL file before applying
-  // projectRoot. For the small sidebar window, share one bounded global summary
-  // snapshot across projects and restore the per-project limit in Space. Large
-  // on-demand history picker reads keep the precise project-scoped path below.
-  if (opts.projectRoot !== undefined && opts.requestedLimit <= DEFAULT_VISIBLE_SESSION_LIMIT) {
-    const summaries = await loadGlobalSummarySnapshot();
-    const expectedRoot = canonProjectRoot(opts.projectRoot, IS_WIN_MAIN);
-    const projectSummaries = summaries.filter((summary) => {
-      const summaryRoot = summary.runtimeInfo?.workspaceRoot ?? summary.runtimeInfo?.gitRoot;
-      return (
-        summaryRoot !== undefined && canonProjectRoot(summaryRoot, IS_WIN_MAIN) === expectedRoot
-      );
+}): Promise<{ summaries: CursorSessionSummary[]; limited: boolean }> {
+  const visiblePage = async (page: CursorSessionSummary[]) => ({
+    summaries: await visibleSummaryPage(page, opts.surface),
+    limited: page.length >= MAX_PERSISTED_SESSION_SUMMARIES_TO_SCAN,
+  });
+  // Cursor pages can re-enumerate every file. Share the sidebar snapshot with
+  // global search and only widen a scoped read if other projects filled the cap.
+  const full = opts.requestedLimit === MAX_PERSISTED_SESSION_SUMMARIES_TO_SCAN;
+  if (full || (opts.projectRoot && opts.requestedLimit <= DEFAULT_VISIBLE_SESSION_LIMIT)) {
+    const snapshot = await loadGlobalSummarySnapshot();
+    if (!opts.projectRoot) return visiblePage(snapshot);
+    const root = canonProjectRoot(opts.projectRoot, IS_WIN_MAIN);
+    const scoped = snapshot.filter((s) => {
+      const path = s.runtimeInfo?.workspaceRoot ?? s.runtimeInfo?.gitRoot;
+      return path && canonProjectRoot(path, IS_WIN_MAIN) === root;
     });
-    const visible = await visibleSummaryPage(projectSummaries, opts.surface);
-    const visibleCount = visible.length;
-    // A saturated global bound may have been consumed by unrelated projects.
-    // Fall back rather than letting one busy project hide another's history.
+    const visible = await visibleSummaryPage(scoped, opts.surface);
     if (
-      summaries.length < MAX_PERSISTED_SESSION_SUMMARIES_TO_SCAN ||
-      visibleCount >= opts.requestedLimit
-    ) {
-      return visible;
-    }
+      snapshot.length < MAX_PERSISTED_SESSION_SUMMARIES_TO_SCAN ||
+      visible.length >= opts.requestedLimit
+    )
+      return {
+        summaries: visible,
+        limited: visible.length >= MAX_PERSISTED_SESSION_SUMMARIES_TO_SCAN,
+      };
   }
 
   const baseOptions = {
@@ -398,23 +438,24 @@ async function listVisibleSummaryCandidates(opts: {
     // same optimization for Coder.
     ...(opts.surface === 'partner' ? { tag: 'partner' } : {}),
   };
-  const loadCompatibilityWindow = (): Promise<CursorSessionSummary[]> =>
+  const loadCompatibilityWindow = () =>
     listSummaryPage({
       ...baseOptions,
       limit: MAX_PERSISTED_SESSION_SUMMARIES_TO_SCAN,
-    }).then((page) => visibleSummaryPage(page, opts.surface));
+    }).then(visiblePage);
 
+  if (full) return loadCompatibilityWindow();
   let page = await listSummaryPage({
     ...baseOptions,
     limit: PERSISTED_SESSION_SUMMARY_PAGE_SIZE,
   });
-  if (page.length === 0) return [];
+  if (page.length === 0) return { summaries: [], limited: false };
 
   // KodaX <= 0.7.66 ignores cursor and does not return one. Preserve support
   // for the published dependency until the cursor-capable SDK is released.
   if (page.at(-1)?.cursor === undefined) {
     return page.length < PERSISTED_SESSION_SUMMARY_PAGE_SIZE
-      ? visibleSummaryPage(page, opts.surface)
+      ? visiblePage(page)
       : loadCompatibilityWindow();
   }
 
@@ -452,26 +493,64 @@ async function listVisibleSummaryCandidates(opts: {
       return loadCompatibilityWindow();
     }
   }
-  return summaries;
+  return { summaries, limited: scanned >= MAX_PERSISTED_SESSION_SUMMARIES_TO_SCAN };
+}
+
+// Match the SDK list order before applying the sidebar's per-project limit.
+function compareRecency(a: SdkSessionSummary, b: SdkSessionSummary): number {
+  const time = (iso?: string) => Date.parse(iso ?? '') || 0;
+  return (
+    time(b.lastMessageAt ?? b.createdAt) - time(a.lastMessageAt ?? a.createdAt) ||
+    time(b.createdAt) - time(a.createdAt) ||
+    b.id.localeCompare(a.id)
+  );
+}
+
+async function refreshSummaries(cache: NonNullable<typeof globalSummaryCache>) {
+  const changed = new Set(cache.changed);
+  const read = activeImpl.readSessionSummary!;
+  const rows = await Promise.all(
+    [...changed].map(async (id) => {
+      const row = await read(id);
+      return row?.id === id ? row : null;
+    }),
+  );
+  const next = cache.summaries.filter((s) => !changed.has(s.id));
+  // The SDK snapshot is already ordered. Insert only the bounded changes.
+  for (const row of rows) {
+    if (!row) continue;
+    let lo = 0,
+      hi = next.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (compareRecency(next[mid]!, row) < 0) lo = mid + 1;
+      else hi = mid;
+    }
+    next.splice(lo, 0, row);
+  }
+  return next.slice(0, MAX_PERSISTED_SESSION_SUMMARIES_TO_SCAN);
 }
 
 async function loadGlobalSummarySnapshot(): Promise<CursorSessionSummary[]> {
   await ensureSessionContentBaseline();
-  const now = Date.now();
-  if (globalSummaryCache !== null && globalSummaryCache.expiresAt > now) {
-    return globalSummaryCache.summaries;
-  }
+  const cached =
+    globalSummaryCache && globalSummaryCache.expiresAt > Date.now() ? globalSummaryCache : null;
+  if (cached && cached.changed.size === 0) return cached.summaries;
   if (globalSummaryRequest !== null) return globalSummaryRequest;
 
   const generation = sessionListCacheGeneration;
-  const request = listSummaryPage({
-    scope: 'user',
-    limit: MAX_PERSISTED_SESSION_SUMMARIES_TO_SCAN,
-  }).then((summaries) => {
+  const refresh = cached
+    ? refreshSummaries(cached)
+    : listSummaryPage({
+        scope: 'user',
+        limit: MAX_PERSISTED_SESSION_SUMMARIES_TO_SCAN,
+      });
+  const request = refresh.then((summaries) => {
     if (generation === sessionListCacheGeneration) {
       globalSummaryCache = {
-        expiresAt: Date.now() + SESSION_LIST_CACHE_TTL_MS,
+        expiresAt: cached?.expiresAt ?? Date.now() + SESSION_LIST_CACHE_TTL_MS,
         summaries,
+        changed: new Set(),
       };
     }
     return summaries;
@@ -492,11 +571,16 @@ async function loadGlobalSummarySnapshot(): Promise<CursorSessionSummary[]> {
  *   sidebar 当主对话显示
  * - limit 缺省 200——大于 F033 in-memory 的常见 100 量级，UI 翻滚也撑得住
  */
-export async function listPersistedSessions(opts: {
+export async function listPersistedSessions(
+  opts: Parameters<typeof listPersistedSessionPage>[0],
+): Promise<PersistedSessionMeta[]> {
+  return (await listPersistedSessionPage(opts)).sessions;
+}
+export async function listPersistedSessionPage(opts: {
   readonly projectRoot?: string;
   readonly limit?: number;
   readonly surface?: 'code' | 'partner';
-}): Promise<PersistedSessionMeta[]> {
+}): Promise<SessionPage> {
   await ensureSessionContentBaseline();
   const key = JSON.stringify([
     opts.projectRoot === undefined ? null : canonProjectRoot(opts.projectRoot, IS_WIN_MAIN),
@@ -507,7 +591,7 @@ export async function listPersistedSessions(opts: {
   if (cached !== undefined && cached.expiresAt > Date.now()) {
     persistedSessionListCache.delete(key);
     persistedSessionListCache.set(key, cached);
-    return cached.sessions;
+    return cached;
   }
   if (cached !== undefined) persistedSessionListCache.delete(key);
 
@@ -515,11 +599,11 @@ export async function listPersistedSessions(opts: {
   if (inFlight !== undefined) return inFlight;
 
   const generation = sessionListCacheGeneration;
-  const request = listPersistedSessionsUncached(opts).then((sessions) => {
+  const request = listPersistedSessionsUncached(opts).then((page) => {
     if (generation === sessionListCacheGeneration) {
       persistedSessionListCache.set(key, {
         expiresAt: Date.now() + SESSION_LIST_CACHE_TTL_MS,
-        sessions,
+        ...page,
       });
       while (persistedSessionListCache.size > SESSION_LIST_CACHE_MAX) {
         const oldestKey = persistedSessionListCache.keys().next().value;
@@ -527,7 +611,7 @@ export async function listPersistedSessions(opts: {
         persistedSessionListCache.delete(oldestKey);
       }
     }
-    return sessions;
+    return page;
   });
   persistedSessionListRequests.set(key, request);
   try {
@@ -543,7 +627,7 @@ async function listPersistedSessionsUncached(opts: {
   readonly projectRoot?: string;
   readonly limit?: number;
   readonly surface?: 'code' | 'partner';
-}): Promise<PersistedSessionMeta[]> {
+}): Promise<SessionPage> {
   // SDK 0.7.46 (FEATURE_219) 真修了 cross-project filter bug —— storage.ts:1259
   // 现在 `currentGitRoot = gitRoot ?? (hostCwd ? getGitRoot(hostCwd) : null)`,
   // **不再** fallback `getGitRoot(undefined)` → `process.cwd()`。Space 不传 hostCwd
@@ -570,37 +654,63 @@ async function listPersistedSessionsUncached(opts: {
   // legacy records that have no runtimeInfo.surface. Keep that compatibility
   // mapping while using the newer SDK cursor when available. ACP and ephemeral
   // records are filtered before the caller's visible limit is applied.
-  const summaries = await listVisibleSummaryCandidates({
+  const { summaries, limited } = await listVisibleSummaryCandidates({
     projectRoot: opts.projectRoot,
     requestedLimit,
     surface: opts.surface,
   });
   const visibleSummaries = summaries.slice(0, requestedLimit);
-  if (
-    summaries.length >= MAX_PERSISTED_SESSION_SUMMARIES_TO_SCAN &&
-    visibleSummaries.length < requestedLimit
-  ) {
-    console.warn(
-      `[session-store] reached ${MAX_PERSISTED_SESSION_SUMMARIES_TO_SCAN} persisted summaries before finding ${requestedLimit} visible interactive sessions`,
-    );
+  return { sessions: await withTitles(visibleSummaries), limited };
+}
+
+export async function readSessionsById(
+  ids: readonly string[],
+  surface?: Surface,
+): Promise<PersistedSessionMeta[]> {
+  await ensureSessionContentBaseline();
+  const read = activeImpl.readSessionSummary;
+  if (!read) {
+    const wanted = new Set(ids);
+    return (
+      await listPersistedSessions({ surface, limit: MAX_PERSISTED_SESSION_SUMMARIES_TO_SCAN })
+    ).filter((s) => wanted.has(s.sessionId));
   }
-  return Promise.all(
-    visibleSummaries.map(async (s) => {
-      const titleOverride = await getSessionTitleStore().read(s.id);
-      return {
-        sessionId: s.id,
-        title: titleOverride ?? s.title,
-        msgCount: s.msgCount,
-        createdAt: s.createdAt,
-        ...(s.lastMessageAt !== undefined ? { lastMessageAt: s.lastMessageAt } : {}),
-        projectRoot: s.runtimeInfo?.workspaceRoot ?? s.runtimeInfo?.gitRoot,
-        // F045: summary.tag remains the compatibility source of truth for Space
-        // surfaces. Partner fallback scans can now push the exact tag into the
-        // SDK; Coder still derives here so untagged legacy sessions remain visible.
-        surface: sdkTagToSurface(s.tag),
-      };
-    }),
-  );
+  const rows: SdkSessionSummary[] = [];
+  for (let i = 0; i < ids.length; i += SUMMARY_READ_BATCH) {
+    const batch = ids.slice(i, i + SUMMARY_READ_BATCH);
+    const found = await Promise.all(batch.map((id) => read(id)));
+    found.forEach((item, index) => {
+      if (item && item.id === batch[index]) rows.push(item);
+    });
+  }
+  return withTitles(await visibleSummaryPage(rows, surface));
+}
+
+async function withTitles(
+  visibleSummaries: readonly SdkSessionSummary[],
+): Promise<PersistedSessionMeta[]> {
+  const store = getSessionTitleStore();
+  const titles =
+    visibleSummaries.length > 1 && store.readMany
+      ? await store.readMany(visibleSummaries.map((s) => s.id))
+      : undefined;
+  const convert = (s: SdkSessionSummary, titleOverride?: string | null): PersistedSessionMeta => {
+    return {
+      sessionId: s.id,
+      title: titleOverride ?? s.title,
+      msgCount: s.msgCount,
+      createdAt: s.createdAt,
+      ...(s.lastMessageAt !== undefined ? { lastMessageAt: s.lastMessageAt } : {}),
+      projectRoot: s.runtimeInfo?.workspaceRoot ?? s.runtimeInfo?.gitRoot,
+      // F045: summary.tag remains the compatibility source of truth for Space
+      // surfaces. Partner fallback scans can now push the exact tag into the
+      // SDK; Coder still derives here so untagged legacy sessions remain visible.
+      surface: sdkTagToSurface(s.tag),
+    };
+  };
+  return titles
+    ? visibleSummaries.map((s) => convert(s, titles.get(s.id)))
+    : Promise.all(visibleSummaries.map(async (s) => convert(s, await store.read(s.id))));
 }
 
 /**
@@ -840,7 +950,7 @@ export function invalidatePersistedSessionCache(sessionId: string): void {
   loadCache.delete(sessionId);
   transcriptCache.delete(sessionId);
   conversationHistoryCache.delete(sessionId);
-  invalidatePersistedSessionListCache();
+  invalidatePersistedSessionListCache(sessionId);
 }
 
 /** 测试 / setStorageImpl 注入 mock 后清整张缓存。*/

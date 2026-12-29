@@ -18,6 +18,8 @@
   box-shadow: none;
 }
 .workspace-navigation {
+  container-type: inline-size;
+  --fg-muted: var(--fg-secondary);
   --ui-label-size: 15px;
   --ui-caption-size: 13px;
   border-right: 1px solid rgb(var(--border-default));
@@ -65,6 +67,10 @@
   border-radius: 9px;
   color: rgb(var(--fg-primary) / 0.9);
 }
+.workspace-navigation [data-highlighted='true'] {
+  outline: 2px solid rgb(var(--accent-ink));
+  outline-offset: -2px;
+}
 .workspace-navigation .group\/sessionrow:hover {
   color: rgb(var(--fg-primary));
 }
@@ -83,10 +89,64 @@
   font-size: var(--ui-caption-size);
 }
 .workspace-navigation .group\/sessionrow[aria-current='page'] {
-  border-color: rgb(var(--fg-primary) / 0.11);
-  background: linear-gradient(115deg, rgb(163 188 151 / 0.15), rgb(163 188 151 / 0.05));
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.04);
+  background: rgb(var(--accent) / 0.2);
+  box-shadow: inset 3px 0 rgb(var(--accent-ink));
+  font-weight: 600;
   color: rgb(var(--fg-primary));
+}
+.sidebar-tools {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+.sidebar-tools .sidebar-nav-action {
+  width: auto;
+  gap: 4px;
+  padding: 4px;
+  font-size: 13px;
+  color: rgb(var(--fg-secondary));
+}
+.sidebar-filter input {
+  border-color: color-mix(in srgb, rgb(var(--fg-secondary)) 68%, rgb(var(--border-strong)));
+}
+.sidebar-children {
+  margin-left: 16px;
+  border-left: 1px solid rgb(var(--border-default));
+  padding-left: 6px;
+}
+.workspace-navigation [data-recent='true'] {
+  min-height: 54px;
+}
+@container (max-width: 230px) {
+  .workspace-navigation .group\/projectrow {
+    position: relative;
+  }
+  .workspace-navigation .group\/projectrow > [data-drag-ignore] {
+    position: absolute;
+    right: 0;
+    background: rgb(var(--surface));
+    opacity: 0;
+    pointer-events: none;
+  }
+  .workspace-navigation .group\/projectrow:is(:hover, :focus-within) > [data-drag-ignore] {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .sidebar-nav-action kbd,
+  .sidebar-tools svg,
+  .sidebar-session-meta .tnum {
+    display: none;
+  }
+  .sidebar-tools .sidebar-nav-action {
+    font-size: 12px;
+    padding: 2px;
+  }
+  .sidebar-children {
+    margin-left: 6px;
+  }
+  .sidebar-filter input {
+    font-size: 12px;
+  }
 }
 .surface-tabs,
 .workspace-view-switch {
@@ -246,6 +306,14 @@
 .space-shell :is(button, a, input, textarea, select, [tabindex]):focus-visible {
   outline: 2px solid rgb(var(--accent-ink));
   outline-offset: 2px;
+}
+.space-shell .sidebar-filter input:focus-visible {
+  outline-offset: 0;
+}
+/* Keep keyboard focus inside the row's collapse-animation clipping boundary. */
+.space-shell .workspace-navigation button[type='button']:not(:disabled):focus-visible {
+  outline: 2px solid rgb(var(--accent-ink));
+  outline-offset: -2px;
 }
 /* Dense navigation never shifts its hit targets on hover. */
 html:not(.q-minimal) .space-shell .ix-zone :is(button, [role='button']):not(:disabled):hover,

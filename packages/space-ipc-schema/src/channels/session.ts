@@ -702,7 +702,9 @@ export const sessionStopBackgroundChannel = {
 export const sessionReadBackgroundLogChannel = {
   name: 'session.readBackgroundLog',
   direction: 'invoke',
-  input: z.object({ sessionId: z.string().min(1).max(256), shellId: z.string().min(1).max(64) }).strict(),
+  input: z
+    .object({ sessionId: z.string().min(1).max(256), shellId: z.string().min(1).max(64) })
+    .strict(),
   output: z.object({ text: z.string().max(65_536), truncated: z.boolean() }).strict(),
 } as const;
 
@@ -745,6 +747,59 @@ export const sessionDeleteScheduleChannel = {
     })
     .strict(),
 } as const;
+
+// Navigation only. Hydrate runtime settings via session.list for the selected ID.
+const sessionSearchSummarySchema = sessionMetaSchema.pick({
+  sessionId: true,
+  projectRoot: true,
+  surface: true,
+  title: true,
+  lastActivityAt: true,
+});
+export type SessionSearchSummary = z.infer<typeof sessionSearchSummarySchema>;
+export const sessionSearchSummariesChannel = {
+  name: 'session.searchSummaries',
+  direction: 'invoke',
+  input: z.object({
+    surface: surfaceSchema,
+    projectRoot: z.string().min(1).max(4096).optional(),
+    version: z.string().optional(),
+  }),
+  output: z.object({
+    sessions: z.array(sessionSearchSummarySchema),
+    limited: z.boolean(),
+    version: z.string(),
+    unchanged: z.boolean(),
+  }),
+} as const;
+
+export const sessionSearchChangedChannel = {
+  name: 'session.searchChanged',
+  direction: 'push',
+  payload: z.object({}),
+} as const;
+
+export const sessionSearchBodyChannel = {
+  name: 'session.searchBody',
+  direction: 'invoke',
+  input: z.object({
+    surface: surfaceSchema,
+    projectRoot: z.string().min(1).max(4096).optional(),
+    query: z.string().trim().min(1).max(512),
+    limit: z.number().int().min(1).max(50),
+  }),
+  output: z.object({
+    hits: z.array(
+      z.object({ sessionId: z.string(), role: z.enum(['user', 'assistant']), snippet: z.string() }),
+    ),
+    version: z.string().optional(),
+    pending: z.number().int().nonnegative(),
+    skipped: z.number().int().nonnegative(),
+    more: z.boolean(),
+  }),
+} as const;
+
+export const DEFAULT_VISIBLE_SESSION_LIMIT = 200;
 
 // ---- Invoke: session.list ----
 //

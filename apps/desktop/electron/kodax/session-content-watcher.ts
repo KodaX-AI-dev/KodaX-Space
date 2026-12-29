@@ -34,7 +34,7 @@ function sessionIdFromPersistedFile(name: string): string | null {
  * rewrites, sidecar changes, archive moves, and same-ID project relocation without reading large
  * transcripts into memory.
  */
-async function buildSnapshot(sessionsDir: string): Promise<Map<string, string> | null> {
+export async function buildSnapshot(sessionsDir: string): Promise<Map<string, string> | null> {
   const partsBySession = new Map<string, string[]>();
   const pending = [sessionsDir];
   try {
@@ -98,7 +98,7 @@ export function watchPersistedSessionContents(
   sessionsDir: string,
   callback: (event: SessionContentChange) => void,
   options: SessionContentWatcherOptions = {},
-): { close: () => void; ready: Promise<void> } {
+): { close: () => void; ready: Promise<void>; snapshot: () => ReadonlyMap<string, string> | null } {
   const intervalMs = Math.max(10, options.pollIntervalMs ?? SESSION_CONTENT_POLL_INTERVAL_MS);
   const readyTimeoutMs = Math.max(10, options.readyTimeoutMs ?? 2000);
   let closed = false;
@@ -156,6 +156,7 @@ export function watchPersistedSessionContents(
   void poll();
   return {
     ready,
+    snapshot: () => previous,
     close() {
       closed = true;
       if (timer !== null) clearTimeout(timer);

@@ -56,6 +56,7 @@ import {
   ProductBodyOwnerContext,
   ProductItemBody,
 } from '../features/session/messages/ProductItemBody.js';
+import { useSearchNavigation } from './sessionSearchNavigation.js';
 import { ProductHistorySearch } from '../features/session/ProductHistorySearch.js';
 import {
   appendRuntimeFailureNotices,
@@ -146,6 +147,7 @@ import {
   preservesPrependAnchorForBoundaryInput,
   restoreNewestSessionHistory,
   returnToLatestSessionHistory,
+  sessionHistoryPagingSnapshot,
   useSessionHistoryPaging,
 } from './sessionHistoryPaging.js';
 import { TranscriptGapRow, type GapFillTarget } from './TranscriptGapRow.js';
@@ -945,6 +947,11 @@ export function ConversationStreamV2(): JSX.Element {
   const isStreaming = activity.isStreaming;
   const hasSpinnerActivity = isStreaming || activity.runningBackgroundShellCount > 0;
   const currentSessionId = useAppStore((s) => s.currentSessionId);
+  const localSendGeneration = useAppStore((s) =>
+    currentSessionId
+      ? s.pendingSendRuntimeBaselineBySession[currentSessionId]?.requestGeneration
+      : undefined,
+  );
   const welcomeDraftSessionId = useAppStore((s) => s.welcomeDraftSessionId);
   const actionSession = useAppStore((s) =>
     s.sessions.find((session) => session.sessionId === s.currentSessionId),
@@ -969,7 +976,6 @@ export function ConversationStreamV2(): JSX.Element {
     readonly sessionId: string;
     readonly phase: 'loading' | 'error';
   } | null>(null);
-  useEffect(() => setOlderHistoryFeedback(null), [currentSessionId]);
   const runtimeLive = useAppStore((s) =>
     currentSessionId ? s.liveProjectionBySession[currentSessionId] : undefined,
   );
@@ -1172,6 +1178,7 @@ export function ConversationStreamV2(): JSX.Element {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const wasAtBottomRef = useRef<boolean>(true);
+  const lastFollowTop = useRef<number | null>(null);
   const viewportScrollAnchorRef = useRef<ViewportScrollAnchor | null>(null);
   const scrollSnapshotRef = useRef<ScrollSnapshot | null>(null);
   const observedScrollerSizeRef = useRef<{ width: number; height: number } | null>(null);
@@ -1693,6 +1700,7 @@ export function ConversationStreamV2(): JSX.Element {
     handlePrependUserScrollIntent();
     markProgrammaticScroll(guardMs);
     scroller.scrollTop = scroller.scrollHeight;
+    lastFollowTop.current = scroller.scrollTop;
     refreshPendingPrependSnapshot(scroller);
     viewportScrollAnchorRef.current = null;
     scrollSnapshotRef.current = null;
@@ -1895,11 +1903,19 @@ export function ConversationStreamV2(): JSX.Element {
     // The top boundary shows the paging row; a gap row shows its own progress.
     const boundaryRead = load === undefined;
     if (boundaryRead) setOlderHistoryFeedback({ sessionId: requestedSessionId, phase: 'loading' });
-    wasAtBottomRef.current = false;
+    // An automatic gap fill between saved rows and a new live tail can start before
+    // ResizeObserver follows the tail. The old last row isn't a reading anchor in that case.
+    const followingLiveTail = !boundaryRead && !!productTranscript?.view && wasAtBottomRef.current;
+    if (!followingLiveTail) wasAtBottomRef.current = false;
     void (load ?? (() => loadOlderSessionHistory(requestedSessionId)))()
       .then(() => {
         if (prependAnchorRestoreRef.current?.token !== token) return;
         if (boundaryRead) setOlderHistoryFeedback(null);
+        if (followingLiveTail && wasAtBottomRef.current) {
+          cancelPrependAnchorRestore();
+          scheduleAutoFollow(scroller);
+          return;
+        }
         const snapshot = restoreState.snapshot;
         restoreState.phase = 'restoring';
         let layoutWaitFrames = 2;
@@ -2031,6 +2047,9 @@ export function ConversationStreamV2(): JSX.Element {
     if (performance.now() < programmaticScrollIgnoreUntilRef.current) return;
     const scroller = e.currentTarget;
     if (isOwedProgrammaticScroll(scroller)) return;
+    // A busy frame can deliver our own scroll after the time guard expires and
+    // after the reply has grown. The viewport hasn't actually moved up.
+    if (wasAtBottomRef.current && scroller.scrollTop === lastFollowTop.current) return;
     // In the background follow pauses, so the end drifts away and the browser may still move the
     // view (scroll anchoring). Only a gesture stops following there; focus then catches up.
     if (wasAtBottomRef.current && !isDocumentActiveForAutoFollow()) return;
@@ -2296,12 +2315,15 @@ export function ConversationStreamV2(): JSX.Element {
     };
   }, [currentSessionId]);
 
-  useEffect(() => {
+  const resumeLatest = useCallback(() => {
     cancelPrependAnchorRestore();
+    setOlderHistoryFeedback(null);
     historyScrollIntentRef.current = null;
     scrollbarDragRef.current = null;
     lastTouchYRef.current = null;
+    pendingSearchFocus.current = null;
     returnFromLocatedSearch.current = null;
+    searchOrigin.current = null;
     setLocatedSearchItem(null);
     setSearchOpen(false);
     setSearchQuery('');
@@ -2309,12 +2331,69 @@ export function ConversationStreamV2(): JSX.Element {
       scrollToBottomNowRef.current?.(scrollRef.current);
       wasAtBottomRef.current = true;
       setShowJumpToBottom(false);
-      setExpanded(new Set());
     }
-    return () => {
-      cancelPrependAnchorRestore();
+  }, [cancelPrependAnchorRestore]);
+
+  useEffect(() => {
+    resumeLatest();
+    setExpanded(new Set());
+    return cancelPrependAnchorRestore;
+  }, [currentSessionId, cancelPrependAnchorRestore, resumeLatest]);
+
+  // A composer submission resumes follow once. Acknowledgements and streaming updates must
+  // respect any new scroll gesture, even when another message was queued on the same run.
+  useLayoutEffect(() => {
+    if (localSendGeneration === undefined || !currentSessionId) return;
+    resumeLatest();
+    if (
+      productTranscriptSnapshot(currentSessionId)?.gaps.some((gap) => gap.beforeId === undefined)
+    ) {
+      const surface = sessionHistoryPagingSnapshot(currentSessionId).surface ?? 'code';
+      void returnToLatestSessionHistory(currentSessionId, surface).catch(() => {
+        /* The paging state renders the error. */
+      });
+    }
+  }, [localSendGeneration, currentSessionId, resumeLatest]);
+
+  const hasProductTranscript = !!productTranscript;
+  const globalJump = useSearchNavigation((s) => s.jump);
+  const locateRef = useRef(locateSearchHit);
+  useLayoutEffect(() => {
+    locateRef.current = locateSearchHit;
+  });
+  useEffect(() => {
+    if (!globalJump || globalJump.sessionId !== currentSessionId) return;
+    if (historyPaging.phase === 'error') {
+      useSearchNavigation.setState({ jump: null });
+      pushToast(t('conversation.historyLoadFailed'), 'error');
+      return;
+    }
+    if (historyPaging.phase !== 'ready' || !hasProductTranscript) return;
+    const controller = new AbortController();
+    const run = async () => {
+      try {
+        const result = await locateRef.current(globalJump.itemId, controller.signal);
+        if (controller.signal.aborted) return;
+        if (result !== 'located') pushToast(t('conversation.historyLoadFailed'), 'error');
+        else {
+          const restore = returnFromLocatedSearch.current;
+          returnFromLocatedSearch.current = () => {
+            restore?.();
+            useSearchNavigation.setState({ request: globalJump.request });
+          };
+        }
+      } catch {
+        if (!controller.signal.aborted) pushToast(t('conversation.historyLoadFailed'), 'error');
+      } finally {
+        if (!controller.signal.aborted) useSearchNavigation.setState({ jump: null });
+      }
     };
-  }, [currentSessionId, cancelPrependAnchorRestore]);
+    const frame = requestAnimationFrame(() => void run());
+    return () => {
+      cancelAnimationFrame(frame);
+      controller.abort();
+    };
+  }, [currentSessionId, globalJump, historyPaging.phase, hasProductTranscript, t]);
 
   useEffect(() => {
     if (!showQueryJumpRail) {

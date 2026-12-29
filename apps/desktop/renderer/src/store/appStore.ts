@@ -48,6 +48,7 @@ import { selectReachableSessions } from '../features/session/sessionAttention.js
 import { projectProductConversation } from '../features/session/productConversation.js';
 import {
   canonProjectRoot as canonProjectRootShared,
+  DEFAULT_VISIBLE_SESSION_LIMIT,
   reasoningModeSchema,
 } from '@kodax-space/space-ipc-schema';
 import {
@@ -2249,16 +2250,17 @@ export const useAppStore = create<AppState>((set) => {
       })),
     replaceSessionsForScope: (sessions, scope) =>
       set((state) => {
-        // Host-local drafts intentionally do not appear in the persisted Session list.
-        const draft = state.sessions.find(
-          (session) => session.sessionId === state.welcomeDraftSessionId,
+        // A bounded refresh can omit the older session just opened via search.
+        // Local drafts are always absent from persisted history.
+        const retained = state.sessions.filter(
+          (row) =>
+            (row.sessionId === state.welcomeDraftSessionId ||
+              (sessions.length >= DEFAULT_VISIBLE_SESSION_LIMIT &&
+                row.sessionId === state.currentSessionId)) &&
+            sessionMatchesScope(row, scope, IS_WIN_RENDERER) &&
+            !sessions.some((s) => s.sessionId === row.sessionId),
         );
-        const incoming =
-          draft &&
-          sessionMatchesScope(draft, scope, IS_WIN_RENDERER) &&
-          !sessions.some((session) => session.sessionId === draft.sessionId)
-            ? [...sessions, draft]
-            : sessions;
+        const incoming = retained.length ? [...sessions, ...retained] : sessions;
         const replaced = replaceSessionsInScope(state.sessions, incoming, scope, IS_WIN_RENDERER);
         return {
           sessions: mergeRuntimeActivityIntoSessions(

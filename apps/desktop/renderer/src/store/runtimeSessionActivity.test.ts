@@ -201,3 +201,20 @@ test('rejected profiles cannot advance sidebar activity and row scope changes do
   store.setSessions([{ ...session, surface: 'partner' }]);
   assert.equal(useAppStore.getState().sessions[0]?.lastActivityAt, 100);
 });
+
+test('a refresh of the recent window retains an opened older session until navigation moves on', () => {
+  const store = useAppStore.getState();
+  const newer = Array.from({ length: 200 }, (_, i) => ({
+    ...session,
+    sessionId: 'new' + i,
+    lastActivityAt: i + 200,
+  }));
+  store.setSessions([session]);
+  store.setCurrentSession(session.sessionId);
+  const scope = { projectRoot: session.projectRoot, surface: session.surface };
+  store.replaceSessionsForScope(newer, scope);
+  assert.ok(useAppStore.getState().sessions.some((s) => s.sessionId === session.sessionId));
+  store.setCurrentSession('new0');
+  store.replaceSessionsForScope(newer, scope);
+  assert.equal(useAppStore.getState().sessions.length, 200);
+});

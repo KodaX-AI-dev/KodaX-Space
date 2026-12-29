@@ -131,6 +131,10 @@ async function buildOne(entry, outfile) {
 
 await Promise.all([
   buildOne(path.join(electronDir, 'main.ts'), path.join(outDir, 'main.js')),
+  buildOne(
+    path.join(electronDir, 'kodax', 'session-search-worker.ts'),
+    path.join(outDir, 'session-search-worker.js'),
+  ),
   buildOne(path.join(electronDir, 'preload.ts'), path.join(outDir, 'preload.js')),
   buildOne(
     path.join(electronDir, 'kodax', 'partner-source-extraction-worker.ts'),

@@ -10,7 +10,7 @@ import { chromium, type Page } from 'playwright';
 // sidebar for the Settings "Archived" page (F152), reached from the footer entry.
 const fixture = `
 import React from 'react';import{createRoot}from'react-dom/client';
-import{LeftSidebar}from'./LeftSidebar.tsx';import{I18nProvider}from'../i18n/I18nProvider.tsx';
+import{SessionSearchController}from'./SessionSearch.tsx';import{LeftSidebar}from'./LeftSidebar.tsx';import{I18nProvider}from'../i18n/I18nProvider.tsx';
 import{useAppStore}from'../store/appStore.ts';import{useConfirmStore}from'../store/confirmStore.ts';
 import{useToastStore}from'../store/toastStore.ts';import{ArchivedSettings}from'../features/settings/ArchivedSettings.tsx';
 const projects=[
@@ -30,13 +30,14 @@ if(channel==='project.pinned.set'){const pins=input.pinned.map((p)=>p.split(Stri
 if(channel==='project.recent.setArchived'){window.archiveCalls.push(input);const i=projects.findIndex((p)=>p.path===input.path);projects[i]={...projects[i],archived:input.archived};return{ok:true,data:{ok:true}};}
 if(channel==='project.recent.remove'){window.removeCalls.push(input);projects.splice(projects.findIndex((p)=>p.path===input.path),1);return{ok:true,data:{removed:true}};}
 if(channel==='session.delete'){window.deleteCalls.push(input);return{ok:true,data:{deleted:true}};}
-if(channel==='session.list'){if(input?.sessionIds){window.idLookups.push(input);return{ok:true,data:{sessions:outsideWindow.filter((s)=>input.sessionIds.includes(s.sessionId))}};}return{ok:true,data:{sessions}};}
+if(channel==='session.searchSummaries')return{ok:true,data:{sessions:[...sessions,...outsideWindow],limited:false}};
+if(channel==='session.list'){if(input?.sessionIds){window.idLookups.push(input);return{ok:true,data:{sessions:[...sessions,...outsideWindow].filter((s)=>input.sessionIds.includes(s.sessionId))}};}return{ok:true,data:{sessions}};}
 if(channel==='session.listRunning')return{ok:true,data:{peers:[]}};
 if(channel==='session.flags.set'){window.flagCalls.push(input);const flags={};for(const[id,f]of Object.entries(useAppStore.getState().sessionFlags)){const{unread,...kept}=f??{};if(Object.keys(kept).length)flags[id]=kept;}return{ok:true,data:{flags}};}
 return{ok:false,error:{message:'Unused fixture channel: '+channel}};
 }};
 useAppStore.setState({projects,expandedProjects:{'/p/alpha':true},sessions,sessionFlags:{shelved:{archivedAt:1}},pendingSendBySession:{runOld:true,runNew:true}});
-createRoot(document.getElementById('root')).render(<I18nProvider><div style={{width:280,height:600,display:'flex',flexDirection:'column'}}><LeftSidebar onOpenSettings={()=>{}}/></div></I18nProvider>);
+createRoot(document.getElementById('root')).render(<I18nProvider><div style={{width:280,height:600,display:'flex',flexDirection:'column'}}><SessionSearchController onNavigate={()=>{}}/><LeftSidebar onOpenSettings={()=>{}}/></div></I18nProvider>);
 window.openedTasks=0;window.mountArchived=()=>{const el=document.createElement('div');document.body.append(el);createRoot(el).render(<I18nProvider><ArchivedSettings onOpenTask={()=>{window.openedTasks+=1;}}/></I18nProvider>);};
 `;
 
@@ -562,7 +563,7 @@ test(
 );
 
 test(
-  'the "Show all" picker leaves pinned and archived tasks out, like the project list',
+  'the shared project search includes pinned tasks and leaves archived tasks out',
   { skip: !existsSync(chromium.executablePath()) },
   async (t) => {
     const { page, errors } = await openFixture(t);
@@ -589,8 +590,12 @@ test(
     await page.getByRole('button', { name: /^Browse all/ }).click();
     const picker = page.getByRole('dialog', { name: 'Sessions in alpha' });
     await picker.getByText('filler0', { exact: true }).waitFor();
-    const titles = await picker.locator('li button span.truncate').allTextContents();
-    assert.equal(titles.includes('live'), false);
+    assert.equal(
+      await picker.getByRole('button', { name: 'Session titles' }).getAttribute('aria-pressed'),
+      'true',
+    );
+    const titles = await picker.locator('li button span[title].block').allTextContents();
+    assert.equal(titles.includes('live'), true);
     assert.equal(titles.includes('shelved'), false);
     assert.equal(titles.includes('runOld'), true);
     assert.deepEqual(errors, []);
@@ -619,6 +624,225 @@ test(
     });
     assert.deepEqual(headings, ['Pinned', 'Projects']);
     assert.equal(await page.getByRole('region', { name: 'Pinned' }).count(), 1);
+    assert.deepEqual(errors, []);
+  },
+);
+
+test(
+  'quick filter matches project names, titles and pinned tasks without saving expansion',
+  { skip: !existsSync(chromium.executablePath()) },
+  async (t) => {
+    const { page, errors } = await openFixture(t);
+    const input = page.getByRole('textbox', { name: 'Filter projects or sessions' });
+    await input.fill('ALPHA');
+    const rows = page.getByTestId('sidebar-session-row');
+    assert.equal(await rows.count(), 4);
+    await input.fill('alpha run');
+    assert.equal(await rows.count(), 2);
+    await input.fill('run');
+    assert.equal(await rows.count(), 2);
+    assert.equal(await page.locator('mark').count(), 2);
+    await input.fill('partnerTask');
+    assert.equal(await rows.count(), 0);
+    await input.fill('shelved');
+    assert.equal(await rows.count(), 0);
+    await input.fill('bravo');
+    await page.getByRole('button', { name: 'bravo', exact: true }).click();
+    await input.press('Escape');
+    assert.equal(await input.inputValue(), '');
+    assert.deepEqual(await projectNames(page), ['charlie', 'alpha', 'bravo']);
+    await page.evaluate(() =>
+      (window as unknown as { store: { setState(s: object): void } }).store.setState({
+        sessionFlags: { live: { pinnedAt: 4 }, shelved: { archivedAt: 1 } },
+      }),
+    );
+    await input.fill('live');
+    assert.equal(await rows.count(), 1);
+    await input.press('Enter');
+    await page.locator('[data-session-id="live"][aria-current="page"]').waitFor();
+    assert.deepEqual(errors, []);
+  },
+);
+
+test(
+  'global search keeps the quick query, opens older results in the right working directory and supports recent view',
+  { skip: !existsSync(chromium.executablePath()) },
+  async (t) => {
+    const { page, errors } = await openFixture(t);
+    const input = page.getByRole('textbox', { name: 'Filter projects or sessions' });
+    await input.fill('far');
+    await input.press('Control+p');
+    const dialog = page.getByRole('dialog', { name: 'Global search' });
+    await dialog.getByRole('option', { name: /farAway/ }).waitFor();
+    assert.equal(await dialog.getByRole('combobox').inputValue(), 'far');
+    await page.keyboard.press('Escape');
+    assert.equal(await input.inputValue(), 'far');
+    await page.getByTestId('sidebar-search-more').click();
+    const box = dialog.getByRole('combobox');
+    await box.fill('alpha fork');
+    await dialog.getByRole('option', { name: /forked/ }).waitFor();
+    await box.fill('ALPHA');
+    await dialog.getByRole('button', { name: /forked/ }).waitFor();
+    assert.equal(await dialog.getByText('shelved').count(), 0);
+    assert.equal(await dialog.getByText('partnerTask').count(), 0);
+    await box.fill('bravo');
+    await dialog.getByRole('button', { name: /farAway/ }).waitFor();
+    await box.press('Enter');
+    await page.locator('[data-session-id="farAway"][aria-current="page"]').waitFor();
+    assert.equal(
+      await page.evaluate(
+        () =>
+          (
+            window as unknown as { store: { getState(): { currentProjectPath: string } } }
+          ).store.getState().currentProjectPath,
+      ),
+      '/p/bravo',
+    );
+    assert.equal(await input.inputValue(), '');
+    await page.getByRole('button', { name: 'Recents', exact: true }).click();
+    const rows = page.getByTestId('sidebar-session-row');
+    assert.equal(await rows.count(), 5);
+    assert.equal(await rows.first().getAttribute('data-session-id'), 'runOld');
+    assert.match(await rows.last().innerText(), /bravo/);
+    assert.deepEqual(errors, []);
+  },
+);
+
+test(
+  'recents load incrementally, the active project filter restores scroll and history fails visibly',
+  { skip: !existsSync(chromium.executablePath()) },
+  async (t) => {
+    const { page, errors } = await openFixture(t);
+    await page.evaluate(() => {
+      const w = window as unknown as {
+        store: { getState(): { sessions: object[] }; setState(s: object): void };
+      };
+      w.store.setState({
+        sessions: Array.from({ length: 90 }, (_, i) => ({
+          sessionId: 'history' + i,
+          title: 'history ' + i,
+          surface: 'code',
+          lastActivityAt: 500 - i,
+          createdAt: 1,
+          projectRoot: '/p/alpha',
+        })),
+      });
+    });
+    await page.getByRole('button', { name: 'Recents', exact: true }).click();
+    const rows = page.getByTestId('sidebar-session-row');
+    assert.equal(await rows.count(), 50);
+    await page.getByRole('button', { name: 'Show more' }).click();
+    assert.equal(await rows.count(), 90);
+    await page.getByRole('button', { name: 'Projects', exact: true }).click();
+    await page.getByRole('button', { name: /Browse all/ }).waitFor();
+    const filter = page.getByRole('textbox', { name: 'Filter projects or sessions' });
+    const list = page.getByTestId('sidebar-list');
+    await list.evaluate((el) => {
+      el.style.height = '80px';
+      el.style.overflowY = 'auto';
+      el.scrollTop = 50;
+    });
+    assert.equal(await list.evaluate((el) => el.scrollTop), 50);
+    await filter.fill('history 61');
+    await filter.press('Escape');
+    assert.equal(await list.evaluate((el) => el.scrollTop), 50);
+    await filter.fill('history 89');
+    await filter.press('ArrowDown');
+    assert.ok(await filter.evaluate((el) => document.activeElement === el));
+    await filter.press('Backspace');
+    assert.equal(await filter.inputValue(), 'history 8');
+    await filter.press('9');
+    await filter.press('ArrowDown');
+    await page.keyboard.press('Enter');
+    await page.locator('[aria-current="page"][data-session-id="history89"]').waitFor();
+    await page.evaluate(() => {
+      const w = window as unknown as {
+        kodaxSpace: { invoke: (channel: string) => Promise<unknown> };
+      };
+      const original = w.kodaxSpace.invoke;
+      w.kodaxSpace.invoke = async (channel) =>
+        channel === 'session.searchSummaries'
+          ? { ok: false, error: { message: 'unavailable' } }
+          : original(channel);
+    });
+    await page.getByRole('button', { name: 'Global search' }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('alert').waitFor();
+    assert.equal(await dialog.getByRole('option').count(), 50);
+    await dialog.getByRole('combobox').fill('history 23');
+    assert.ok((await dialog.getByRole('option').count()) > 0);
+    await page.keyboard.press('Escape');
+    assert.deepEqual(errors, []);
+  },
+);
+
+test(
+  'search ignores stale sidebar rows and refreshes only on changes after indexing',
+  { skip: !existsSync(chromium.executablePath()) },
+  async (t) => {
+    const { page, errors } = await openFixture(t);
+    await page.evaluate(`(()=>{
+   const api=window.kodaxSpace,original=api.invoke;
+   window.bodyCalls=0;
+   api.on=(event,cb)=>{if(event==='session.searchChanged')window.changed=cb;return ()=>{}};
+   api.invoke=async (event,args)=>{
+    if(event==='session.searchBody'){window.bodyCalls++;return {ok:true,data:{hits:[],pending:0,skipped:0,more:false}}}
+    if(event==='session.searchSummaries')return {ok:true,data:{sessions:window.fixtureSessions.filter(s=>s.sessionId!=='forked'),limited:false}};
+    return original(event,args);
+   };
+ })()`);
+    await page.keyboard.press('Control+p');
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('combobox').fill('forked');
+    await page.waitForFunction('window.bodyCalls===1');
+    assert.equal(await dialog.getByRole('option').count(), 0);
+    await page.clock.install();
+    await page.evaluate('window.changed()');
+    await page.clock.runFor(1000);
+    await page.waitForFunction('window.bodyCalls===2', undefined, { timeout: 3000 });
+    await page.clock.runFor(12000);
+    assert.equal(await page.evaluate('window.bodyCalls'), 2);
+    assert.deepEqual(errors, []);
+  },
+);
+
+test(
+  'body results keep title rows stable and an ambiguous position still opens the session',
+  { skip: !existsSync(chromium.executablePath()) },
+  async (t) => {
+    const { page, errors } = await openFixture(t);
+    await page.evaluate(`(()=>{
+    const api=window.kodaxSpace,original=api.invoke;
+    const hit={sessionId:'live',role:'user',snippet:'alpha message'};
+    window.fixtureSessions.push(...Array.from({length:10},(_,i)=>({...window.fixtureSessions[0],sessionId:'match'+i})));
+    api.on=(event,cb)=>{if(event==='session.searchChanged')window.changed=cb;return ()=>{}};
+    api.invoke=async(event,args)=>{
+      if(event==='session.searchBody')return new Promise(resolve=>{window.answer=()=>resolve({ok:true,data:{hits:[hit],pending:0,skipped:0,more:false}})});
+      if(event==='session.productSearch'){
+        window.changed();
+        await new Promise(r=>setTimeout(r,100));
+        return {ok:true,data:{hits:[{...hit,itemId:'a'},{...hit,itemId:'b'}]}};
+      }
+      return original(event,args);
+    };
+  })()`);
+    await page.keyboard.press('Control+p');
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('combobox').fill('alpha');
+    await page.waitForFunction('!!window.answer');
+    const titles = dialog.getByTestId('session-title-hit');
+    assert.equal(await titles.count(), 5);
+    await page.evaluate('window.answer()');
+    const body = dialog.getByTestId('session-body-hit');
+    await body.waitFor();
+    assert.equal(await titles.count(), 5);
+    await body.getByRole('button').click();
+    await dialog.waitFor({ state: 'detached', timeout: 2500 });
+    assert.equal(await page.evaluate('window.store.getState().currentSessionId'), 'live');
+    assert.match(
+      await page.evaluate<string>('window.toastStore.getState().toasts.at(-1).message'),
+      /could not be located/,
+    );
     assert.deepEqual(errors, []);
   },
 );

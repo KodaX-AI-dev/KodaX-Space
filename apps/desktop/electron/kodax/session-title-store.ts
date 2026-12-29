@@ -22,6 +22,7 @@ interface SessionTitleOverrideFile {
 }
 
 export interface SessionTitleStoreImpl {
+  readMany?(ids: readonly string[]): Promise<Map<string, string>>;
   read(sessionId: string): Promise<string | null>;
   set(sessionId: string, title: string): Promise<void>;
   delete(sessionId: string): Promise<void>;
@@ -40,6 +41,36 @@ export class SessionTitleStore implements SessionTitleStoreImpl {
   private filePath(sessionId: string): string | null {
     const name = titleFileName(sessionId);
     return name === null ? null : path.join(this.dir, name);
+  }
+
+  // Only renamed sessions have a sidecar. Refresh the directory on a list cache
+  // miss so changes made by another Space process are not cached indefinitely.
+  async readMany(ids: readonly string[]): Promise<Map<string, string>> {
+    const titles = new Map<string, string>();
+    let files: Set<string>;
+    try {
+      files = new Set(await fs.readdir(this.dir));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
+        console.warn('[SessionTitleStore] list failed', error);
+      return titles;
+    }
+    if (files.size === 0) return titles;
+    const matches: string[] = [];
+    for (let i = 0; i < ids.length; i++) {
+      const id = ids[i]!;
+      if (files.has(titleFileName(id) ?? '')) matches.push(id);
+      if (i % 1000 === 999) await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    for (let i = 0; i < matches.length; i += 16) {
+      await Promise.all(
+        matches.slice(i, i + 16).map(async (id) => {
+          const title = await this.read(id);
+          if (title) titles.set(id, title);
+        }),
+      );
+    }
+    return titles;
   }
 
   async read(sessionId: string): Promise<string | null> {

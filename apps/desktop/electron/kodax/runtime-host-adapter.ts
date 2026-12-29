@@ -2476,15 +2476,20 @@ export class RuntimeHostAdapter {
   private startIntegrationHealthPolling(client: KodaXHostClient<'local'>): void {
     this.stopIntegrationHealthPolling();
     if (this.integrationHealthPollMs <= 0) return;
-    const scheduleNext = (): void => {
+    const poll = async (): Promise<void> => {
+      const start = Date.now();
+      await this.pollIntegrationHealth(client);
       if (this.state !== 'ready' || this.client !== client || this.rollbackInProgress) return;
+      // host.get also enumerates saved sessions. Keep slow fallback checks near
+      // 10% duty cycle, but never delay the next health refresh by over a minute.
+      const backoff = Math.min(60_000, 9 * (Date.now() - start));
       this.integrationHealthPollTimer = setTimeout(() => {
         this.integrationHealthPollTimer = undefined;
-        void this.pollIntegrationHealth(client).finally(scheduleNext);
-      }, this.integrationHealthPollMs);
+        void poll();
+      }, Math.max(this.integrationHealthPollMs, backoff));
       this.integrationHealthPollTimer.unref?.();
     };
-    void this.pollIntegrationHealth(client).finally(scheduleNext);
+    void poll();
   }
 
   private stopIntegrationHealthPolling(): void {

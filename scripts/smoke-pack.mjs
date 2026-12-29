@@ -889,6 +889,7 @@ async function checkAsarContents(asarPath, hostNativeTarget) {
   const required = [
     '/dist-electron/main.js',
     '/dist-electron/preload.js',
+    '/dist-electron/session-search-worker.js',
     '/dist-electron/partner-source-extraction-worker.js',
     '/apps/desktop/dist/index.html',
     '/package.json',

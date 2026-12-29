@@ -4087,6 +4087,43 @@ test('a stuck integration inspection from a retired Runtime does not block the r
   await adapter.close();
 });
 
+test('integration health polling backs off after a slow host.get and recovers after a fast one', async (t) => {
+  const fake = createFakeRuntime();
+  let reads = 0;
+  const host = createFakeHostClient({
+    'host.get': () => {
+      if (++reads === 1) t.mock.timers.tick(5_000);
+      return {
+        host: { id: 'rt_test', version: '0.8.0', startedAt: Date.now() },
+        integrations: { state: 'healthy', domains: [] },
+      };
+    },
+  });
+  const adapter = new RuntimeHostAdapter({
+    profileRoot: path.resolve('C:\\isolated-profile'),
+    runtimeFactory: async () => fake.runtime,
+    hostClientFactory: host.factory,
+    identityStore: testIdentityStore,
+    integrationHealthPollMs: 2_000,
+  });
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  try {
+    await adapter.initialize();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(reads, 1);
+    t.mock.timers.tick(2_000);
+    assert.equal(reads, 1, 'a slow scan must not restart after two seconds');
+    t.mock.timers.tick(58_000);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(reads, 2);
+    t.mock.timers.tick(2_000);
+    assert.equal(reads, 3);
+  } finally {
+    t.mock.timers.reset();
+    await adapter.close();
+  }
+});
+
 test('integration health polling uses v2 host.get, never the management preflight', async () => {
   const fake = createFakeRuntime();
   const host = createFakeHostClient({

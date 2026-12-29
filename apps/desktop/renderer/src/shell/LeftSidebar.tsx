@@ -1,27 +1,24 @@
-// LeftSidebar — F011-revised + FEATURE_033 tree view
-//
-// Claude Desktop 风左侧侧栏：
-//   ┌─────────────┐
-//   │ [Coder][Partner]  ← surface tab (F045: Partner 可点，SurfaceTabs 组件)
-//   │
-//   │ + New session
-//   │ ▾ More features  Coming soon  (未来功能默认折叠)
-//   │
-//   │ Recents ────────────────
-//   │   · 项目分析
-//   │     ⑂ 项目分析 (fork)         ← FEATURE_033 fork child 缩进显示
-//   │   · 修个 bug
-//   └─────────────┘
-//
-// ADR-004 v2 决策：常驻 Coder/Partner tab。F045 起 Partner 可点（抽到 SurfaceTabs 组件，
-// 接 surface store）；LeftSidebar 是两 surface 共用的全局导航（项目 / session / surface tab）。
-
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+// Shared Coder / Partner navigation. Filtering never changes saved project order or expansion.
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import {
   Archive,
   ArchiveRestore,
   BookOpen,
-  Plus,
+  Search,
+  ListFilter,
+  Folder,
+  FolderOpen,
+  ChevronsDownUp,
+  ArrowRight,
+  X,
   ChevronDown,
   Ellipsis,
   FolderTree,
@@ -33,6 +30,10 @@ import {
   Trash2,
   Zap,
 } from 'lucide-react';
+import { highlightMatch, revealSession } from './SessionSearch.js';
+import { filterProjectSessions, visibleProjects } from './sessionSearchModel.js';
+import { getPlatform } from '../lib/shortcut-format.js';
+import { isImeComposing } from '../lib/uiInteraction.js';
 import { SurfaceTabs } from './SurfaceTabs.js';
 import { moveWithinVisible } from './sortPreview.js';
 import { useDragSort, type DragSort } from './useDragSort.js';
@@ -47,7 +48,8 @@ import {
 } from '@kodax-space/space-ipc-schema';
 import { SessionContextMenu } from './SessionContextMenu.js';
 import { ProjectContextMenu } from './ProjectContextMenu.js';
-import { ProjectSessionPicker } from './ProjectSessionPicker.js';
+import { openSessionSearch, useSearchNavigation } from './sessionSearchNavigation.js';
+import { words } from './sessionSearchModel.js';
 import { sortPinnedSessions, sortProjectSessions } from './sessionOrder.js';
 import { useSessionsOutsideWindow } from './useSessionsOutsideWindow.js';
 import { SidebarFooter } from './SidebarFooter.js';
@@ -117,10 +119,23 @@ export function LeftSidebar({
   const currentSessionId = useAppStore((s) => s.currentSessionId);
   const welcomeDraftSessionId = useAppStore((s) => s.welcomeDraftSessionId);
   const setCurrentSession = useAppStore((s) => s.setCurrentSession);
+  const query = useSearchNavigation((s) => s.filter);
+  const recent = useSearchNavigation((s) => s.recent);
+  const setQuery = (filter: string) => useSearchNavigation.setState({ filter });
+  const setRecent = (recent: boolean) => useSearchNavigation.setState({ recent });
+  const resetNavigation = (): void => {
+    setQuery('');
+    onNavigate?.();
+  };
+  const openSearch = () => openSessionSearch();
   const acknowledgeSessionAttention = useAppStore((s) => s.acknowledgeSessionAttention);
   const currentProjectPath = useAppStore((s) => s.currentProjectPath);
   // F045: 当前工作面（Coder / Partner）。session 列表按 surface 分面——切 surface 重新拉。
   const currentSurface = useSurfaceStore((s) => s.currentSurface);
+  useEffect(() => {
+    setQuery('');
+    setRecent(false);
+  }, [currentSurface]);
   const shellChrome = projectShellChrome(currentSurface);
   const visibleSessions = useMemo(
     () =>
@@ -200,7 +215,7 @@ export function LeftSidebar({
 
   // 多项目 sidebar 的 recent 上限必须按项目计算。一次无 projectRoot 的全局 200 条查询会被
   // 单个活跃项目吃满，随后让其它项目错误显示“暂无会话”。逐项目拉取后，每个项目都拥有
-  // 自己的 200 条最近窗口；显式“展示全部”再由 ProjectSessionPicker 按需扩大到 50,000。
+  // 自己的 200 条最近窗口；显式“展示全部”再由 全局搜索 按需扩大到 50,000。
   useEffect(() => {
     const bridge = window.kodaxSpace;
     if (!bridge) return;
@@ -223,7 +238,7 @@ export function LeftSidebar({
    * 所以 provider / 模式选择一点不丢（见 createSession.ts 头注释：两处调用已统一到该 helper）。
    */
   function handleNewSession(): void {
-    onNavigate?.();
+    resetNavigation();
     startNewConversation();
   }
 
@@ -245,7 +260,7 @@ export function LeftSidebar({
       <SurfaceTabs otherSurfaceAttention={otherSurfaceAttention} />
 
       {/* New session + menus */}
-      <div className="p-2 space-y-1">
+      <div className="px-3 pt-1 pb-2">
         <button
           type="button"
           onClick={handleNewSession}
@@ -253,68 +268,85 @@ export function LeftSidebar({
           className="sidebar-nav-action w-full text-left text-sm px-2 py-1.5 rounded-lg hover:bg-hover-bg text-fg-primary flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent"
           title={!currentProjectPath ? t('sidebar.openFolderFirst') : t('sidebar.newSession')}
         >
-          <Plus className="w-4 h-4 flex-shrink-0" strokeWidth={1.75} aria-hidden />
+          <SquarePen className="w-4 h-4 flex-shrink-0" strokeWidth={1.75} aria-hidden />
           {t('sidebar.newSession')}
         </button>
         <button
           type="button"
-          onClick={handleOpenFiles}
-          disabled={!currentProjectPath}
-          className={`sidebar-nav-action w-full text-left text-sm px-2 py-1.5 rounded-lg hover:bg-hover-bg flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent ${
-            filesActive ? 'bg-surface-3 text-fg-primary' : 'text-fg-primary'
-          }`}
-          title={!currentProjectPath ? t('sidebar.openFolderFirst') : t('files.openProjectFiles')}
-          aria-pressed={filesActive}
+          onClick={openSearch}
+          aria-haspopup="dialog"
+          aria-label={t('sidebar.globalSearch')}
+          className="sidebar-nav-action w-full flex items-center gap-2 px-2 rounded-lg hover:bg-hover-bg text-sm"
         >
-          <FolderTree className="w-4 h-4 flex-shrink-0" strokeWidth={1.75} aria-hidden />
-          {t('files.openProjectFiles')}
+          <Search size={16} aria-hidden />
+          {t('sidebar.globalSearch')}
+          <kbd
+            aria-hidden
+            className="ml-auto rounded border border-border-strong px-1 text-xs text-fg-secondary"
+          >
+            {getPlatform() === 'darwin' ? '⌘P' : 'Ctrl+P'}
+          </kbd>
         </button>
-        {onOpenWiki && (
+        <div className="sidebar-tools">
           <button
             type="button"
-            data-testid="sidebar-wiki-nav"
-            onClick={() => {
-              onNavigate?.();
-              onOpenWiki();
-            }}
-            aria-pressed={wikiActive}
-            className={`sidebar-nav-action w-full text-left text-sm px-2 py-1.5 rounded-lg hover:bg-hover-bg flex items-center gap-2 text-fg-primary ${
-              wikiActive ? 'bg-surface-3' : ''
+            onClick={handleOpenFiles}
+            disabled={!currentProjectPath}
+            className={`sidebar-nav-action w-full text-left text-sm px-2 py-1.5 rounded-lg hover:bg-hover-bg flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent ${
+              filesActive ? 'bg-surface-3 text-fg-primary' : 'text-fg-primary'
             }`}
-            title={t('wiki.title')}
+            title={!currentProjectPath ? t('sidebar.openFolderFirst') : t('files.openProjectFiles')}
+            aria-pressed={filesActive}
           >
-            <BookOpen className="w-4 h-4 flex-shrink-0" strokeWidth={1.75} aria-hidden />
-            {t('wiki.title')}
+            <FolderTree className="w-4 h-4 flex-shrink-0" strokeWidth={1.75} aria-hidden />
+            {t('files.openProjectFiles')}
           </button>
-        )}
-        {onOpenAutomations && (
-          <button
-            type="button"
-            data-testid="sidebar-automations-nav"
-            onClick={onOpenAutomations}
-            aria-pressed={automationsActive}
-            className={`sidebar-nav-action w-full text-left text-sm px-2 py-1.5 rounded-lg hover:bg-hover-bg flex items-center gap-2 text-fg-primary ${
-              automationsActive ? 'bg-surface-3' : ''
-            }`}
-            title={t('automations.navTitle')}
-          >
-            <Zap className="w-4 h-4 flex-shrink-0" strokeWidth={1.75} aria-hidden />
-            {t('automations.navTitle')}
-          </button>
-        )}
-        {currentSurface === 'partner' && pluginsAvailable && (
-          <button
-            type="button"
-            data-testid="partner-plugins-nav"
-            onClick={onOpenPlugins}
-            aria-pressed={pluginsActive}
-            className={`sidebar-nav-action w-full text-left text-sm px-2 py-1.5 rounded-lg hover:bg-hover-bg flex items-center gap-2 text-fg-primary ${pluginsActive ? 'bg-surface-3' : ''}`}
-          >
-            <Blocks className="w-4 h-4 flex-shrink-0" strokeWidth={1.75} aria-hidden />
-            {t('extensions.plugins')}
-          </button>
-        )}
-        {shellChrome.showFutureFeatures && <FutureFeaturesDisclosure />}
+          {onOpenWiki && (
+            <button
+              type="button"
+              data-testid="sidebar-wiki-nav"
+              onClick={() => {
+                onNavigate?.();
+                onOpenWiki();
+              }}
+              aria-pressed={wikiActive}
+              className={`sidebar-nav-action w-full text-left text-sm px-2 py-1.5 rounded-lg hover:bg-hover-bg flex items-center gap-2 text-fg-primary ${
+                wikiActive ? 'bg-surface-3' : ''
+              }`}
+              title={t('wiki.title')}
+            >
+              <BookOpen className="w-4 h-4 flex-shrink-0" strokeWidth={1.75} aria-hidden />
+              {t('wiki.title')}
+            </button>
+          )}
+          {onOpenAutomations && (
+            <button
+              type="button"
+              data-testid="sidebar-automations-nav"
+              onClick={onOpenAutomations}
+              aria-pressed={automationsActive}
+              className={`sidebar-nav-action w-full text-left text-sm px-2 py-1.5 rounded-lg hover:bg-hover-bg flex items-center gap-2 text-fg-primary ${
+                automationsActive ? 'bg-surface-3' : ''
+              }`}
+              title={t('automations.navTitle')}
+            >
+              <Zap className="w-4 h-4 flex-shrink-0" strokeWidth={1.75} aria-hidden />
+              {t('automations.navTitle')}
+            </button>
+          )}
+          {currentSurface === 'partner' && pluginsAvailable && (
+            <button
+              type="button"
+              data-testid="partner-plugins-nav"
+              onClick={onOpenPlugins}
+              aria-pressed={pluginsActive}
+              className={`sidebar-nav-action w-full text-left text-sm px-2 py-1.5 rounded-lg hover:bg-hover-bg flex items-center gap-2 text-fg-primary ${pluginsActive ? 'bg-surface-3' : ''}`}
+            >
+              <Blocks className="w-4 h-4 flex-shrink-0" strokeWidth={1.75} aria-hidden />
+              {t('extensions.plugins')}
+            </button>
+          )}
+        </div>
       </div>
 
       <SidebarAttentionBar
@@ -324,7 +356,7 @@ export function LeftSidebar({
         onOpenSession={(session) => {
           const targetSurface = session.surface ?? 'code';
           if (targetSurface !== currentSurface) setSpaceSurface(targetSurface);
-          onNavigate?.();
+          resetNavigation();
           setCurrentSession(session.sessionId);
         }}
         onClearRead={acknowledgeSessionAttention}
@@ -334,30 +366,24 @@ export function LeftSidebar({
           peers.length === 0 时整段隐藏不占空间。 */}
       <RunningPeersPanel />
 
-      <div className="flex-1 overflow-y-auto px-1.5 pb-2">
-        {/* F040: 多项目可折叠树。currentProjectPath 默认展开 + 高亮；
-            其它项目折叠。状态点驱动来自 useSessionStatusMap。
-            F149: 置顶区在最上，其下是 Projects 标题（含显示已归档开关），再下是主列表。 */}
-        <ProjectTree
-          header={<RecentsHeader />}
-          sessions={visibleSessions}
-          loadedIds={listedSessionIds}
-          statusMap={statusMap}
-          currentSessionId={currentSessionId}
-          onSelect={(sessionId) => {
-            onNavigate?.();
-            setCurrentSession(sessionId);
-          }}
-          sessionLoadStateByScope={sessionLoadStateByScope}
-          onRefreshProjectSessions={loadProjectSessions}
-        />
-        {visibleSessions.length === 0 && projects.length === 0 && (
-          <div className="text-xs text-fg-muted px-2 py-3">
-            {currentProjectPath ? t('sidebar.noSessionsYet') : t('sidebar.openFolderToStart')}
-          </div>
-        )}
-      </div>
-
+      <ProjectTree
+        query={query}
+        setQuery={setQuery}
+        recent={recent}
+        setRecent={setRecent}
+        openSearch={openSearch}
+        showFutureFeatures={shellChrome.showFutureFeatures}
+        sessions={visibleSessions}
+        loadedIds={listedSessionIds}
+        statusMap={statusMap}
+        currentSessionId={currentSessionId}
+        onSelect={(sessionId) => {
+          resetNavigation();
+          revealSession(sessionId);
+        }}
+        sessionLoadStateByScope={sessionLoadStateByScope}
+        onRefreshProjectSessions={loadProjectSessions}
+      />
       <SidebarFooter onOpenSettings={onOpenSettings} />
     </aside>
   );
@@ -386,7 +412,12 @@ const DRAG_SOURCE_ROW_CLASS =
   'bg-surface-3 shadow-lg ring-1 ring-border-default/60 [&_button]:before:hidden';
 
 function ProjectTree({
-  header,
+  query,
+  setQuery,
+  recent,
+  setRecent,
+  openSearch,
+  showFutureFeatures,
   sessions,
   loadedIds,
   statusMap,
@@ -395,8 +426,12 @@ function ProjectTree({
   sessionLoadStateByScope,
   onRefreshProjectSessions,
 }: {
-  /** 置顶区与主列表之间的标题行（Projects）。 */
-  readonly header: ReactNode;
+  readonly query: string;
+  readonly setQuery: (value: string) => void;
+  readonly recent: boolean;
+  readonly setRecent: (value: boolean) => void;
+  readonly openSearch: () => void;
+  readonly showFutureFeatures: boolean;
   readonly sessions: readonly SessionMeta[];
   readonly loadedIds: readonly string[];
   readonly statusMap: Readonly<Record<string, SessionStatus>>;
@@ -418,8 +453,6 @@ function ProjectTree({
     null,
   );
   const [renamingPath, setRenamingPath] = useState<string | null>(null);
-  // v0.1.9: "+N more sessions" picker overlay — 哪个项目正在浏览全量
-  const [pickerProject, setPickerProject] = useState<Project | null>(null);
   const [projectSessionLimits, setProjectSessionLimits] = useState<Record<string, number>>({});
 
   const expandProjectSessionList = useCallback((projectPath: string): void => {
@@ -441,13 +474,41 @@ function ProjectTree({
     });
   }, []);
 
+  const term = query.trim();
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
+  const listRef = useRef<HTMLDivElement>(null);
+  const savedTop = useRef(0);
+  const [activeId, setActiveId] = useState<string>();
+  const filterRef = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => {
+    setActiveId(undefined);
+    if (filterRef.current && filterRef.current.value !== query) filterRef.current.value = query;
+  }, [query]);
+  useLayoutEffect(() => {
+    if (listRef.current) listRef.current.scrollTop = term || recent ? 0 : savedTop.current;
+  }, [term, recent]);
+  function changeFilter(value: string): void {
+    if (!term && !recent) savedTop.current = listRef.current?.scrollTop ?? 0;
+    setCollapsed(new Set());
+    setQuery(value);
+  }
+
   const toggleProjectAndRefresh = useCallback(
     (projectPath: string, defaultExpanded: boolean, isExpanded: boolean): void => {
+      if (term) {
+        setCollapsed((old) => {
+          const next = new Set(old);
+          if (isExpanded) next.add(projectPath);
+          else next.delete(projectPath);
+          return next;
+        });
+        return;
+      }
       toggleProjectExpanded(projectPath, defaultExpanded);
       if (isExpanded) return;
       void onRefreshProjectSessions(projectPath);
     },
-    [onRefreshProjectSessions, toggleProjectExpanded],
+    [onRefreshProjectSessions, toggleProjectExpanded, term],
   );
 
   // refresh local projects from main after IPC mutation
@@ -514,19 +575,59 @@ function ProjectTree({
   );
   const pinnedDragSort = useDragSort(pinnedProjects.length, movePinnedProject);
 
-  // 按 projectRoot 把 sessions 分组（用 canonProjectRoot 比较，避免 windows 大小写 / trailing
-  // slash / 分隔符差异）。reviewer MED-2: 用不可变 spread 而非 push 原地改，遵循项目 immutability 规则。
+  const sessionFlags = useAppStore((s) => s.sessionFlags);
+  const pinnedIds = useMemo(
+    () => Object.keys(sessionFlags).filter((id) => sessionFlags[id]?.pinnedAt !== undefined),
+    [sessionFlags],
+  );
+  const loaded = useMemo(() => new Set(loadedIds), [loadedIds]);
+  const fetched = useSessionsOutsideWindow(pinnedIds, loaded, currentSurface);
+  const outside = useMemo(
+    () =>
+      fetched.filter(
+        (s) => !loaded.has(s.sessionId) && sessionFlags[s.sessionId]?.pinnedAt !== undefined,
+      ),
+    [fetched, loaded, sessionFlags],
+  );
+  const outsideIds = useMemo(() => outside.map((s) => s.sessionId), [outside]);
+  const outsideStatus = useSessionStatusMap(outsideIds);
+  const candidates = useMemo(() => [...sessions, ...outside], [sessions, outside]);
+  const roots = useMemo(() => visibleProjects(projects), [projects]);
+  const matches = useMemo(
+    () =>
+      term || recent
+        ? filterProjectSessions(candidates, roots, term).filter(
+            (s) => sessionFlags[s.sessionId]?.archivedAt === undefined,
+          )
+        : candidates,
+    [term, recent, candidates, roots, sessionFlags],
+  );
   const sessionsByProject = useMemo(() => {
-    const map = new Map<string, readonly SessionMeta[]>();
-    for (const s of sessions) {
-      const k = canonProjectRootBrowser(s.projectRoot);
-      map.set(k, [...(map.get(k) ?? []), s]);
+    const map = new Map<string, SessionMeta[]>();
+    for (const session of matches) {
+      const key = canonProjectRootBrowser(session.projectRoot);
+      const group = map.get(key);
+      if (group) group.push(session);
+      else map.set(key, [session]);
     }
     return map;
-  }, [sessions]);
-
-  // F152: 已归档的任务离开所属项目的列表，统一在设置的「已归档」页。
-  const sessionFlags = useAppStore((s) => s.sessionFlags);
+  }, [matches]);
+  const filteredProjects = useMemo(
+    () =>
+      term
+        ? [...pinnedProjects, ...ordered].filter(
+            (p) =>
+              words(term).every((t) => p.name.toLowerCase().includes(t)) ||
+              sessionsByProject.has(canonProjectRootBrowser(p.path)),
+          )
+        : [],
+    [term, ordered, pinnedProjects, sessionsByProject],
+  );
+  const selectSession = (id: string): void => {
+    const target = outside.find((s) => s.sessionId === id);
+    if (target) useAppStore.getState().upsertSession(target);
+    onSelect(id);
+  };
   const projectSessions = useCallback(
     (proj: Project): readonly SessionMeta[] =>
       (sessionsByProject.get(canonProjectRootBrowser(proj.path)) ?? []).filter(
@@ -539,8 +640,8 @@ function ProjectTree({
   // reviewer MED-1: useCallback 让 reference 稳定跟 statusMap 走，避免 statusMap 没变时
   // 每次 ProjectTree 渲染都新建函数让下游 SessionTree 误重渲染。
   const statusFor = useCallback(
-    (sid: string): SessionStatus => statusMap[sid] ?? 'idle',
-    [statusMap],
+    (sid: string): SessionStatus => statusMap[sid] ?? outsideStatus[sid] ?? 'idle',
+    [statusMap, outsideStatus],
   );
   const attentionContext = useMemo<SessionAttentionContext>(
     () => ({
@@ -578,7 +679,7 @@ function ProjectTree({
   ): JSX.Element => {
     const defaultExpanded = treatAsCurrent;
     const explicit = proj.path in expandedProjects ? expandedProjects[proj.path] : undefined;
-    const isExpanded = explicit !== undefined ? explicit : defaultExpanded;
+    const isExpanded = term ? !collapsed.has(proj.path) : (explicit ?? defaultExpanded);
     const projSessions = projectSessions(proj);
     const sessionLoadState =
       sessionLoadStateByScope[sessionLoadScopeKey(proj.path, currentSurface)] ??
@@ -586,9 +687,9 @@ function ProjectTree({
     const isInitialSessionLoad = sessionLoadState === 'loading' && projSessions.length === 0;
     const visibleLimit = projectSessionLimits[proj.path] ?? SESSIONS_PER_PROJECT_INITIAL_VISIBLE;
     // 项目行的汇总只算项目下列出的任务；置顶任务显示在置顶区，不重复算进项目。
-    const listedSessions = projSessions.filter(
-      (s) => sessionFlags[s.sessionId]?.pinnedAt === undefined,
-    );
+    const listedSessions = term
+      ? projSessions
+      : projSessions.filter((s) => sessionFlags[s.sessionId]?.pinnedAt === undefined);
     const runningCount = listedSessions.reduce(
       (acc, s) => (statusMap[s.sessionId] === 'running' ? acc + 1 : acc),
       0,
@@ -652,12 +753,19 @@ function ProjectTree({
             <button
               type="button"
               onClick={() => toggleProjectAndRefresh(proj.path, defaultExpanded, isExpanded)}
-              className="flex-1 text-left truncate"
+              className="min-w-0 flex-1 flex items-center gap-2 text-left"
               aria-expanded={isExpanded}
+              aria-label={proj.name}
             >
-              {proj.name}
+              {isExpanded ? (
+                <FolderOpen size={16} className="shrink-0 text-accent-ink" aria-hidden />
+              ) : (
+                <Folder size={16} className="shrink-0" aria-hidden />
+              )}
+              <span className="truncate">{highlightMatch(proj.name, term)}</span>
             </button>
           )}
+          {term && <span className="text-xs text-fg-secondary">{projSessions.length}</span>}
           {attention && !isRenaming && <ProjectAttentionBadge summary={attention} />}
           {runningCount > 0 && !isRenaming && (
             <span
@@ -677,7 +785,7 @@ function ProjectTree({
             />
           )}
           {/* F132: Codex-aligned project actions — menu first, then new task. */}
-          {!isRenaming && (
+          {!isRenaming && !term && (
             <span
               data-drag-ignore
               className={`flex shrink-0 items-center gap-0.5 transition-opacity ${
@@ -717,7 +825,7 @@ function ProjectTree({
           )}
         </div>
         {isExpanded && (
-          <div className="ml-1">
+          <div className="sidebar-children">
             {isInitialSessionLoad ? (
               <SessionListSkeleton label={t('sidebar.loadingSessions')} />
             ) : sessionLoadState === 'error' && projSessions.length === 0 ? (
@@ -742,14 +850,16 @@ function ProjectTree({
               <SessionTree
                 sessions={projSessions}
                 currentSessionId={currentSessionId}
-                onSelect={onSelect}
-                scope={{ projectRoot: proj.path }}
+                onSelect={selectSession}
+                query={term}
+                activeId={activeId}
+                scope="project"
                 statusFor={statusFor}
-                maxVisible={visibleLimit}
+                maxVisible={term ? undefined : visibleLimit}
                 initialVisible={SESSIONS_PER_PROJECT_INITIAL_VISIBLE}
                 maxInlineVisible={SESSIONS_PER_PROJECT_INLINE_MAX}
                 onExpandMore={() => expandProjectSessionList(proj.path)}
-                onShowAll={() => setPickerProject(proj)}
+                onShowAll={() => openSessionSearch(proj.path)}
                 onCollapseVisible={() => collapseProjectSessionList(proj.path)}
               />
             )}
@@ -763,32 +873,191 @@ function ProjectTree({
     currentProjectPath !== null &&
     canonProjectRootBrowser(proj.path) === canonProjectRootBrowser(currentProjectPath);
 
+  function collapseAll(): void {
+    if (term) {
+      setCollapsed(new Set(filteredProjects.map((p) => p.path)));
+      return;
+    }
+    for (const p of roots.values()) {
+      const current = isCurrentProject(p);
+      if (expandedProjects[p.path] ?? current) toggleProjectExpanded(p.path, current);
+    }
+  }
+  function handleFilterKey(e: React.KeyboardEvent): void {
+    if (!term || isImeComposing(e) || e.defaultPrevented) return;
+    const inInput = e.target === filterRef.current;
+    if (!inInput && !(e.target instanceof HTMLElement && e.target.matches('[data-session-id]')))
+      return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      changeFilter('');
+      filterRef.current?.focus();
+      return;
+    }
+    if (!['Enter', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
+    const rows = Array.from(
+      listRef.current?.querySelectorAll<HTMLButtonElement>('[data-testid="sidebar-session-row"]') ??
+        [],
+    );
+    if (inInput && e.key === 'Enter') {
+      e.preventDefault();
+      const selected = rows.find((r) => r.dataset.sessionId === activeId) ?? rows[0];
+      if (selected) selected.click();
+      else openSearch();
+    }
+    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      const current = inInput
+        ? rows.findIndex((r) => r.dataset.sessionId === activeId)
+        : rows.indexOf(e.target as HTMLButtonElement);
+      const row =
+        rows[Math.max(0, Math.min(rows.length - 1, current + (e.key === 'ArrowDown' ? 1 : -1)))];
+      setActiveId(row?.dataset.sessionId);
+      filterRef.current?.focus();
+      row?.scrollIntoView({ block: 'nearest' });
+    }
+  }
+
   return (
-    <div>
-      <PinnedArea
-        key={currentSurface}
-        sessions={sessions}
-        loadedIds={loadedIds}
-        statusMap={statusMap}
-        currentSessionId={currentSessionId}
-        onSelect={onSelect}
-        projects={
-          pinnedProjects.length === 0 ? null : (
-            <div
-              data-testid="sidebar-pinned-projects"
-              onClickCapture={pinnedDragSort.onClickCapture}
+    <div className="min-h-0 flex flex-1 flex-col" onKeyDown={handleFilterKey}>
+      <div className="mx-3 border-t border-border-default">
+        <div className="flex items-center gap-5 h-10 px-1 text-sm">
+          {[false, true].map((mode) => (
+            <button
+              type="button"
+              key={String(mode)}
+              aria-pressed={recent === mode}
+              onClick={() => {
+                if (mode !== recent) {
+                  changeFilter('');
+                  setRecent(mode);
+                }
+              }}
+              className="h-full border-b-2 border-transparent text-fg-secondary hover:text-fg-primary aria-pressed:text-fg-primary aria-pressed:font-semibold aria-pressed:border-accent"
             >
-              {pinnedProjects.map((proj, index) =>
-                renderProject(proj, isCurrentProject(proj), { index, drag: pinnedDragSort }),
+              {t(mode ? 'sidebar.recents' : 'sidebar.projects')}
+            </button>
+          ))}
+          {!recent && (
+            <button
+              type="button"
+              className="ml-auto p-1 rounded hover:bg-hover-bg text-fg-secondary"
+              title={t('sidebar.collapseAll')}
+              aria-label={t('sidebar.collapseAll')}
+              onClick={collapseAll}
+            >
+              <ChevronsDownUp size={16} aria-hidden />
+            </button>
+          )}
+        </div>
+        {!recent && (
+          <div className="sidebar-filter my-2 grid grid-cols-1 items-center text-fg-secondary">
+            <input
+              ref={filterRef}
+              aria-controls="filtered-sessions"
+              aria-activedescendant={term && activeId ? 'filter-' + activeId : undefined}
+              className="col-start-1 row-start-1 h-9 w-full rounded-lg border bg-surface-4 pl-8 pr-2 text-sm text-fg-primary placeholder:text-fg-secondary [&:not(:placeholder-shown)]:pr-8"
+              aria-label={t('sidebar.quickFilter')}
+              placeholder={t('sidebar.quickFilter')}
+              defaultValue={query}
+              onCompositionEnd={(e) => changeFilter(e.currentTarget.value)}
+              onChange={(e) => {
+                if (!(e.nativeEvent as InputEvent).isComposing) changeFilter(e.target.value);
+              }}
+            />
+            <ListFilter
+              size={16}
+              aria-hidden
+              className="pointer-events-none col-start-1 row-start-1 ml-2"
+            />
+            {query && (
+              <button
+                type="button"
+                className="col-start-1 row-start-1 justify-self-end mr-1 p-1 rounded hover:bg-hover-bg"
+                aria-label={t('sidebar.clearFilter')}
+                onClick={() => {
+                  changeFilter('');
+                  filterRef.current?.focus();
+                }}
+              >
+                <X size={16} />
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+      <div
+        id="filtered-sessions"
+        ref={listRef}
+        data-testid="sidebar-list"
+        className="flex-1 overflow-y-auto px-1.5 pb-2"
+      >
+        {recent ? (
+          <RecentSessions
+            sessions={matches}
+            currentSessionId={currentSessionId}
+            statusFor={statusFor}
+            projectNames={roots}
+            onSelect={selectSession}
+          />
+        ) : term ? (
+          <div>
+            <div role="status" className="text-xs text-fg-secondary px-2.5 py-2">
+              {filteredProjects.length
+                ? t('sidebar.filterCount', {
+                    projects: filteredProjects.length,
+                    count: matches.length,
+                  })
+                : t('sidebar.filterEmpty')}
+            </div>
+            {filteredProjects.map((p) => renderProject(p, isCurrentProject(p)))}
+            <button
+              type="button"
+              data-testid="sidebar-search-more"
+              className="flex items-center gap-2 px-2 py-3 text-sm text-accent-ink w-full border-t border-border-strong hover:bg-hover-bg"
+              onClick={openSearch}
+            >
+              <Search size={15} aria-hidden />
+              {t('sidebar.searchMore')}
+              <ArrowRight size={15} className="ml-auto" aria-hidden />
+            </button>
+          </div>
+        ) : (
+          <>
+            <PinnedArea
+              key={currentSurface}
+              sessions={candidates}
+              statusFor={statusFor}
+              currentSessionId={currentSessionId}
+              onSelect={selectSession}
+              projects={
+                pinnedProjects.length === 0 ? null : (
+                  <div
+                    data-testid="sidebar-pinned-projects"
+                    onClickCapture={pinnedDragSort.onClickCapture}
+                  >
+                    {pinnedProjects.map((proj, index) =>
+                      renderProject(proj, isCurrentProject(proj), { index, drag: pinnedDragSort }),
+                    )}
+                  </div>
+                )
+              }
+            />
+            <RecentsHeader />
+            <div onClickCapture={dragSort.onClickCapture}>
+              {ordered.map((proj, index) =>
+                renderProject(proj, isCurrentProject(proj), { index, drag: dragSort }),
               )}
             </div>
-          )
-        }
-      />
-      {header}
-      <div onClickCapture={dragSort.onClickCapture}>
-        {ordered.map((proj, index) =>
-          renderProject(proj, isCurrentProject(proj), { index, drag: dragSort }),
+
+            {projects.length === 0 && (
+              <div className="text-xs text-fg-muted px-3 py-2">
+                {currentProjectPath ? t('sidebar.noSessionsYet') : t('sidebar.openFolderToStart')}
+              </div>
+            )}
+            {showFutureFeatures && <FutureFeaturesDisclosure />}
+          </>
         )}
       </div>
 
@@ -812,24 +1081,6 @@ function ProjectTree({
             setProjCtxMenu(null);
           }}
           onProjectsChanged={refreshProjects}
-        />
-      )}
-
-      {pickerProject && (
-        <ProjectSessionPicker
-          key={`${pickerProject.path}:${currentSurface}`}
-          projectName={pickerProject.name}
-          projectPath={pickerProject.path}
-          surface={currentSurface}
-          sessions={projectSessions(pickerProject)}
-          includeArchived={pickerProject.archived === true}
-          statusFor={statusFor}
-          currentSessionId={currentSessionId}
-          onSelect={(sid) => {
-            useAppStore.getState().setCurrentProject(pickerProject.path);
-            onSelect(sid);
-          }}
-          onClose={() => setPickerProject(null)}
         />
       )}
     </div>
@@ -866,6 +1117,7 @@ function SessionListSkeleton({ label }: { readonly label: string }): JSX.Element
  *   - cycle 防御：DFS 走过的 id 不再重复进入
  */
 interface SessionTreeProps {
+  readonly activeId?: string;
   readonly sessions: readonly SessionMeta[];
   readonly currentSessionId: string | null;
   readonly onSelect: (sessionId: string) => void;
@@ -873,7 +1125,9 @@ interface SessionTreeProps {
    * F040: 项目树只渲染该项目未置顶的 session；F149 'pinned' = 置顶区，只渲染置顶的。
    * 归档与否由调用方先筛好（已归档的在设置「已归档」页，不进侧栏）。
    */
-  readonly scope: { readonly projectRoot: string } | 'pinned';
+  readonly scope: 'project' | 'pinned' | 'recent';
+  readonly query?: string;
+  readonly projectNames?: ReadonlyMap<string, Project>;
   /** F040: 每行末尾的状态点。idle 不渲染（避免噪音）；缺省整个 sidebar 都不显示状态。 */
   readonly statusFor?: (sessionId: string) => SessionStatus;
   /** 默认显示上限。超过 cap 时下方渲染展开/全部/折叠动作；undefined = 不 cap (legacy). */
@@ -917,38 +1171,20 @@ const SESSIONS_PER_PROJECT_INLINE_MAX = 20;
  * 窗口外的置顶任务按 id 补齐；点开时先切到它的项目（同 "+N more"）。
  */
 function PinnedArea({
-  sessions,
-  loadedIds,
-  statusMap,
+  sessions: candidates,
+  statusFor,
   currentSessionId,
   onSelect,
   projects,
 }: {
   readonly sessions: readonly SessionMeta[];
-  readonly loadedIds: readonly string[];
-  readonly statusMap: Readonly<Record<string, SessionStatus>>;
+  readonly statusFor: (id: string) => SessionStatus;
   readonly currentSessionId: string | null;
-  readonly onSelect: (sessionId: string) => void;
-  /** 置顶项目行；null = 没有置顶项目。 */
+  readonly onSelect: (id: string) => void;
   readonly projects: ReactNode;
 }): JSX.Element | null {
   const { t } = useI18n();
-  const currentSurface = useSurfaceStore((s) => s.currentSurface);
   const sessionFlags = useAppStore((s) => s.sessionFlags);
-  const pinnedIds = useMemo(
-    () => Object.keys(sessionFlags).filter((id) => sessionFlags[id]?.pinnedAt !== undefined),
-    [sessionFlags],
-  );
-  const loaded = useMemo(() => new Set(loadedIds), [loadedIds]);
-  const fetched = useSessionsOutsideWindow(pinnedIds, loaded, currentSurface);
-  const outside = useMemo(() => fetched.filter((s) => !loaded.has(s.sessionId)), [fetched, loaded]);
-  const candidates = useMemo(() => [...sessions, ...outside], [sessions, outside]);
-  const outsideIds = useMemo(() => outside.map((s) => s.sessionId), [outside]);
-  const outsideStatus = useSessionStatusMap(outsideIds);
-  const statusFor = useCallback(
-    (sid: string): SessionStatus => statusMap[sid] ?? outsideStatus[sid] ?? 'idle',
-    [statusMap, outsideStatus],
-  );
   const hasTasks = candidates.some((s) => sessionFlags[s.sessionId]?.pinnedAt !== undefined);
   if (!hasTasks && projects === null) return null;
   return (
@@ -961,11 +1197,7 @@ function PinnedArea({
           <SessionTree
             sessions={candidates}
             currentSessionId={currentSessionId}
-            onSelect={(sessionId) => {
-              const target = outside.find((s) => s.sessionId === sessionId);
-              if (target) useAppStore.getState().setCurrentProject(target.projectRoot);
-              onSelect(sessionId);
-            }}
+            onSelect={onSelect}
             scope="pinned"
             statusFor={statusFor}
           />
@@ -976,11 +1208,69 @@ function PinnedArea({
   );
 }
 
+function RecentSessions(props: Omit<SessionTreeProps, 'scope'>): JSX.Element {
+  const { t } = useI18n();
+  const [limit, setLimit] = useState(50);
+  const [midnight, setMidnight] = useState(() => new Date().setHours(0, 0, 0, 0));
+  useEffect(() => {
+    const next = new Date(midnight);
+    next.setDate(next.getDate() + 1);
+    const timer = setTimeout(
+      () => setMidnight(new Date().setHours(0, 0, 0, 0)),
+      Math.max(1, next.getTime() - Date.now()),
+    );
+    return () => clearTimeout(timer);
+  }, [midnight]);
+  const groups = useMemo(() => {
+    const day = new Date(midnight);
+    const today = day.setHours(0, 0, 0, 0);
+    const yesterday = day.setDate(day.getDate() - 1);
+    const sorted = [...props.sessions]
+      .sort((a, b) => b.lastActivityAt - a.lastActivityAt)
+      .slice(0, limit);
+    return [
+      ['sidebar.today', sorted.filter((s) => s.lastActivityAt >= today)],
+      [
+        'sidebar.yesterday',
+        sorted.filter((s) => s.lastActivityAt >= yesterday && s.lastActivityAt < today),
+      ],
+      ['sidebar.earlier', sorted.filter((s) => s.lastActivityAt < yesterday)],
+    ] as const;
+  }, [props.sessions, limit, midnight]);
+  if (!props.sessions.length)
+    return <div className={SIDEBAR_SECTION_HEADING_CLASS}>{t('sidebar.noSessionsYet')}</div>;
+  return (
+    <>
+      {groups.map(
+        ([label, rows]) =>
+          rows.length > 0 && (
+            <section key={label}>
+              <div className={SIDEBAR_SECTION_HEADING_CLASS}>{t(label)}</div>
+              <SessionTree {...props} sessions={rows} scope="recent" />
+            </section>
+          ),
+      )}
+      {props.sessions.length > limit && (
+        <button
+          type="button"
+          className="w-full py-2 text-sm text-fg-secondary hover:bg-hover-bg"
+          onClick={() => setLimit(limit + 50)}
+        >
+          {t('sidebar.showMore')}
+        </button>
+      )}
+    </>
+  );
+}
+
 function SessionTree({
+  activeId,
   sessions,
   currentSessionId,
   onSelect,
   scope,
+  query,
+  projectNames,
   statusFor,
   maxVisible,
   initialVisible,
@@ -992,24 +1282,19 @@ function SessionTree({
   const { t } = useI18n();
   const sessionFlags = useAppStore((s) => s.sessionFlags);
 
-  // 每个 SessionTree 只渲染自己项目的 session。
-  // F149: 置顶任务只在置顶区出现。scope 对象每次渲染新建，memo 只依赖它的项目路径。
-  const scopeRoot = scope === 'pinned' ? null : scope.projectRoot;
-  const visible = useMemo(() => {
-    const projectCanon = scopeRoot === null ? null : canonProjectRootBrowser(scopeRoot);
-    const inScope = (s: SessionMeta): boolean =>
-      (sessionFlags[s.sessionId]?.pinnedAt !== undefined) === (projectCanon === null) &&
-      (projectCanon === null || canonProjectRootBrowser(s.projectRoot) === projectCanon);
-    return sessions.filter(inScope);
-  }, [sessions, sessionFlags, scopeRoot]);
-
-  const rendered = useMemo(
-    () =>
-      scopeRoot === null
-        ? sortPinnedSessions(visible, (id) => sessionFlags[id]?.pinnedAt)
-        : sortProjectSessions(visible, statusFor),
-    [visible, statusFor, scopeRoot, sessionFlags],
-  );
+  // ProjectTree has grouped the rows already. Show pinned matches in their own project during filtering.
+  const rendered = useMemo(() => {
+    if (scope === 'recent') return sessions;
+    if (scope === 'pinned')
+      return sortPinnedSessions(
+        sessions.filter((s) => sessionFlags[s.sessionId]?.pinnedAt !== undefined),
+        (id) => sessionFlags[id]?.pinnedAt,
+      );
+    return sortProjectSessions(
+      query ? sessions : sessions.filter((s) => sessionFlags[s.sessionId]?.pinnedAt === undefined),
+      statusFor,
+    );
+  }, [scope, sessionFlags, sessions, query, statusFor]);
   // 右键菜单状态：哪个 session + 屏幕坐标
   const [ctxMenu, setCtxMenu] = useState<{ session: SessionMeta; x: number; y: number } | null>(
     null,
@@ -1056,11 +1341,7 @@ function SessionTree({
     overflowCount > 0 &&
     maxVisible < effectiveMaxInlineVisible &&
     onExpandMore !== undefined;
-  const canShowAll =
-    maxVisible !== undefined &&
-    overflowCount > 0 &&
-    maxVisible >= effectiveMaxInlineVisible &&
-    onShowAll !== undefined;
+  const canShowAll = maxVisible !== undefined && overflowCount > 0 && onShowAll !== undefined;
   const canCollapse =
     maxVisible !== undefined &&
     maxVisible > effectiveInitialVisible &&
@@ -1074,6 +1355,9 @@ function SessionTree({
         <SessionRow
           key={session.sessionId}
           session={session}
+          query={query}
+          highlighted={activeId === session.sessionId}
+          projectName={projectNames?.get(canonProjectRootBrowser(session.projectRoot))?.name}
           isSelected={session.sessionId === currentSessionId}
           flags={sessionFlags[session.sessionId]}
           isRenaming={renamingSessionId === session.sessionId}
@@ -1137,7 +1421,10 @@ function SessionTree({
 }
 
 function SessionRow({
+  highlighted,
   session,
+  query,
+  projectName,
   isSelected,
   flags,
   isRenaming,
@@ -1148,6 +1435,9 @@ function SessionRow({
   onCancelRename,
 }: {
   session: SessionMeta;
+  highlighted?: boolean;
+  query?: string;
+  projectName?: string;
   isSelected: boolean;
   flags: { pinnedAt?: number; archivedAt?: number; unread?: boolean } | undefined;
   isRenaming: boolean;
@@ -1164,7 +1454,7 @@ function SessionRow({
   // 两者由 lib/deleteSession.ts 流程驱动。
   const deleting = useAppStore((s) => s.deletingSessionIds.has(session.sessionId));
   const removing = useAppStore((s) => s.removingSessionIds.has(session.sessionId));
-  const padLeft = '1.6rem';
+  const padLeft = '0.75rem';
   const timeLabel = formatSidebarTime(session.lastActivityAt, effectiveLocale);
   const runtimeFallbackLabel =
     session.runtimeMetadataSource === 'current-default-fallback'
@@ -1219,7 +1509,10 @@ function SessionRow({
         <button
           type="button"
           data-testid="sidebar-session-row"
+          id={query ? 'filter-' + session.sessionId : undefined}
+          data-highlighted={highlighted || undefined}
           data-session-id={session.sessionId}
+          data-recent={projectName ? true : undefined}
           onClick={() => {
             if (!deleting) onSelect(session.sessionId);
           }}
@@ -1246,7 +1539,13 @@ function SessionRow({
           title={`${session.title?.trim() || t('sidebar.session.untitled')} - ${timeLabel}${statusLabel ? ` - ${statusLabel}` : ''}${runtimeFallbackLabel ? ` - ${runtimeFallbackLabel}` : ''} (${t('sidebar.session.renameHint')})`}
         >
           <span className="min-w-0 truncate">
-            {session.title?.trim() || t('sidebar.session.untitled')}
+            {highlightMatch(session.title?.trim() || t('sidebar.session.untitled'), query ?? '')}
+            {projectName && (
+              <span className="flex items-center gap-1 text-xs text-fg-secondary">
+                <Folder size={13} aria-hidden />
+                <span className="truncate">{projectName}</span>
+              </span>
+            )}
           </span>
           <span
             className={`sidebar-session-meta flex min-w-0 items-center justify-end gap-1.5 text-xs text-fg-muted ${
@@ -1591,16 +1890,11 @@ const EMPTY_PEERS: readonly RunningSessionInfoT[] = [];
 
 // 置顶区与 Projects 的标题行。在滚动区内（px-1.5），px-2.5 与原来区外的 px-4 对齐。
 const SIDEBAR_SECTION_HEADING_CLASS =
-  'px-2.5 pt-4 pb-2 text-xs text-fg-muted flex justify-between items-center';
+  'px-2.5 py-2 text-xs text-fg-secondary flex justify-between items-center';
 
 function RecentsHeader(): JSX.Element {
   const { t } = useI18n();
-  return (
-    <div className={SIDEBAR_SECTION_HEADING_CLASS}>
-      {/* F043 v0.1.9: "Projects" — 项目折叠树。已归档的任务与项目在设置「已归档」页（F152）。 */}
-      <span>{t('sidebar.projects')}</span>
-    </div>
-  );
+  return <span className="sr-only">{t('sidebar.projects')}</span>;
 }
 
 function FutureFeaturesDisclosure(): JSX.Element {

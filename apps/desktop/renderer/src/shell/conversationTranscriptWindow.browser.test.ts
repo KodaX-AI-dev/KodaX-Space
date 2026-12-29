@@ -531,7 +531,72 @@ test(
   },
 );
 
-for (const exit of ['Jump to bottom', 'Back to results'])
+test(
+  'joining saved history to a live reply preserves bottom follow without a gesture',
+  { skip: !browserAvailable },
+  async (t) => {
+    const { page, errors } = await openWindowedTranscript(t, 120);
+    await page.evaluate("window.live(1,'New live reply');window.settle(48)");
+    assert.equal(await page.evaluate('window.transcript().gaps.length'), 0);
+    assert.ok(await inView(page, '[data-source-item="view-0"]'), 'live reply is in view');
+    assert.deepEqual(errors, []);
+  },
+);
+
+test(
+  'local send resumes follow once, even in a windowed conversation',
+  { skip: !browserAvailable },
+  async (t) => {
+    const { page, errors } = await openWindowedTranscript(t, 120);
+    const scroller = page.getByTestId('conversation-scroll-container');
+    const distance = () =>
+      scroller.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop);
+    const readOlder = async () => {
+      await scroller.hover();
+      await page.mouse.wheel(0, -1500);
+      await page.evaluate('window.settle(18)');
+      assert.ok((await distance()) > 500);
+    };
+    await readOlder();
+    await page.evaluate("window.send('other');window.settle()");
+    assert.ok((await distance()) > 500, 'a different session must not move the reader');
+    await page.evaluate('window.send();window.settle(24)');
+    assert.ok((await distance()) < 2, 'the local send itself returns to the latest row');
+    await page.evaluate("window.live(1,'First reply');window.settle(24)");
+    assert.ok((await distance()) < 2, 'follow continues through the reply');
+    await readOlder();
+    await page.evaluate("window.live(1,'Streaming update');window.settle(24)");
+    assert.ok((await distance()) > 500, 'scrolling up during the reply wins');
+    await page.evaluate('window.send();window.settle(24)');
+    assert.ok((await distance()) < 2, 'another send while busy resumes follow');
+    assert.deepEqual(errors, []);
+  },
+);
+
+test(
+  'local send supersedes a pending older-page restore without leaving a loading row',
+  { skip: !browserAvailable },
+  async (t) => {
+    const { page, errors } = await openHistoryFixture(t);
+    await startUnread(page, 'older');
+    const scroller = page.getByTestId('conversation-scroll-container');
+    await page.evaluate('window.hold=true');
+    await scroller.hover();
+    await page.mouse.wheel(0, -50000);
+    await page.waitForFunction('window.requests.at(-1)==="middle"', undefined, { timeout: 5000 });
+    await page.evaluate('window.send();window.settle()');
+    await page.evaluate('window.release()');
+    await waitLoaded(page, 'MIDDLE11');
+    await page.evaluate('window.settle(48)');
+    assert.equal(await page.getByTestId('history-paging-status').count(), 0);
+    assert.ok(
+      await scroller.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight < 2),
+    );
+    assert.deepEqual(errors, []);
+  },
+);
+
+for (const exit of ['Jump to bottom', 'Back to results', 'Local send'])
   test(
     `${exit} after a far jump from the bottom reads the latest rows and lands on them`,
     { skip: !browserAvailable },
@@ -554,7 +619,8 @@ for (const exit of ['Jump to bottom', 'Back to results'])
       assert.equal(await page.evaluate('window.transcript().gaps.length'), 1);
       const count = await page.evaluate<number>('window.requests.length');
       // The located page ends far above the latest rows, behind a gap a scroll would only reach.
-      await page.getByRole('button', { name: exit, exact: true }).click();
+      if (exit === 'Local send') await page.evaluate('window.send()');
+      else await page.getByRole('button', { name: exit, exact: true }).click();
       await page.waitForFunction('!window.loaded().includes("located-input")');
       await page.waitForFunction(() => {
         const element = document.querySelector('[data-testid="conversation-scroll-container"]');
@@ -941,6 +1007,28 @@ window.live(20,'Live tail end');window.start()`);
     assert.ok(
       counts.every((count) => count > 0 && count <= 500),
       `mounted ${counts.join('/')}`,
+    );
+    assert.deepEqual(errors, []);
+  },
+);
+
+test(
+  'a delayed scroll event from the previous bottom does not detach a growing reply',
+  { skip: !browserAvailable },
+  async (t) => {
+    const { page, errors } = await openWindowedTranscript(t, 120);
+    const scroller = page.getByTestId('conversation-scroll-container');
+    await page.evaluate('window.send();window.settle(24)');
+    await scroller.evaluate((el) => {
+      const content = el.firstElementChild as HTMLElement;
+      const tail = document.createElement('div');
+      tail.style.height = '140px';
+      content.append(tail);
+      el.dispatchEvent(new Event('scroll'));
+    });
+    await page.evaluate('window.settle(24)');
+    assert.ok(
+      await scroller.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight < 2),
     );
     assert.deepEqual(errors, []);
   },

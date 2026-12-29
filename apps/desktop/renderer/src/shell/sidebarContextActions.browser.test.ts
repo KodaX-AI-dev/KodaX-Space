@@ -176,7 +176,7 @@ test(
     const project = page.getByRole('button', { name: 'Project', exact: true });
     await project.click({ button: 'right' });
     await page.locator('[data-menu-action="rename-project"]').click();
-    const projectInput = page.getByRole('textbox');
+    const projectInput = page.getByRole('textbox', { name: 'Rename', exact: true });
     await projectInput.fill('Renamed project');
     await projectInput.press('Tab');
     await page.waitForTimeout(100);
