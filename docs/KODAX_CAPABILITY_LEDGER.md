@@ -16,6 +16,11 @@ Space 初始化共享 Host 时仍检查 `REQUIRED_HOST_METHODS`，其中包括�
 
 目录续页由 Space 在 IPC 边界处理。Host 当前返回完整列表，Space 按顺序校验目录摘要，检测到变化时最多重读一次。MCP 运行状态和外部 Agent 分别按服务标识和 Agent 标识校验顺序，允许实时状态更新。目录分页不改变任务历史的显示窗口。见[真实 Host 目录测试](../tests/e2e/sdk-catalog-alignment.spec.ts)和[收据测试](../apps/desktop/electron/ipc/space-extension-skills.test.ts)。
 
+## 2026-12-29 · Space `0.2.0-alpha.8` / Registry SDK `0.8.0-alpha.6`
+
+- Host 保持 `kodax/2` revision 11。Space 在当前工作面的未归档项目和会话中汇总标题，通过本地 Worker 检索已保存的用户和助手消息。归档、重写与删除后重新核验结果。
+- `Ctrl/Cmd+P` 跨项目搜索，`Ctrl/Cmd+F` 在会话内查找。桌面交互见 `space_manual` 的 sessions 主题。SDK 的 `kodax_manual` 保持原有 Host 和 CLI 说明。
+
 ## 2026-12-28 · Space `0.2.0-alpha.7` / Registry SDK `0.8.0-alpha.6`
 
 - Host 保持 `kodax/2` revision 11。首页与应用菜单可先确认创建空会话，再通过 `skill.resolve` 核验指定来源。用户确认发送才调用 `input.submit`，重启后通过 `input.get` 核实收据。

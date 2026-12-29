@@ -14,6 +14,25 @@ KodaX-Space is the Electron desktop client for the [KodaX SDK](https://github.co
 
 ## [Unreleased]
 
+## [0.2.0-alpha.8] - 2026-12-29
+
+Space uses `@kodax-ai/kodax@0.8.0-alpha.6` (`kodax/2` revision 11). [v0.1.47](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.47) remains the stable release.
+
+### Added
+
+- Filter loaded projects and sessions in the sidebar. Combine a project name and title keywords, or switch to Recent to browse conversations by date. Escape restores the previous view.
+- Press `Ctrl/Cmd+P` to search projects, session titles and saved messages across the current Coder or Partner workspace. Choose a message to jump to it. Use `Ctrl/Cmd+F` to continue searching within the conversation.
+- A local index builds in the background. Message search matches all terms within one user or assistant message, in any order. It shows one excerpt per session for up to 50 sessions. Results may be incomplete during indexing.
+
+### Fixed
+
+- Sending from an older position returns to the latest message and resumes following the conversation. Scrolling up again lets you keep reading. Activity in a different session leaves your place intact.
+- Search checks current history and project scope so archived sessions, deleted messages and superseded text drop out of results as the index refreshes.
+
+### Documentation
+
+- See the [release notes](https://github.com/KodaX-AI-dev/KodaX-Space/blob/v0.2.0-alpha.8/docs/releases/v0.2.0-alpha.8-release-readiness.md) and [中文用户手册](https://github.com/KodaX-AI-dev/KodaX-Space/blob/v0.2.0-alpha.8/docs/USER_MANUAL.zh-CN.md). The `sessions` topic in `space_manual` covers desktop search. The bundled SDK provides `kodax_manual` for Host and CLI behavior.
+
 ## [0.2.0-alpha.7] - 2026-12-28
 
 Space uses `@kodax-ai/kodax@0.8.0-alpha.6` (`kodax/2` revision 11). [v0.1.47](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.47) remains the stable release.
