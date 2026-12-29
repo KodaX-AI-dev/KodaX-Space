@@ -674,8 +674,12 @@ test(
     await input.press('Control+p');
     const dialog = page.getByRole('dialog', { name: 'Global search' });
     await dialog.getByRole('option', { name: /farAway/ }).waitFor();
+    // Results can render before the modal transfers focus on the next frame.
+    await dialog.locator('[role="combobox"]:focus').waitFor();
     assert.equal(await dialog.getByRole('combobox').inputValue(), 'far');
     await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+    assert.ok(await input.evaluate((el) => document.activeElement === el));
     assert.equal(await input.inputValue(), 'far');
     await page.getByTestId('sidebar-search-more').click();
     const box = dialog.getByRole('combobox');
