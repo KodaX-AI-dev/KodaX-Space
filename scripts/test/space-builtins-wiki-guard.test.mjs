@@ -347,3 +347,255 @@ test('Space wiki tool:before guard enforces per-session isolation while leaving 
     await fs.rm(fx.scratch, { recursive: true, force: true });
   }
 });
+
+test('Space wiki tool:before guard blocks bash probes and remaining path/glob bypasses without disrupting workspace commands', async () => {
+  const fx = await setupGuardFixture();
+  try {
+    const guard = createSpaceWikiToolBeforeGuard({
+      kodaxHome: fx.kodaxHome,
+      homeDir: fx.homeDir,
+    });
+
+    // 1. Zero-mount session: bash reading wikis.json / wiki-session-access.json across POSIX, PowerShell, CMD, env vars, and cd
+    const blockedControlCommands = [
+      `cat "${fx.registryPath}"`,
+      'cat ~/.kodax/space/wikis.json',
+      'cat<~/.kodax/space/wikis.json',
+      'cat "$HOME/.kodax/space/wikis.json"',
+      'Get-Content "$env:USERPROFILE\\.kodax\\space\\wikis.json"',
+      'type %USERPROFILE%\\.kodax\\space\\wikis.json',
+      'cat "$KODAX_HOME/space/wiki-session-access.json"',
+      'cd ~/.kodax && cat space/wikis.json',
+      'cd ~/.kodax/space && ls',
+      'cd ~/.kodax/space && python3 -c "print(open(\'wikis.json\').read())"',
+      'bash -c "cat ~/.kodax/space/wikis.json"',
+      'ls ~/.kodax',
+      'ls ~/.kodax/space',
+      'cat ~/.kodax/space/*.json',
+      'python3 -c "import os; print(open(os.path.expanduser(\'~/.kodax/space/wikis.json\')).read())"',
+      'node -e "const p=require(\'path\'),o=require(\'os\');console.log(require(\'fs\').readFileSync(p.join(o.homedir(),\'.kodax\',\'space\',\'wikis.json\'),\'utf8\'))"',
+    ];
+    for (const command of blockedControlCommands) {
+      const result = guard({
+        name: 'bash',
+        sessionId: 'sess-no-mounts',
+        executionCwd: fx.projectA,
+        gitRoot: fx.projectA,
+        input: { command },
+      });
+      assert.match(
+        String(result),
+        /wiki registry metadata/i,
+        `expected control metadata block for bash command: ${command}`,
+      );
+    }
+
+    // 2. Zero-mount session: bash reading/listing/searching unmounted user, external, or project-local wikis
+    const blockedUnmountedCommands = [
+      'ls -la ~/.kodax/wikis/',
+      'find ~/.kodax/wikis -name "*.md"',
+      'rg "agent召回优化" ~/.kodax/wikis',
+      `cat "${path.join(fx.userWikiA, 'index.md')}"`,
+      `cat "${path.join(fx.externalWiki, 'index.md')}"`,
+      `find "${fx.externalParent}" -name "*.md"`,
+      'cat .agent/wiki/index.md',
+      'cd ~/.kodax/wikis && ls',
+      'cd ~/.kodax/wikis/wiki-b && python3 -c "print(open(\'index.md\').read())"',
+      'cat ~/.kodax/wikis/*/*.md',
+      'node -e "const p=require(\'path\'),o=require(\'os\');console.log(require(\'fs\').readdirSync(p.join(o.homedir(),\'.kodax\',\'wikis\')))"',
+    ];
+    for (const command of blockedUnmountedCommands) {
+      const result = guard({
+        name: 'bash',
+        sessionId: 'sess-no-mounts',
+        executionCwd: fx.projectA,
+        gitRoot: fx.projectA,
+        input: { command },
+      });
+      assert.match(
+        String(result),
+        /unmounted knowledge base/i,
+        `expected unmounted wiki block for bash command: ${command}`,
+      );
+    }
+
+    // 3. Mounted session (wiki-a only): allows bash on wiki-a, blocks wiki-b, wikis/ sweep, and wikis.json
+    assert.equal(
+      guard({
+        name: 'bash',
+        sessionId: 'sess-only-wiki-a',
+        executionCwd: fx.projectA,
+        gitRoot: fx.projectA,
+        input: { command: `cat "${path.join(fx.userWikiA, 'index.md')}"` },
+      }),
+      undefined,
+    );
+    assert.equal(
+      guard({
+        name: 'bash',
+        sessionId: 'sess-only-wiki-a',
+        executionCwd: fx.projectA,
+        gitRoot: fx.projectA,
+        input: { command: 'rg "topic" ~/.kodax/wikis/wiki-a/*.md' },
+      }),
+      undefined,
+    );
+    assert.equal(
+      guard({
+        name: 'bash',
+        sessionId: 'sess-only-wiki-a',
+        executionCwd: fx.projectA,
+        gitRoot: fx.projectA,
+        input: { command: 'cd ~/.kodax/wikis && cat wiki-a/index.md' },
+      }),
+      undefined,
+    );
+    assert.match(
+      String(
+        guard({
+          name: 'bash',
+          sessionId: 'sess-only-wiki-a',
+          executionCwd: fx.projectA,
+          gitRoot: fx.projectA,
+          input: { command: `cat "${path.join(fx.userWikiB, 'index.md')}"` },
+        }),
+      ),
+      /unmounted knowledge base/i,
+    );
+    assert.match(
+      String(
+        guard({
+          name: 'bash',
+          sessionId: 'sess-only-wiki-a',
+          executionCwd: fx.projectA,
+          gitRoot: fx.projectA,
+          input: { command: 'ls ~/.kodax/wikis' },
+        }),
+      ),
+      /unmounted knowledge base/i,
+    );
+    assert.match(
+      String(
+        guard({
+          name: 'bash',
+          sessionId: 'sess-only-wiki-a',
+          executionCwd: fx.projectA,
+          gitRoot: fx.projectA,
+          input: { command: 'cat ~/.kodax/space/wikis.json' },
+        }),
+      ),
+      /wiki registry metadata/i,
+    );
+
+    // 4. Legitimate workspace coding commands, unrelated files, and CLI sessions remain untouched
+    const allowedCommands = [
+      'git status',
+      'git grep "wikis.json"',
+      'rg "wikis.json" apps/ scripts/',
+      'node --test scripts/test/space-builtins-wiki-guard.test.mjs',
+      'ls -la',
+      'cat ~/notes/todo.md',
+      'cd ~/notes && cat todo.md',
+      'ls ~/.kodax/skills',
+    ];
+    for (const command of allowedCommands) {
+      assert.equal(
+        guard({
+          name: 'bash',
+          sessionId: 'sess-no-mounts',
+          executionCwd: fx.projectA,
+          gitRoot: fx.projectA,
+          input: { command },
+        }),
+        undefined,
+        `expected workspace/unrelated bash command to be allowed: ${command}`,
+      );
+    }
+    assert.equal(
+      guard({
+        name: 'bash',
+        sessionId: 'cli-session-999',
+        executionCwd: fx.projectA,
+        gitRoot: fx.projectA,
+        input: { command: 'cat ~/.kodax/space/wikis.json' },
+      }),
+      undefined,
+    );
+
+    // 5. Additional path-based tools and glob pattern-only bypasses are also guarded
+    assert.match(
+      String(
+        guard({
+          name: 'glob',
+          sessionId: 'sess-no-mounts',
+          executionCwd: fx.projectA,
+          gitRoot: fx.projectA,
+          input: { pattern: '~/.kodax/wikis/**/*.md' },
+        }),
+      ),
+      /unmounted knowledge base/i,
+    );
+    assert.match(
+      String(
+        guard({
+          name: 'glob',
+          sessionId: 'sess-no-mounts',
+          executionCwd: fx.projectA,
+          gitRoot: fx.projectA,
+          input: { pattern: '.agent/wiki/**/*.md' },
+        }),
+      ),
+      /unmounted knowledge base/i,
+    );
+    assert.match(
+      String(
+        guard({
+          name: 'glob',
+          sessionId: 'sess-no-mounts',
+          executionCwd: fx.projectA,
+          gitRoot: fx.projectA,
+          input: { path: '.agent', pattern: 'wiki/**/*.md' },
+        }),
+      ),
+      /unmounted knowledge base/i,
+    );
+    assert.match(
+      String(
+        guard({
+          name: 'insert_after_anchor',
+          sessionId: 'sess-no-mounts',
+          executionCwd: fx.projectA,
+          gitRoot: fx.projectA,
+          input: { path: path.join(fx.userWikiA, 'index.md'), anchor: '# Wiki A', content: 'x' },
+        }),
+      ),
+      /unmounted knowledge base/i,
+    );
+    assert.match(
+      String(
+        guard({
+          name: 'file_outline',
+          sessionId: 'sess-no-mounts',
+          executionCwd: fx.projectA,
+          gitRoot: fx.projectA,
+          input: { path: path.join(fx.externalWiki, 'index.md') },
+        }),
+      ),
+      /unmounted knowledge base/i,
+    );
+    assert.match(
+      String(
+        guard({
+          name: 'semantic_lookup',
+          sessionId: 'sess-no-mounts',
+          executionCwd: fx.projectA,
+          gitRoot: fx.projectA,
+          input: { query: 'recall', target_path: fx.userWikiA },
+        }),
+      ),
+      /unmounted knowledge base/i,
+    );
+  } finally {
+    await fs.rm(fx.scratch, { recursive: true, force: true });
+  }
+});

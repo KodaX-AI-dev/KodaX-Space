@@ -20,7 +20,7 @@ In KodaX SDK (`FEATURE_327`), `readOnlyRoots` only blocks writes and explicitly 
    - Preserves KodaX SDK's native `credentialOnlySearch` ripgrep fast path (unlike a global `path:read` hook).
    - Space-managed chat sessions record their effective `allowedRoots` (after mount and Provider allowlist filtering); `temporary: true` maintenance sessions allow only their target wiki and clean up their entry on exit.
    - Sessions absent from `wiki-session-access.json` (e.g., `kodax` CLI sessions sharing the same Host) are completely untouched.
-   - For Space-managed sessions, `tool:before` blocks `read`/`glob`/`grep`/`code_search`/`write`/`edit`/`multi_edit`/`delete` calls targeting `wikis.json`, `wiki-session-access.json`, `<KODAX_HOME>/wikis/`, any unmounted registered wiki (including via symlinks resolved through `realpathSync` and `~/` paths), or out-of-workspace directory sweeps enclosing unmounted wikis.
+   - For Space-managed sessions, `tool:before` blocks file, search, code-analysis, and `bash` tool calls (`read`/`glob`/`grep`/`code_search`/`write`/`edit`/`multi_edit`/`delete`/`insert_after_anchor`/`file_outline`/`find_symbol`/`semantic_lookup`/`lsp_*`/`repo_*`/`bash`, including pattern-only `glob` targets) targeting `wikis.json`, `wiki-session-access.json`, `<KODAX_HOME>/wikis/`, any unmounted registered wiki (including via symlinks resolved through `realpathSync`, `~/` and `$HOME`/`%USERPROFILE%`/`$KODAX_HOME` shell paths, `cd` chains, and common inline-script probes), or out-of-workspace directory sweeps enclosing unmounted wikis.
    - Normal workspace searches (`workspaceRoot`) remain unaffected.
 3. **Tighten the built-in `wiki` Skill**: explicitly separate `wiki-maintenance` runs from regular chat sessions, and prohibit probing `<KODAX_HOME>/wikis/` or `wikis.json` when no `## Mounted Knowledge Wikis` section is present in regular chat.
 
@@ -35,7 +35,7 @@ In KodaX SDK (`FEATURE_327`), `readOnlyRoots` only blocks writes and explicitly 
 
 ## Known Boundaries
 
-- `tool:before` covers all built-in file and search tools (including inner tool calls invoked through `script_exec`), but OS shell commands executed via `bash` are governed by the OS sandbox (and direct host access in `Full Access` mode).
+- `tool:before` covers built-in file, search, code-analysis, and `bash` tools (including inner tool calls invoked through `script_exec`). Static command-line inspection blocks typical shell probes (`cat`/`ls`/`find`/`rg`/`grep`/`Get-Content`/`cd`/inline-script path references) across Windows/macOS/Linux without affecting normal workspace commands, though adversarially obfuscated shell commands remain bounded by OS sandbox and permission settings.
 - While `tool:before` preserves the native `credentialOnlySearch` ripgrep fast path (zero per-file IPC inside `searchWorker`), each guarded file/search tool call still executes synchronous `realpathSync` checks on registered wiki roots (~0.3–0.7 ms locally for 0–10 wikis); slow external drives or network-mounted wiki paths could add latency on the shared Host thread. Adding complex symlink-invalidation caching is intentionally deferred until real latency warrants it or SDK `deniedReadRoots` supersedes the hook.
 - Unmounting a wiki immediately blocks subsequent reads and clears `wiki-mounts` from `session.policy.prompt`, but cannot erase content already present in earlier messages of an existing conversation; users requiring a clean context should start a new session.
 

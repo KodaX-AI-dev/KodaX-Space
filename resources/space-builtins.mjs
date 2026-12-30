@@ -14,9 +14,77 @@ const GUARDED_FILE_TOOLS = new Set([
   'edit',
   'multi_edit',
   'delete',
+  'insert_after_anchor',
+  'file_outline',
+  'find_symbol',
+  'semantic_lookup',
+  'lsp_definition',
+  'lsp_hover',
+  'lsp_references',
+  'lsp_document_symbols',
+  'lsp_implementation',
+  'lsp_prepare_call_hierarchy',
+  'lsp_incoming_calls',
+  'lsp_outgoing_calls',
+  'repo_overview',
+  'changed_scope',
+  'changed_diff',
+  'changed_diff_bundle',
+  'module_context',
+  'symbol_context',
+  'process_context',
+  'impact_estimate',
+  'relationship_scan',
 ]);
 
-const DIRECTORY_SEARCH_TOOLS = new Set(['glob', 'grep', 'code_search']);
+const DIRECTORY_SEARCH_TOOLS = new Set([
+  'glob',
+  'grep',
+  'code_search',
+  'semantic_lookup',
+  'find_symbol',
+  'repo_overview',
+  'changed_scope',
+  'module_context',
+  'symbol_context',
+  'process_context',
+  'impact_estimate',
+  'relationship_scan',
+]);
+
+const BASH_CD_COMMANDS = new Set(['cd', 'pushd', 'chdir', 'set-location', 'sl']);
+
+const BASH_SEARCH_COMMANDS = new Set([
+  'ls',
+  'dir',
+  'find',
+  'rg',
+  'grep',
+  'egrep',
+  'fgrep',
+  'fd',
+  'tree',
+  'gci',
+  'get-childitem',
+  'select-string',
+  'sls',
+  'where',
+  'du',
+]);
+
+const BASH_INLINE_SCRIPT_RUNNERS = new Set([
+  'node',
+  'python',
+  'python3',
+  'py',
+  'ruby',
+  'perl',
+  'pwsh',
+  'powershell',
+  'bash',
+  'sh',
+  'zsh',
+]);
 
 const CONTROL_FILE_BLOCK_MESSAGE =
   '[Tool Error] Access to KodaX Space wiki registry metadata is not allowed in chat sessions.';
@@ -83,6 +151,23 @@ function resolveKodaxHome(options = {}) {
   return path.join(options.homeDir || os.homedir(), '.kodax');
 }
 
+function stripGlobBase(rawPath) {
+  if (typeof rawPath !== 'string') return { value: '', hasGlob: false };
+  const trimmed = rawPath.trim();
+  const globIndex = trimmed.search(/[*?[{]/);
+  if (globIndex === -1) return { value: trimmed, hasGlob: false };
+  const prefix = trimmed.slice(0, globIndex);
+  if (!prefix) return { value: '', hasGlob: true };
+  if (prefix.endsWith('/') || prefix.endsWith('\\')) {
+    const cleaned = prefix.replace(/[\\/]+$/, '');
+    return { value: cleaned === '.' ? '' : cleaned, hasGlob: true };
+  }
+  const sepIndex = Math.max(prefix.lastIndexOf('/'), prefix.lastIndexOf('\\'));
+  if (sepIndex < 0) return { value: '', hasGlob: true };
+  const base = sepIndex === 0 ? prefix[0] : prefix.slice(0, sepIndex);
+  return { value: base === '.' ? '' : base, hasGlob: true };
+}
+
 function expandCandidatePath(rawPath, baseDir, homeDir) {
   if (typeof rawPath !== 'string') return null;
   const trimmed = rawPath.trim();
@@ -96,30 +181,47 @@ function expandCandidatePath(rawPath, baseDir, homeDir) {
   return null;
 }
 
+function resolveEventBaseDir(event) {
+  if (typeof event.executionCwd === 'string' && event.executionCwd) return event.executionCwd;
+  if (typeof event.gitRoot === 'string' && event.gitRoot) return event.gitRoot;
+  return undefined;
+}
+
 function extractTargetPaths(event, homeDir) {
-  const baseDir =
-    typeof event.executionCwd === 'string' && event.executionCwd
-      ? event.executionCwd
-      : typeof event.gitRoot === 'string' && event.gitRoot
-        ? event.gitRoot
-        : undefined;
-  const rawPaths = [];
-  if (typeof event.targetPath === 'string') rawPaths.push(event.targetPath);
+  const baseDir = resolveEventBaseDir(event);
+  const candidates = [];
+  if (typeof event.targetPath === 'string') {
+    candidates.push({ raw: event.targetPath, base: baseDir });
+  }
   const input = event.input;
+  let explicitBaseDir = baseDir;
   if (input && typeof input === 'object' && !Array.isArray(input)) {
-    for (const key of ['path', 'file_path', 'filePath', 'directory', 'root']) {
-      if (typeof input[key] === 'string') rawPaths.push(input[key]);
+    for (const key of ['path', 'file_path', 'filePath', 'target_path', 'targetPath', 'directory', 'root']) {
+      if (typeof input[key] === 'string') {
+        candidates.push({ raw: input[key], base: baseDir });
+        if (key === 'path') {
+          const resolvedExplicit = expandCandidatePath(input[key], baseDir, homeDir);
+          if (resolvedExplicit) explicitBaseDir = resolvedExplicit;
+        }
+      }
     }
     if (Array.isArray(input.paths)) {
       for (const item of input.paths) {
-        if (typeof item === 'string') rawPaths.push(item);
+        if (typeof item === 'string') candidates.push({ raw: item, base: baseDir });
       }
+    }
+    if (event.name === 'glob' && typeof input.pattern === 'string') {
+      const { value } = stripGlobBase(input.pattern);
+      if (value) candidates.push({ raw: value, base: explicitBaseDir });
+    } else if (event.name === 'grep' && typeof input.glob === 'string' && /[\\/]/.test(input.glob)) {
+      const { value } = stripGlobBase(input.glob);
+      if (value) candidates.push({ raw: value, base: explicitBaseDir });
     }
   }
   const resolved = [];
   const seen = new Set();
-  for (const raw of rawPaths) {
-    const abs = expandCandidatePath(raw, baseDir, homeDir);
+  for (const { raw, base } of candidates) {
+    const abs = expandCandidatePath(raw, base, homeDir);
     if (!abs) continue;
     const key = normalizeKey(abs);
     if (seen.has(key)) continue;
@@ -127,6 +229,257 @@ function extractTargetPaths(event, homeDir) {
     resolved.push(abs);
   }
   return resolved;
+}
+
+function unquoteToken(token) {
+  if (token.length >= 2) {
+    const first = token[0];
+    const last = token[token.length - 1];
+    if ((first === '"' && last === '"') || (first === "'" && last === "'")) {
+      return token.slice(1, -1);
+    }
+  }
+  return token;
+}
+
+function splitShellStages(command) {
+  const stages = [];
+  let tokens = [];
+  let current = '';
+  let quote = '';
+  const flushToken = () => {
+    if (current.length > 0) {
+      tokens.push(current);
+      current = '';
+    }
+  };
+  const flushStage = () => {
+    flushToken();
+    if (tokens.length > 0) {
+      stages.push(tokens);
+      tokens = [];
+    }
+  };
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i];
+    if (quote) {
+      if (quote === '"' && ch === '\\' && command[i + 1] === '"') {
+        current += '"';
+        i += 1;
+        continue;
+      }
+      if (ch === quote) {
+        quote = '';
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === '\n' || ch === '\r' || ch === ';') {
+      flushStage();
+      continue;
+    }
+    if (ch === '&' && command[i + 1] === '&') {
+      flushStage();
+      i += 1;
+      continue;
+    }
+    if (ch === '|') {
+      flushStage();
+      if (command[i + 1] === '|') i += 1;
+      continue;
+    }
+    if (ch === '<' || ch === '>') {
+      flushToken();
+      if (command[i + 1] === ch) i += 1;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      flushToken();
+      continue;
+    }
+    current += ch;
+  }
+  flushStage();
+  return stages;
+}
+
+function expandShellVars(raw, homeDir, kodaxHome) {
+  let hasWinVar = false;
+  let expanded = raw.replace(
+    /(?:\$\{?env:KODAX_HOME\}?|%KODAX_HOME%|\$\{KODAX_HOME\}|\$KODAX_HOME\b)/gi,
+    (match) => {
+      if (match.startsWith('%') || /env:/i.test(match)) hasWinVar = true;
+      return kodaxHome;
+    },
+  );
+  expanded = expanded.replace(
+    /(?:\$\{?env:(?:HOME|USERPROFILE)\}?|%(?:HOME|USERPROFILE)%|\$\{(?:HOME|USERPROFILE)\}|\$(?:HOME|USERPROFILE)\b)/gi,
+    (match) => {
+      if (match.startsWith('%') || /env:/i.test(match)) hasWinVar = true;
+      return homeDir;
+    },
+  );
+  if (!IS_WIN && hasWinVar) {
+    expanded = expanded.replace(/\\/g, '/');
+  }
+  return expanded;
+}
+
+function extractEmbeddedPaths(raw) {
+  const results = [];
+  const pattern = /(?:~[\\/][^\s'"`(),;]+|[A-Za-z]:[\\/][^\s'"`(),;]+|(?:^|[\s'"`(,=])(\/(?:[^\s'"`(),;]+)))/g;
+  let match;
+  while ((match = pattern.exec(raw)) !== null) {
+    const candidate = (match[1] ?? match[0]).trim();
+    if (candidate) results.push(candidate);
+  }
+  return results;
+}
+
+function normalizeCommandName(rawExecutable) {
+  return path
+    .basename(unquoteToken(rawExecutable).replace(/\\/g, '/'))
+    .toLowerCase()
+    .replace(/\.(exe|cmd|bat)$/i, '');
+}
+
+function checkInlineScriptWikiProbe(stageTokens, allowedBasenames) {
+  const cmd = normalizeCommandName(stageTokens[0] || '');
+  if (!BASH_INLINE_SCRIPT_RUNNERS.has(cmd)) return undefined;
+  const joined = stageTokens.slice(1).join(' ');
+  const referencesKodax = /\.kodax\b|kodax_home/i.test(joined);
+  if (!referencesKodax) return undefined;
+  if (/wikis\.json|wiki-session-access\.json/i.test(joined)) {
+    return CONTROL_FILE_BLOCK_MESSAGE;
+  }
+  if (/['"`\\/]\s*wikis(?:['"`\\/\s)]|$)/i.test(joined)) {
+    const targetsAllowed = allowedBasenames.some((name) => joined.includes(name));
+    if (!targetsAllowed) return UNMOUNTED_WIKI_BLOCK_MESSAGE;
+  }
+  return undefined;
+}
+
+function extractBashTargets(command, baseDir, homeDir, kodaxHome) {
+  const stages = splitShellStages(command);
+  const targets = [];
+  const cdDirs = [];
+  let stageCwd = baseDir;
+
+  for (const stage of stages) {
+    if (stage.length === 0) continue;
+    const cmd = normalizeCommandName(stage[0]);
+
+    if (BASH_CD_COMMANDS.has(cmd)) {
+      const targetArg = stage
+        .slice(1)
+        .find((arg) => arg && arg !== '-' && !arg.startsWith('-'));
+      if (targetArg) {
+        const expanded = expandShellVars(unquoteToken(targetArg), homeDir, kodaxHome);
+        const resolved = expandCandidatePath(expanded, stageCwd, homeDir);
+        if (resolved) {
+          stageCwd = resolved;
+          cdDirs.push(resolved);
+        }
+      }
+      continue;
+    }
+
+    const isSearchCmd = BASH_SEARCH_COMMANDS.has(cmd);
+    let sawExplicitPathArg = false;
+
+    for (let i = 1; i < stage.length; i += 1) {
+      const cleaned = unquoteToken(stage[i]).replace(/^(?:\d*[<>]+)+/, '');
+      if (!cleaned) continue;
+
+      const rawCandidates = [];
+      if (cleaned.startsWith('-')) {
+        const eqIdx = cleaned.indexOf('=');
+        if (eqIdx > 0 && eqIdx < cleaned.length - 1) {
+          rawCandidates.push(unquoteToken(cleaned.slice(eqIdx + 1)));
+        } else {
+          continue;
+        }
+      } else {
+        sawExplicitPathArg = true;
+        rawCandidates.push(cleaned);
+      }
+
+      for (const raw of rawCandidates) {
+        const expanded = expandShellVars(raw, homeDir, kodaxHome);
+        const direct = stripGlobBase(expanded);
+        if (direct.value) {
+          const abs = expandCandidatePath(direct.value, stageCwd, homeDir);
+          if (abs) targets.push({ absPath: abs, isSearch: isSearchCmd || direct.hasGlob });
+        }
+        for (const embedded of extractEmbeddedPaths(expanded)) {
+          const parsed = stripGlobBase(embedded);
+          if (!parsed.value) continue;
+          const abs = expandCandidatePath(parsed.value, stageCwd, homeDir);
+          if (abs) targets.push({ absPath: abs, isSearch: isSearchCmd || parsed.hasGlob });
+        }
+      }
+    }
+
+    if (isSearchCmd && !sawExplicitPathArg && stageCwd) {
+      targets.push({ absPath: stageCwd, isSearch: true });
+    }
+  }
+
+  return { stages, cdDirs, targets };
+}
+
+function evaluateTargetPath(absTarget, isSearch, boundary) {
+  const candidateVariants = normalizedVariants(absTarget);
+
+  // 1. Always protect Space wiki registry & access snapshot metadata.
+  for (const candidate of candidateVariants) {
+    if (boundary.controlFileVariants.some((ctrl) => isSameOrInside(candidate, ctrl))) {
+      return CONTROL_FILE_BLOCK_MESSAGE;
+    }
+    if (isSearch && boundary.controlDirVariants.some((dir) => candidate === dir)) {
+      return CONTROL_FILE_BLOCK_MESSAGE;
+    }
+  }
+
+  // 2. Allow paths inside any wiki explicitly mounted (and provider-permitted) for this session.
+  const insideAllowed = candidateVariants.some((candidate) =>
+    boundary.allowedVariants.some((allowed) => isSameOrInside(candidate, allowed)),
+  );
+  if (insideAllowed) return undefined;
+
+  // 3. Block direct reads/searches inside any unmounted registered wiki or `<KODAX_HOME>/wikis`.
+  for (const candidate of candidateVariants) {
+    if (
+      boundary.unmountedWikiVariants.some((unmounted) => isSameOrInside(candidate, unmounted)) ||
+      boundary.userWikisDirVariants.some((wikisDir) => isSameOrInside(candidate, wikisDir))
+    ) {
+      return UNMOUNTED_WIKI_BLOCK_MESSAGE;
+    }
+  }
+
+  // 4. Block broad directory sweeps outside the project workspace that enclose an unmounted wiki.
+  if (isSearch) {
+    const insideWorkspace = candidateVariants.some((candidate) =>
+      boundary.workspaceVariants.some((ws) => isSameOrInside(candidate, ws)),
+    );
+    if (!insideWorkspace) {
+      for (const candidate of candidateVariants) {
+        if (
+          boundary.userWikisDirVariants.some((wikisDir) => isStrictAncestor(candidate, wikisDir)) ||
+          boundary.unmountedWikiVariants.some((unmounted) => isStrictAncestor(candidate, unmounted))
+        ) {
+          return UNMOUNTED_WIKI_BLOCK_MESSAGE;
+        }
+      }
+    }
+  }
+
+  return undefined;
 }
 
 function createStatCachedJsonReader() {
@@ -166,7 +519,8 @@ export function createSpaceWikiToolBeforeGuard(options = {}) {
 
   return function evaluateWikiToolBefore(event) {
     if (!event || typeof event !== 'object') return undefined;
-    if (!GUARDED_FILE_TOOLS.has(event.name)) return undefined;
+    const isBash = event.name === 'bash';
+    if (!isBash && !GUARDED_FILE_TOOLS.has(event.name)) return undefined;
     const sessionId = typeof event.sessionId === 'string' ? event.sessionId : '';
     if (!sessionId) return undefined;
 
@@ -186,9 +540,6 @@ export function createSpaceWikiToolBeforeGuard(options = {}) {
     // Sessions not tracked by Space (e.g., CLI `kodax` sessions sharing the Host) are untouched.
     if (!sessionEntry || !Array.isArray(sessionEntry.allowedRoots)) return undefined;
 
-    const targetPaths = extractTargetPaths(event, homeDir);
-    if (targetPaths.length === 0) return undefined;
-
     const wikisRegistryPath = path.join(spaceDir, 'wikis.json');
     const registryData = readJson(wikisRegistryPath);
     const registeredRawRoots =
@@ -198,19 +549,10 @@ export function createSpaceWikiToolBeforeGuard(options = {}) {
             .filter(Boolean)
         : [];
 
-    const allowedVariants = sessionEntry.allowedRoots
-      .filter((item) => typeof item === 'string' && item.trim().length > 0)
-      .flatMap((root) => normalizedVariants(root));
-
-    const isSearchTool = DIRECTORY_SEARCH_TOOLS.has(event.name);
-    const controlFileVariants = [
-      ...normalizedVariants(wikisRegistryPath),
-      ...normalizedVariants(accessPath),
-    ];
-    const controlDirVariants = isSearchTool
-      ? [...normalizedVariants(spaceDir), ...normalizedVariants(kodaxHome)]
-      : [];
-    const userWikisDirVariants = normalizedVariants(path.join(kodaxHome, 'wikis'));
+    const allowedRoots = sessionEntry.allowedRoots.filter(
+      (item) => typeof item === 'string' && item.trim().length > 0,
+    );
+    const allowedVariants = allowedRoots.flatMap((root) => normalizedVariants(root));
 
     const unmountedWikiVariants = [];
     for (const rawRoot of registeredRawRoots) {
@@ -227,53 +569,57 @@ export function createSpaceWikiToolBeforeGuard(options = {}) {
         : typeof event.executionCwd === 'string' && event.executionCwd
           ? event.executionCwd
           : undefined;
-    const workspaceVariants = workspaceRootRaw ? normalizedVariants(workspaceRootRaw) : [];
 
-    for (const absTarget of targetPaths) {
-      const candidateVariants = normalizedVariants(absTarget);
+    const boundary = {
+      allowedVariants,
+      controlFileVariants: [
+        ...normalizedVariants(wikisRegistryPath),
+        ...normalizedVariants(accessPath),
+      ],
+      controlDirVariants: [...normalizedVariants(spaceDir), ...normalizedVariants(kodaxHome)],
+      userWikisDirVariants: normalizedVariants(path.join(kodaxHome, 'wikis')),
+      unmountedWikiVariants,
+      workspaceVariants: workspaceRootRaw ? normalizedVariants(workspaceRootRaw) : [],
+    };
 
-      // 1. Always protect Space wiki registry & access snapshot metadata.
-      for (const candidate of candidateVariants) {
-        if (controlFileVariants.some((ctrl) => isSameOrInside(candidate, ctrl))) {
+    if (isBash) {
+      const command =
+        event.input && typeof event.input.command === 'string' ? event.input.command : '';
+      if (!command.trim()) return undefined;
+      const baseDir = resolveEventBaseDir(event);
+      const allowedBasenames = allowedRoots.map((root) => path.basename(root)).filter(Boolean);
+      const spaceDirVariants = normalizedVariants(spaceDir);
+      const { stages, cdDirs, targets } = extractBashTargets(command, baseDir, homeDir, kodaxHome);
+      for (const stage of stages) {
+        const inlineBlock = checkInlineScriptWikiProbe(stage, allowedBasenames);
+        if (inlineBlock) return inlineBlock;
+      }
+      for (const dir of cdDirs) {
+        const dirVariants = normalizedVariants(dir);
+        if (dirVariants.some((v) => spaceDirVariants.some((sd) => isSameOrInside(v, sd)))) {
           return CONTROL_FILE_BLOCK_MESSAGE;
         }
-        if (isSearchTool && controlDirVariants.some((dir) => candidate === dir)) {
-          return CONTROL_FILE_BLOCK_MESSAGE;
-        }
-      }
-
-      // 2. Allow paths inside any wiki explicitly mounted (and provider-permitted) for this session.
-      const insideAllowed = candidateVariants.some((candidate) =>
-        allowedVariants.some((allowed) => isSameOrInside(candidate, allowed)),
-      );
-      if (insideAllowed) continue;
-
-      // 3. Block direct reads/searches inside any unmounted registered wiki or `<KODAX_HOME>/wikis`.
-      for (const candidate of candidateVariants) {
-        if (
-          unmountedWikiVariants.some((unmounted) => isSameOrInside(candidate, unmounted)) ||
-          userWikisDirVariants.some((wikisDir) => isSameOrInside(candidate, wikisDir))
-        ) {
-          return UNMOUNTED_WIKI_BLOCK_MESSAGE;
-        }
-      }
-
-      // 4. Block broad directory sweeps outside the project workspace that enclose an unmounted wiki.
-      if (isSearchTool) {
-        const insideWorkspace = candidateVariants.some((candidate) =>
-          workspaceVariants.some((ws) => isSameOrInside(candidate, ws)),
+        const enclosesAllowed = dirVariants.some((v) =>
+          allowedVariants.some((allowed) => isStrictAncestor(v, allowed)),
         );
-        if (!insideWorkspace) {
-          for (const candidate of candidateVariants) {
-            if (
-              userWikisDirVariants.some((wikisDir) => isStrictAncestor(candidate, wikisDir)) ||
-              unmountedWikiVariants.some((unmounted) => isStrictAncestor(candidate, unmounted))
-            ) {
-              return UNMOUNTED_WIKI_BLOCK_MESSAGE;
-            }
-          }
+        if (!enclosesAllowed) {
+          const blocked = evaluateTargetPath(dir, false, boundary);
+          if (blocked) return blocked;
         }
       }
+      for (const target of targets) {
+        const blocked = evaluateTargetPath(target.absPath, target.isSearch, boundary);
+        if (blocked) return blocked;
+      }
+      return undefined;
+    }
+
+    const targetPaths = extractTargetPaths(event, homeDir);
+    if (targetPaths.length === 0) return undefined;
+    const isSearchTool = DIRECTORY_SEARCH_TOOLS.has(event.name);
+    for (const absTarget of targetPaths) {
+      const blocked = evaluateTargetPath(absTarget, isSearchTool, boundary);
+      if (blocked) return blocked;
     }
 
     return undefined;
