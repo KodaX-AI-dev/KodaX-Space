@@ -363,6 +363,11 @@ export class WikiSessionSyncCoordinator {
         effectiveKodaxHome,
         input.sessionId,
         prepared.activeMounts.map((mount) => mount.rootDir),
+        {
+          readOnlyRoots: prepared.activeMounts
+            .filter((mount) => mount.readOnly)
+            .map((mount) => mount.rootDir),
+        },
       );
 
       await syncSessionRoots(

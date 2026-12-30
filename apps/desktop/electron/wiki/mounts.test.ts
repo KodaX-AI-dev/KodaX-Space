@@ -100,6 +100,7 @@ test('filters mounts by allowedProviders, splits rw/ro, supports protectRawInMai
   assert.match(prepared.promptSection, /\.wiki[\\/]extracted/);
   assert.match(prepared.promptSection, /writable/i);
   assert.match(prepared.promptSection, /read-only/i);
+  assert.match(prepared.promptSection, /external original source/i);
   assert.doesNotMatch(prepared.promptSection, /UNIQUE_PAGE_BODY_SHOULD_NEVER_APPEAR_IN_PROMPT/);
 });
 

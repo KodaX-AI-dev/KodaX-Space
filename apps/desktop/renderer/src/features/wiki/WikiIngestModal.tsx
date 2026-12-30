@@ -70,10 +70,19 @@ export function WikiIngestModal({
     containerRef: dialogRef,
     onEscape: submitting ? undefined : onCancel,
   });
-  const validFiles = estimate.files.filter((file) => !file.error && !file.unsupportedBinary);
+  const validFiles = estimate.files.filter(
+    (file) => !file.error && !file.unsupportedBinary && !file.unchanged,
+  );
+  const hasUnchangedFiles = estimate.files.some((file) => file.unchanged);
+  const allFilesUnchanged =
+    validFiles.length === 0 &&
+    hasUnchangedFiles &&
+    estimate.files.every((file) => file.unchanged);
   const totalEstimatedTokens =
-    estimate.ingestEstimatedTotalTokens +
-    (runOrganize ? estimate.organizeEstimatedTotalTokens : 0);
+    validFiles.length === 0
+      ? 0
+      : estimate.ingestEstimatedTotalTokens +
+        (runOrganize ? estimate.organizeEstimatedTotalTokens : 0);
 
   return (
     <div
@@ -123,7 +132,7 @@ export function WikiIngestModal({
 
           <ul className="max-h-52 space-y-1.5 overflow-y-auto rounded-lg border border-border-default bg-surface-2 p-2">
             {estimate.files.map((file) => {
-              const hasProblem = Boolean(file.error || file.unsupportedBinary);
+              const hasProblem = Boolean(file.error || file.unsupportedBinary || file.unchanged);
               return (
                 <li
                   key={file.filePath}
@@ -157,6 +166,14 @@ export function WikiIngestModal({
                           {t('wiki.ingest.unsupportedBadge')}
                         </span>
                       )}
+                      {file.unchanged && (
+                        <span
+                          data-testid="wiki-ingest-unchanged-badge"
+                          className="rounded bg-surface-3 px-1.5 py-0.5 text-[10px] text-fg-secondary"
+                        >
+                          {t('wiki.ingest.unchangedBadge')}
+                        </span>
+                      )}
                     </div>
                     <div className="flex flex-shrink-0 items-center gap-2 font-mono text-[10px] text-fg-muted">
                       <span>{formatBytesCompact(file.bytes)}</span>
@@ -169,6 +186,13 @@ export function WikiIngestModal({
                       )}
                     </div>
                   </div>
+                  {file.unchanged && (
+                    <div className="text-[10px] text-fg-muted">
+                      {t('wiki.ingest.unchangedHint', {
+                        path: file.existingRawRelPath ?? `raw/${file.fileName}`,
+                      })}
+                    </div>
+                  )}
                   {file.error && (
                     <div className="text-[10px] text-danger">{file.error}</div>
                   )}
@@ -263,9 +287,24 @@ export function WikiIngestModal({
           </div>
 
           {validFiles.length === 0 && (
-            <div className="flex items-center gap-1.5 rounded-md border border-danger/30 bg-danger/10 px-2.5 py-1.5 text-[11px] text-danger">
-              <AlertTriangle className="h-3.5 w-3.5 flex-shrink-0" aria-hidden />
-              <span>{t('wiki.ingest.noValidFiles')}</span>
+            <div
+              data-testid={allFilesUnchanged ? 'wiki-ingest-all-unchanged' : undefined}
+              className={`flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-[11px] ${
+                allFilesUnchanged
+                  ? 'border-border-default bg-surface-2 text-fg-secondary'
+                  : 'border-danger/30 bg-danger/10 text-danger'
+              }`}
+            >
+              {allFilesUnchanged ? (
+                <CheckCircle2 className="h-3.5 w-3.5 flex-shrink-0 text-ok" aria-hidden />
+              ) : (
+                <AlertTriangle className="h-3.5 w-3.5 flex-shrink-0" aria-hidden />
+              )}
+              <span>
+                {allFilesUnchanged
+                  ? t('wiki.ingest.allUnchangedFiles')
+                  : t('wiki.ingest.noValidFiles')}
+              </span>
             </div>
           )}
         </div>
@@ -410,6 +449,12 @@ export function WikiMaintenanceBanner({
                 added: progress.totalAddedLines,
                 removed: progress.totalRemovedLines,
               })}
+              {(progress.skippedFiles ?? 0) > 0 && (
+                <span>
+                  {' · '}
+                  {t('wiki.ingest.summarySkipped', { skipped: progress.skippedFiles ?? 0 })}
+                </span>
+              )}
             </div>
             {progress.usage?.totalTokens !== undefined && (
               <div className="font-mono text-[10px] text-fg-muted">

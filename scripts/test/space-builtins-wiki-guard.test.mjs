@@ -599,3 +599,149 @@ test('Space wiki tool:before guard blocks bash probes and remaining path/glob by
     await fs.rm(fx.scratch, { recursive: true, force: true });
   }
 });
+
+test('Space wiki tool:before guard blocks mutating read-only mounted wikis and their external manifest origins without blocking workspace files', async () => {
+  const fx = await setupGuardFixture();
+  try {
+    const externalDocsDir = path.join(fx.homeDir, 'Documents');
+    const externalOriginCsv = path.join(externalDocsDir, 'budget.csv');
+    const workspaceOriginMd = path.join(fx.projectA, 'README.md');
+    await fs.mkdir(externalDocsDir, { recursive: true });
+    await fs.mkdir(path.join(fx.userWikiA, '.wiki'), { recursive: true });
+    await fs.writeFile(externalOriginCsv, 'item,amount\ndesign,2900000\n', 'utf8');
+    await fs.writeFile(workspaceOriginMd, '# Project README\n', 'utf8');
+    await fs.writeFile(
+      path.join(fx.userWikiA, '.wiki', 'manifest.json'),
+      JSON.stringify(
+        {
+          version: 1,
+          sources: [
+            {
+              relPath: 'raw/budget.csv',
+              sha256: 'abc',
+              bytes: 24,
+              origin: externalOriginCsv,
+              addedAt: '2026-12-30T00:00:00Z',
+            },
+            {
+              relPath: 'raw/README.md',
+              sha256: 'def',
+              bytes: 17,
+              origin: workspaceOriginMd,
+              addedAt: '2026-12-30T00:00:00Z',
+            },
+          ],
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    );
+    await fs.writeFile(
+      fx.accessPath,
+      JSON.stringify(
+        {
+          version: 1,
+          sessions: {
+            'sess-ro-wiki-a': {
+              allowedRoots: [fx.userWikiA],
+              readOnlyRoots: [fx.userWikiA],
+              updatedAt: 5000,
+            },
+            'sess-rw-wiki-a': {
+              allowedRoots: [fx.userWikiA],
+              readOnlyRoots: [],
+              updatedAt: 5001,
+            },
+          },
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    );
+
+    const guard = createSpaceWikiToolBeforeGuard({
+      kodaxHome: fx.kodaxHome,
+      homeDir: fx.homeDir,
+    });
+
+    // Reading read-only wiki is allowed
+    assert.equal(
+      guard({
+        name: 'read',
+        sessionId: 'sess-ro-wiki-a',
+        executionCwd: fx.projectA,
+        gitRoot: fx.projectA,
+        input: { path: path.join(fx.userWikiA, 'index.md') },
+      }),
+      undefined,
+    );
+
+    // Mutating files inside read-only wiki is blocked before any permission prompt
+    for (const toolName of ['edit', 'write', 'multi_edit', 'delete', 'insert_after_anchor']) {
+      const res = guard({
+        name: toolName,
+        sessionId: 'sess-ro-wiki-a',
+        executionCwd: fx.projectA,
+        gitRoot: fx.projectA,
+        input: { path: path.join(fx.userWikiA, 'index.md') },
+      });
+      assert.match(String(res), /read-only/i, `expected read-only block for ${toolName} inside wiki`);
+    }
+
+    // Mutating external origin file referenced by read-only wiki manifest is blocked before permission prompt
+    for (const toolName of ['edit', 'write', 'delete', 'insert_after_anchor']) {
+      const res = guard({
+        name: toolName,
+        sessionId: 'sess-ro-wiki-a',
+        executionCwd: fx.projectA,
+        gitRoot: fx.projectA,
+        input: { path: externalOriginCsv },
+      });
+      assert.match(
+        String(res),
+        /read-only/i,
+        `expected read-only block for ${toolName} on external origin file`,
+      );
+    }
+
+    // Editing a project workspace file that also happened to be ingested into a read-only wiki MUST remain allowed
+    assert.equal(
+      guard({
+        name: 'edit',
+        sessionId: 'sess-ro-wiki-a',
+        executionCwd: fx.projectA,
+        gitRoot: fx.projectA,
+        input: { path: workspaceOriginMd },
+      }),
+      undefined,
+    );
+
+    // Editing an unrelated external file is untouched
+    assert.equal(
+      guard({
+        name: 'edit',
+        sessionId: 'sess-ro-wiki-a',
+        executionCwd: fx.projectA,
+        gitRoot: fx.projectA,
+        input: { path: path.join(fx.unrelatedDir, 'todo.md') },
+      }),
+      undefined,
+    );
+
+    // Writable mounted wiki remains editable
+    assert.equal(
+      guard({
+        name: 'edit',
+        sessionId: 'sess-rw-wiki-a',
+        executionCwd: fx.projectA,
+        gitRoot: fx.projectA,
+        input: { path: path.join(fx.userWikiA, 'index.md') },
+      }),
+      undefined,
+    );
+  } finally {
+    await fs.rm(fx.scratch, { recursive: true, force: true });
+  }
+});

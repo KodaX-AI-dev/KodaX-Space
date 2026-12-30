@@ -638,6 +638,56 @@ test('WikiIngestModal renders file list, binary extraction badges, token estimat
   assert.match(html, /data-testid="wiki-ingest-confirm"/);
 });
 
+test('WikiIngestModal marks unchanged duplicate sources as skipped and disables confirm when all files are unchanged', () => {
+  const estimate: WikiIngestEstimateT = {
+    wikiId: 'research-notes',
+    wikiName: 'Research Notes',
+    files: [
+      {
+        filePath: '/docs/budget.csv',
+        fileName: 'budget.csv',
+        bytes: 1_200,
+        needsBinaryExtraction: false,
+        needsChunking: false,
+        estimatedInputTokens: 0,
+        estimatedOutputTokens: 0,
+        estimatedTotalTokens: 0,
+        unchanged: true,
+        existingRawRelPath: 'raw/budget.csv',
+      },
+    ],
+    totalBytes: 1_200,
+    ingestEstimatedInputTokens: 0,
+    ingestEstimatedOutputTokens: 0,
+    ingestEstimatedTotalTokens: 0,
+    organizeRecommended: false,
+    organizeEstimatedInputTokens: 3_000,
+    organizeEstimatedOutputTokens: 1_500,
+    organizeEstimatedTotalTokens: 4_500,
+    totalEstimatedTokens: 0,
+    reservedNameWarnings: [],
+  };
+
+  const html = renderToStaticMarkup(
+    <I18nProvider>
+      <WikiIngestModal
+        estimate={estimate}
+        runOrganize={false}
+        reingestAsNewVersion={false}
+        submitting={false}
+        onToggleOrganize={() => undefined}
+        onConfirm={() => undefined}
+        onCancel={() => undefined}
+      />
+    </I18nProvider>,
+  );
+
+  assert.match(html, /data-testid="wiki-ingest-unchanged-badge"/);
+  assert.match(html, /data-testid="wiki-ingest-all-unchanged"/);
+  assert.match(html, /raw\/budget\.csv/);
+  assert.match(html, /data-testid="wiki-ingest-confirm"[^>]*disabled=""/);
+});
+
 test('WikiPanel renders Add Sources button, source update banner, live ingest progress, and completion summary with Changes link', () => {
   const sourceUpdates: Record<string, readonly WikiSourceUpdateItemT[]> = {
     'research-notes': [

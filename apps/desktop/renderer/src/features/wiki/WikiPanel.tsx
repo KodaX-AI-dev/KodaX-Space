@@ -547,7 +547,7 @@ export function WikiPanel({
     const bridge = window.kodaxSpace;
     if (!bridge || !ingestDraft) return;
     const validPaths = ingestDraft.estimate.files
-      .filter((file) => !file.error && !file.unsupportedBinary)
+      .filter((file) => !file.error && !file.unsupportedBinary && !file.unchanged)
       .map((file) => file.filePath);
     if (validPaths.length === 0) return;
 

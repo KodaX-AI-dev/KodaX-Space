@@ -188,9 +188,15 @@ function tryAcceptReadOnly(
 
 function buildPromptSection(activeMounts: readonly PreparedWikiMount[]): string {
   if (activeMounts.length === 0) return '';
+  const hasReadOnly = activeMounts.some((mount) => mount.readOnly);
   const lines = [
     '## Mounted Knowledge Wikis',
     'Read wikis on demand starting from `index.md` -> relevant pages -> `raw/` (for binary PDF/Office sources, prefer plain-text sidecars in `.wiki/extracted/`). Never assume full wiki contents are preloaded.',
+    ...(hasReadOnly
+      ? [
+          'Read-only wikis MUST NOT be modified: do not call edit/write/delete/bash to alter a read-only wiki or any external original source file referenced by it; directly inform the user that the wiki is mounted read-only.',
+        ]
+      : []),
     '',
   ];
   for (const mount of activeMounts) {

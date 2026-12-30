@@ -441,6 +441,8 @@ export const wikiIngestFileEstimateSchema = z.object({
   estimatedTotalTokens: z.number().int().nonnegative(),
   reservedNameWarning: z.string().max(1024).optional(),
   unsupportedBinary: z.boolean().optional(),
+  unchanged: z.boolean().optional(),
+  existingRawRelPath: z.string().min(1).max(2048).optional(),
   error: z.string().max(1024).optional(),
 });
 export type WikiIngestFileEstimateT = z.infer<typeof wikiIngestFileEstimateSchema>;
@@ -467,7 +469,7 @@ export const wikiIngestItemResultSchema = z.object({
   fileName: z.string().min(1).max(512),
   rawRelPath: z.string().min(1).max(2048).optional(),
   extractedPaths: z.array(z.string().min(1).max(2048)).max(256),
-  status: z.enum(['completed', 'failed', 'cancelled']),
+  status: z.enum(['completed', 'skipped', 'failed', 'cancelled']),
   snapshotId: wikiSnapshotIdSchema.optional(),
   changes: z.array(wikiFileChangeSchema).max(5000),
   usage: wikiTokenUsageSchema.optional(),
@@ -476,7 +478,7 @@ export const wikiIngestItemResultSchema = z.object({
 export type WikiIngestItemResultT = z.infer<typeof wikiIngestItemResultSchema>;
 
 export const wikiOrganizeResultSchema = z.object({
-  status: z.enum(['completed', 'failed', 'cancelled']),
+  status: z.enum(['completed', 'skipped', 'failed', 'cancelled']),
   snapshotId: wikiSnapshotIdSchema.optional(),
   changes: z.array(wikiFileChangeSchema).max(5000),
   usage: wikiTokenUsageSchema.optional(),
@@ -532,6 +534,7 @@ export const wikiMaintenanceProgressSchema = z.object({
   currentFileName: z.string().min(1).max(512).optional(),
   currentRawRelPath: z.string().min(1).max(2048).optional(),
   completedFiles: z.number().int().nonnegative(),
+  skippedFiles: z.number().int().nonnegative().optional(),
   failedFiles: z.number().int().nonnegative(),
   pagesChanged: z.number().int().nonnegative(),
   totalAddedLines: z.number().int().nonnegative(),

@@ -15,6 +15,7 @@ const MAX_TRACKED_SESSIONS = 256;
 
 export interface WikiSessionAccessEntry {
   readonly allowedRoots: readonly string[];
+  readonly readOnlyRoots?: readonly string[];
   readonly updatedAt: number;
 }
 
@@ -85,16 +86,29 @@ function parseAccessData(raw: unknown): WikiSessionAccessFileData {
   const sessions: Record<string, WikiSessionAccessEntry> = {};
   for (const [sessionId, entry] of Object.entries(obj.sessions as Record<string, unknown>)) {
     if (!sessionId || !entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
-    const candidate = entry as { readonly allowedRoots?: unknown; readonly updatedAt?: unknown };
+    const candidate = entry as {
+      readonly allowedRoots?: unknown;
+      readonly readOnlyRoots?: unknown;
+      readonly updatedAt?: unknown;
+    };
     if (!Array.isArray(candidate.allowedRoots)) continue;
     const allowedRoots = normalizeRoots(
       candidate.allowedRoots.filter((item): item is string => typeof item === 'string'),
     );
+    const readOnlyRoots = Array.isArray(candidate.readOnlyRoots)
+      ? normalizeRoots(
+          candidate.readOnlyRoots.filter((item): item is string => typeof item === 'string'),
+        )
+      : [];
     const updatedAt =
       typeof candidate.updatedAt === 'number' && Number.isFinite(candidate.updatedAt)
         ? candidate.updatedAt
         : 0;
-    sessions[sessionId] = { allowedRoots, updatedAt };
+    sessions[sessionId] = {
+      allowedRoots,
+      ...(readOnlyRoots.length > 0 ? { readOnlyRoots } : {}),
+      updatedAt,
+    };
   }
   return { version: 1, sessions };
 }
@@ -149,21 +163,31 @@ export async function setWikiSessionAllowedRoots(
   kodaxHome: string,
   sessionId: string,
   roots: readonly string[],
+  options?: { readonly readOnlyRoots?: readonly string[] },
 ): Promise<void> {
   if (!sessionId) return;
   const filePath = resolveWikiSessionAccessPath(kodaxHome);
   const state = stateForFile(filePath);
   const normalized = normalizeRoots(roots);
+  const normalizedReadOnly = normalizeRoots(options?.readOnlyRoots ?? []);
 
   await enqueue(state, async () => {
     const data = await loadFromDisk(filePath, state);
     const existing = data.sessions[sessionId];
-    if (existing && sameStringList(existing.allowedRoots, normalized)) {
+    if (
+      existing &&
+      sameStringList(existing.allowedRoots, normalized) &&
+      sameStringList(existing.readOnlyRoots ?? [], normalizedReadOnly)
+    ) {
       return;
     }
     const nextSessions = pruneOldSessions({
       ...data.sessions,
-      [sessionId]: { allowedRoots: normalized, updatedAt: Date.now() },
+      [sessionId]: {
+        allowedRoots: normalized,
+        ...(normalizedReadOnly.length > 0 ? { readOnlyRoots: normalizedReadOnly } : {}),
+        updatedAt: Date.now(),
+      },
     });
     const nextData: WikiSessionAccessFileData = { version: 1, sessions: nextSessions };
     await fs.mkdir(path.dirname(filePath), { recursive: true });

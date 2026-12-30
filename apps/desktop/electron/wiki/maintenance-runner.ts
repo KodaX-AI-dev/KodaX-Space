@@ -29,6 +29,7 @@ import {
   isSameOrAncestorPath,
   normalizePathForCompare,
   pathExists,
+  readFileWithHash,
   resolveSafeWikiPath,
 } from './fs-utils.js';
 import { readWikiManifest, readWikiPolicy, registerRawSource, scanRawChanges } from './manifest.js';
@@ -111,6 +112,8 @@ export interface WikiIngestFileEstimate {
   readonly estimatedTotalTokens: number;
   readonly reservedNameWarning?: string;
   readonly unsupportedBinary?: boolean;
+  readonly unchanged?: boolean;
+  readonly existingRawRelPath?: string;
   readonly error?: string;
 }
 
@@ -156,6 +159,7 @@ export interface WikiMaintenanceProgressEvent {
   readonly currentFileName?: string;
   readonly currentRawRelPath?: string;
   readonly completedFiles: number;
+  readonly skippedFiles?: number;
   readonly failedFiles: number;
   readonly pagesChanged: number;
   readonly totalAddedLines: number;
@@ -207,7 +211,7 @@ export interface WikiIngestItemResult {
   readonly fileName: string;
   readonly rawRelPath?: string;
   readonly extractedPaths: readonly string[];
-  readonly status: 'completed' | 'failed' | 'cancelled';
+  readonly status: 'completed' | 'skipped' | 'failed' | 'cancelled';
   readonly snapshotId?: string;
   readonly changes: readonly WikiFileChange[];
   readonly usage?: WikiTokenUsage;
@@ -215,7 +219,7 @@ export interface WikiIngestItemResult {
 }
 
 export interface WikiOrganizeResult {
-  readonly status: 'completed' | 'failed' | 'cancelled';
+  readonly status: 'completed' | 'skipped' | 'failed' | 'cancelled';
   readonly snapshotId?: string;
   readonly changes: readonly WikiFileChange[];
   readonly usage?: WikiTokenUsage;
@@ -391,13 +395,55 @@ function estimateContentTokens(
   return Math.min(MAX_SINGLE_FILE_CONTENT_TOKENS, Math.max(120, Math.round(bytes * 0.35)));
 }
 
+function formatSourceDisplayOrigin(origin: string, rawRelPath: string): string {
+  const trimmed = origin.trim();
+  if (!trimmed) return path.posix.basename(rawRelPath);
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)) return trimmed;
+  if (path.isAbsolute(trimmed) || /^[a-zA-Z]:[\\/]/.test(trimmed) || trimmed.startsWith('\\\\')) {
+    const normalized = trimmed.replace(/\\/g, '/');
+    return path.posix.basename(normalized) || path.posix.basename(rawRelPath);
+  }
+  return trimmed;
+}
+
+async function findExistingUnchangedRawSource(
+  resolvedRoot: string,
+  resolvedFile: string,
+  manifest: Awaited<ReturnType<typeof readWikiManifest>>,
+): Promise<string | null> {
+  if (manifest.sources.length === 0) return null;
+  const { sha256 } = await readFileWithHash(resolvedFile);
+  const fileKey = normalizePathForCompare(resolvedFile);
+  const fileBaseLower = path.basename(resolvedFile).toLowerCase();
+  const safeBaseLower = sanitizeRawFileName(path.basename(resolvedFile)).toLowerCase();
+
+  for (const entry of manifest.sources) {
+    if (entry.sha256 !== sha256) continue;
+    const sameOrigin =
+      path.isAbsolute(entry.origin) && normalizePathForCompare(entry.origin) === fileKey;
+    const sameRawBase = path.posix.basename(entry.relPath).toLowerCase() === safeBaseLower;
+    const sameOriginBase =
+      path.isAbsolute(entry.origin) &&
+      path.basename(entry.origin).toLowerCase() === fileBaseLower;
+    if (!sameOrigin && !sameRawBase && !sameOriginBase) continue;
+    try {
+      const absRaw = resolveSafeWikiPath(resolvedRoot, entry.relPath);
+      if (await pathExists(absRaw)) return entry.relPath;
+    } catch {
+      // Ignore malformed manifest entries.
+    }
+  }
+  return null;
+}
+
 export async function estimateWikiIngest(
   input: WikiIngestEstimateInput,
 ): Promise<WikiIngestEstimateResult> {
   const resolvedRoot = path.resolve(input.wiki.rootDir);
-  const [indexBytes, schemaBytes] = await Promise.all([
+  const [indexBytes, schemaBytes, manifest] = await Promise.all([
     safeFileSize(path.join(resolvedRoot, 'index.md')),
     safeFileSize(path.join(resolvedRoot, 'schema.md')),
+    readWikiManifest(resolvedRoot),
   ]);
   const indexTokens = Math.ceil(indexBytes / 3);
   const baseSessionOverhead = Math.max(1200, indexTokens + Math.ceil(schemaBytes / 3) + 1000);
@@ -431,6 +477,27 @@ export async function estimateWikiIngest(
 
       const bytes = stat.size;
       totalBytes += bytes;
+      const existingRawRelPath = await findExistingUnchangedRawSource(
+        resolvedRoot,
+        resolvedFile,
+        manifest,
+      );
+      if (existingRawRelPath) {
+        files.push({
+          filePath: resolvedFile,
+          fileName,
+          bytes,
+          needsBinaryExtraction: false,
+          needsChunking: false,
+          estimatedInputTokens: 0,
+          estimatedOutputTokens: 0,
+          estimatedTotalTokens: 0,
+          unchanged: true,
+          existingRawRelPath,
+        });
+        continue;
+      }
+
       const binaryFormat = detectBinaryExtractionFormat(resolvedFile);
       const needsBinaryExtraction = binaryFormat !== null;
       const unsupportedBinary = needsBinaryExtraction
@@ -494,12 +561,15 @@ export async function estimateWikiIngest(
   );
   const ingestEstimatedTotalTokens = ingestEstimatedInputTokens + ingestEstimatedOutputTokens;
 
-  const organizeRecommended = input.filePaths.length >= ORGANIZE_RECOMMEND_MIN_FILES;
+  const ingestibleCount = filesWithWarnings.filter(
+    (item) => !item.error && !item.unsupportedBinary && !item.unchanged,
+  ).length;
+  const organizeRecommended = ingestibleCount >= ORGANIZE_RECOMMEND_MIN_FILES;
   const organizeEstimatedInputTokens = Math.max(
     3000,
-    indexTokens * 2 + input.filePaths.length * 1200,
+    indexTokens * 2 + ingestibleCount * 1200,
   );
-  const organizeEstimatedOutputTokens = Math.max(1500, input.filePaths.length * 600);
+  const organizeEstimatedOutputTokens = Math.max(1500, ingestibleCount * 600);
   const organizeEstimatedTotalTokens = organizeEstimatedInputTokens + organizeEstimatedOutputTokens;
 
   const includeOrganize = input.runOrganizeAfterBatch ?? organizeRecommended;
@@ -582,8 +652,9 @@ export function buildSingleDocIngestPrompt(input: {
   const schemaPath = path.join(resolvedRoot, 'schema.md');
   const indexPath = path.join(resolvedRoot, 'index.md');
   const rawAbs = resolveSafeWikiPath(resolvedRoot, input.rawRelPath);
+  const displayOrigin = formatSourceDisplayOrigin(input.origin, input.rawRelPath);
   const lines = [
-    `Ingest the single source document \`${input.rawRelPath}\` (origin: ${input.origin}) into the knowledge wiki "${input.wiki.name}".`,
+    `Ingest the single source document \`${input.rawRelPath}\` (source: ${displayOrigin}) into the knowledge wiki "${input.wiki.name}".`,
     `Follow the built-in \`wiki\` Skill (Single-document Ingest contract) and read \`${schemaPath}\` and \`${indexPath}\` first.`,
   ];
 
@@ -609,6 +680,7 @@ export function buildSingleDocIngestPrompt(input: {
     '- Faithfully update or create ONLY the wiki pages under `wiki/` directly affected by this source; avoid broad unrelated restructures.',
     '- Preserve exact numbers, units, calculation bases, conditions, effective dates, commands, and caveats verbatim; never copy secrets.',
     '- Use bare `[[Page Title]]` wikilinks (no paths or `.md` suffixes) and update `index.md` for any new or updated pages.',
+    '- Cite sources by their wiki-local `raw/` path or filename — never record user local filesystem absolute paths outside the wiki.',
     '- Never modify or delete files under `raw/` and never edit `schema.md`. Space records `log.md` and undo snapshots automatically.',
     '- Reply with a concise summary of created/updated pages.',
   );
@@ -876,6 +948,7 @@ export async function runWikiIngest(input: RunWikiIngestInput): Promise<RunWikiI
   const changedPages = new Set<string>();
   const succeededRawPaths: string[] = [];
   let completedFiles = 0;
+  let skippedFiles = 0;
   let failedFiles = 0;
   let totalAddedLines = 0;
   let totalRemovedLines = 0;
@@ -904,6 +977,7 @@ export async function runWikiIngest(input: RunWikiIngestInput): Promise<RunWikiI
       ...(extra.currentFileName ? { currentFileName: extra.currentFileName } : {}),
       ...(extra.currentRawRelPath ? { currentRawRelPath: extra.currentRawRelPath } : {}),
       completedFiles,
+      ...(skippedFiles > 0 ? { skippedFiles } : {}),
       failedFiles,
       pagesChanged: changedPages.size,
       totalAddedLines,
@@ -940,6 +1014,29 @@ export async function runWikiIngest(input: RunWikiIngestInput): Promise<RunWikiI
       continue;
     }
 
+    try {
+      const currentManifest = await readWikiManifest(resolvedRoot);
+      const unchangedRawRel = await findExistingUnchangedRawSource(
+        resolvedRoot,
+        filePath,
+        currentManifest,
+      );
+      if (unchangedRawRel) {
+        skippedFiles += 1;
+        items.push({
+          filePath,
+          fileName,
+          rawRelPath: unchangedRawRel,
+          extractedPaths: [],
+          status: 'skipped',
+          changes: [],
+        });
+        continue;
+      }
+    } catch {
+      // Fall through to normal staging error handling if file cannot be read.
+    }
+
     emit('extracting', i, { currentFileName: fileName });
 
     // Capture baseline BEFORE staging raw/, .wiki/extracted/, and .wiki/manifest.json so
@@ -956,7 +1053,7 @@ export async function runWikiIngest(input: RunWikiIngestInput): Promise<RunWikiI
       const shadow = await extractWikiSourceShadow({
         rootDir: resolvedRoot,
         rawRelPath,
-        origin: filePath,
+        origin: formatSourceDisplayOrigin(filePath, rawRelPath),
         ...(input.signal ? { signal: input.signal } : {}),
         ...(input.extractBinary ? { extractBinary: input.extractBinary } : {}),
       });

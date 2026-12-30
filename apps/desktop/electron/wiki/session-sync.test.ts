@@ -681,8 +681,24 @@ test('Regression: unmounting all wikis on a Coder session clears wiki-mounts via
     assert.ok(session.policy?.prompt?.context?.some((entry) => entry.key === 'custom-rule'));
     const accessAfterMount = JSON.parse(
       await fs.readFile(resolveWikiSessionAccessPath(kodaxHome), 'utf8'),
-    ) as { sessions: Record<string, { allowedRoots: string[] }> };
+    ) as { sessions: Record<string, { allowedRoots: string[]; readOnlyRoots?: string[] }> };
     assert.deepEqual(accessAfterMount.sessions['sess-unmount']?.allowedRoots, [wiki.wiki.rootDir]);
+    assert.equal(accessAfterMount.sessions['sess-unmount']?.readOnlyRoots, undefined);
+
+    // Toggle mount to read-only -> readOnlyRoots must be recorded in wiki-session-access.json
+    await store.setProjectMounts(projectRoot, [{ wikiId: wiki.wiki.id, readOnly: true }]);
+    await coordinator.syncSession({
+      client,
+      sessionId: 'sess-unmount',
+      projectRoot,
+      activeProvider: 'anthropic',
+    });
+    const accessAfterReadOnly = JSON.parse(
+      await fs.readFile(resolveWikiSessionAccessPath(kodaxHome), 'utf8'),
+    ) as { sessions: Record<string, { allowedRoots: string[]; readOnlyRoots?: string[] }> };
+    assert.deepEqual(accessAfterReadOnly.sessions['sess-unmount']?.readOnlyRoots, [
+      wiki.wiki.rootDir,
+    ]);
 
     // Unmount all wikis -> must remove wiki-mounts while keeping custom-rule and interactions
     await store.setProjectMounts(projectRoot, []);

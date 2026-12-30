@@ -12,6 +12,7 @@ import { readWikiLog } from './pages.js';
 import {
   ORGANIZE_RECOMMEND_MIN_FILES,
   WikiProviderDisallowedError,
+  buildSingleDocIngestPrompt,
   checkWikiSourceUpdates,
   estimateWikiIngest,
   runMaintenanceTask,
@@ -465,6 +466,120 @@ test('runWikiIngest preserves existing raw/ versions (Q4) and checkWikiSourceUpd
 
     // Now that v2 matches the current origin hash, checkWikiSourceUpdates returns empty!
     assert.deepEqual(await checkWikiSourceUpdates(wikiRoot, { kodaxHome }), []);
+  });
+});
+
+test('estimateWikiIngest and runWikiIngest skip unchanged duplicate files without creating v2 copies or calling LLM', async () => {
+  await withHarness(async ({ kodaxHome, wikiRoot, docsDir }) => {
+    const fileA = path.join(docsDir, 'budget.csv');
+    const copyDir = path.join(docsDir, 'copy');
+    await fs.mkdir(copyDir, { recursive: true });
+    const fileACopy = path.join(copyDir, 'budget.csv');
+    const fileB = path.join(docsDir, 'new-notes.md');
+    await fs.writeFile(fileA, 'item,amount\ndesign,2900000\n', 'utf8');
+    await fs.writeFile(fileACopy, 'item,amount\ndesign,2900000\n', 'utf8');
+    await fs.writeFile(fileB, '# New Notes\nFresh content.\n', 'utf8');
+
+    const client = new FakeMaintenanceHostClient(async () => ({
+      status: 'completed',
+      usage: { inputTokens: 80, outputTokens: 30, totalTokens: 110 },
+    }));
+
+    // Initial ingest of fileA
+    const first = await runWikiIngest({
+      wiki: { id: 'biz', name: 'Biz Wiki', rootDir: wikiRoot },
+      filePaths: [fileA],
+      provider: 'anthropic',
+      kodaxHome,
+      client,
+      issueLeases: async () => ({ credential: 'c', hostTools: 't' }),
+    });
+    assert.equal(first.items[0]?.status, 'completed');
+    assert.equal(first.items[0]?.rawRelPath, 'raw/budget.csv');
+    const sessionsAfterFirst = client.sessions.size;
+
+    // Re-estimating the same unchanged file (or same-name copy with identical SHA-256) marks it unchanged with 0 tokens
+    const estimate = await estimateWikiIngest({
+      wiki: { id: 'biz', name: 'Biz Wiki', rootDir: wikiRoot },
+      filePaths: [fileA, fileACopy, fileB],
+      kodaxHome,
+    });
+    assert.equal(estimate.files[0]?.unchanged, true);
+    assert.equal(estimate.files[0]?.existingRawRelPath, 'raw/budget.csv');
+    assert.equal(estimate.files[0]?.estimatedTotalTokens, 0);
+    assert.equal(estimate.files[1]?.unchanged, true);
+    assert.equal(estimate.files[1]?.existingRawRelPath, 'raw/budget.csv');
+    assert.equal(estimate.files[1]?.estimatedTotalTokens, 0);
+    assert.equal(estimate.files[2]?.unchanged, undefined);
+    assert.equal(estimate.organizeRecommended, false, 'unchanged files must not trigger Organize recommendation');
+
+    // Re-running ingest on unchanged fileA alone must skip without creating v2 or invoking any Host session
+    const progressEvents: WikiMaintenanceProgressEvent[] = [];
+    const second = await runWikiIngest({
+      wiki: { id: 'biz', name: 'Biz Wiki', rootDir: wikiRoot },
+      filePaths: [fileA],
+      provider: 'anthropic',
+      kodaxHome,
+      client,
+      issueLeases: async () => ({ credential: 'c', hostTools: 't' }),
+      onProgress: (event) => progressEvents.push(event),
+    });
+    assert.equal(second.status, 'done');
+    assert.equal(second.items[0]?.status, 'skipped');
+    assert.equal(second.items[0]?.rawRelPath, 'raw/budget.csv');
+    assert.equal(second.pagesChanged, 0);
+    assert.deepEqual(second.snapshotIds, []);
+    assert.equal(second.usage, undefined);
+    assert.equal(client.sessions.size, sessionsAfterFirst, 'must not open a maintenance session for unchanged file');
+    assert.equal(progressEvents.at(-1)?.skippedFiles, 1);
+
+    // No v2 file created under raw/
+    const rawEntries = await fs.readdir(path.join(wikiRoot, 'raw'));
+    assert.deepEqual(rawEntries, ['budget.csv']);
+
+    // Mixed batch: skips unchanged fileA, ingests only new fileB
+    const mixed = await runWikiIngest({
+      wiki: { id: 'biz', name: 'Biz Wiki', rootDir: wikiRoot },
+      filePaths: [fileA, fileB],
+      provider: 'anthropic',
+      kodaxHome,
+      client,
+      issueLeases: async () => ({ credential: 'c', hostTools: 't' }),
+    });
+    assert.equal(mixed.status, 'done');
+    assert.equal(mixed.items[0]?.status, 'skipped');
+    assert.equal(mixed.items[1]?.status, 'completed');
+    assert.equal(client.sessions.size, sessionsAfterFirst + 1);
+  });
+});
+
+test('buildSingleDocIngestPrompt omits local filesystem absolute origin paths while keeping filenames and URLs', async () => {
+  await withHarness(async ({ wikiRoot }) => {
+    const localPrompt = buildSingleDocIngestPrompt({
+      wiki: { id: 'biz', name: 'Biz Wiki', rootDir: wikiRoot },
+      rawRelPath: 'raw/budget.csv',
+      origin: '/Users/erica/Documents/budget.csv',
+      extractedPaths: [],
+    });
+    assert.doesNotMatch(localPrompt, /\/Users\/erica\/Documents/);
+    assert.match(localPrompt, /budget\.csv/);
+
+    const winPrompt = buildSingleDocIngestPrompt({
+      wiki: { id: 'biz', name: 'Biz Wiki', rootDir: wikiRoot },
+      rawRelPath: 'raw/budget.csv',
+      origin: 'C:\\Users\\erica\\Documents\\budget.csv',
+      extractedPaths: [],
+    });
+    assert.doesNotMatch(winPrompt, /C:\\Users\\erica\\Documents/);
+    assert.match(winPrompt, /budget\.csv/);
+
+    const urlPrompt = buildSingleDocIngestPrompt({
+      wiki: { id: 'biz', name: 'Biz Wiki', rootDir: wikiRoot },
+      rawRelPath: 'raw/spec.md',
+      origin: 'https://example.com/docs/spec.md',
+      extractedPaths: [],
+    });
+    assert.match(urlPrompt, /https:\/\/example\.com\/docs\/spec\.md/);
   });
 });
 

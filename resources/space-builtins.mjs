@@ -86,8 +86,20 @@ const BASH_INLINE_SCRIPT_RUNNERS = new Set([
   'zsh',
 ]);
 
+const MUTATING_FILE_TOOLS = new Set([
+  'write',
+  'edit',
+  'multi_edit',
+  'delete',
+  'insert_after_anchor',
+]);
+
 const CONTROL_FILE_BLOCK_MESSAGE =
   '[Tool Error] Access to KodaX Space wiki registry metadata is not allowed in chat sessions.';
+
+const READ_ONLY_WIKI_BLOCK_MESSAGE =
+  '[Tool Error] Cannot modify a read-only mounted knowledge base or an external original source file referenced by it in this session. ' +
+  'Inform the user that the knowledge base is mounted read-only and suggest switching it to writable in KodaX Space if edits are intended.';
 
 const UNMOUNTED_WIKI_BLOCK_MESSAGE =
   '[Tool Error] Access to unmounted knowledge base is denied for this session. ' +
@@ -482,6 +494,37 @@ function evaluateTargetPath(absTarget, isSearch, boundary) {
   return undefined;
 }
 
+function collectReadOnlyExternalOriginVariants(readOnlyRoots, workspaceVariants, readJson) {
+  const originVariants = [];
+  for (const root of readOnlyRoots) {
+    const manifestPath = path.join(root, '.wiki', 'manifest.json');
+    const manifest = readJson(manifestPath);
+    if (!manifest || !Array.isArray(manifest.sources)) continue;
+    for (const entry of manifest.sources) {
+      if (!entry || typeof entry.origin !== 'string' || !path.isAbsolute(entry.origin)) continue;
+      const variants = normalizedVariants(entry.origin);
+      const insideWorkspace = variants.some((v) =>
+        workspaceVariants.some((ws) => isSameOrInside(v, ws)),
+      );
+      if (!insideWorkspace) originVariants.push(...variants);
+    }
+  }
+  return originVariants;
+}
+
+function evaluateReadOnlyMutationBlock(absTarget, readOnlyWikiVariants, readOnlyOriginVariants) {
+  const candidateVariants = normalizedVariants(absTarget);
+  for (const candidate of candidateVariants) {
+    if (
+      readOnlyWikiVariants.some((roRoot) => isSameOrInside(candidate, roRoot)) ||
+      readOnlyOriginVariants.some((origin) => candidate === origin)
+    ) {
+      return READ_ONLY_WIKI_BLOCK_MESSAGE;
+    }
+  }
+  return undefined;
+}
+
 function createStatCachedJsonReader() {
   const cache = new Map();
   return function readJson(filePath) {
@@ -620,6 +663,28 @@ export function createSpaceWikiToolBeforeGuard(options = {}) {
     for (const absTarget of targetPaths) {
       const blocked = evaluateTargetPath(absTarget, isSearchTool, boundary);
       if (blocked) return blocked;
+    }
+
+    if (MUTATING_FILE_TOOLS.has(event.name) && Array.isArray(sessionEntry.readOnlyRoots)) {
+      const readOnlyRoots = sessionEntry.readOnlyRoots.filter(
+        (item) => typeof item === 'string' && item.trim().length > 0,
+      );
+      if (readOnlyRoots.length > 0) {
+        const readOnlyWikiVariants = readOnlyRoots.flatMap((root) => normalizedVariants(root));
+        const readOnlyOriginVariants = collectReadOnlyExternalOriginVariants(
+          readOnlyRoots,
+          boundary.workspaceVariants,
+          readJson,
+        );
+        for (const absTarget of targetPaths) {
+          const readOnlyBlock = evaluateReadOnlyMutationBlock(
+            absTarget,
+            readOnlyWikiVariants,
+            readOnlyOriginVariants,
+          );
+          if (readOnlyBlock) return readOnlyBlock;
+        }
+      }
     }
 
     return undefined;

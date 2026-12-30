@@ -741,13 +741,13 @@
     {
       "name": "wiki",
       "sourcePath": "first-party-skills/wiki",
-      "revision": "first-party:cae71fb3319f8f31bc6e660ba809dba4fa1590f94362d95fa5cac18f2727424f",
+      "revision": "first-party:6185059f51c2f29ceedab4329cc5b522777d5f7a98a7dffb9a98942e335ea269",
       "patches": [],
       "files": [
         {
           "path": "SKILL.md",
-          "bytes": 8343,
-          "sha256": "e3e4ea890d372739f6198dc324ed781f1ca05cf2a0f79ca66a38c9cb93efad96"
+          "bytes": 8523,
+          "sha256": "7ebd1d80e9e202cd61c15b0e2656c4680513b46b66a2567dc7c222fc990e8712"
         },
         {
           "path": "templates/dossier.md",
