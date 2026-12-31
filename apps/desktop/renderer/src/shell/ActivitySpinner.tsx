@@ -178,11 +178,12 @@ function snapshotFromRuntimeRunState(
   const stopping =
     run.phase === 'cancelling' || (run.stop !== undefined && run.phase !== 'unknown');
   const phaseStatus = resolveRunPhaseStatus(run, stopping, contextCapacity);
-  const isTaskStatus = phaseStatus === undefined && Boolean(activeTodo?.activeForm);
+  const activeTodoLabel = activeTodo?.activeForm?.trim() || undefined;
+  const isTaskStatus = phaseStatus === undefined && activeTodoLabel !== undefined;
   const status =
     phaseStatus ??
-    (activeTodo?.activeForm
-      ? `${activeTodo.activeForm}…`
+    (activeTodoLabel
+      ? `${activeTodoLabel}…`
       : activeTool
         ? `Running ${activeTool.name}…`
         : detail?.assistantDraft
@@ -347,8 +348,12 @@ export function selectActivitySnapshot(
       ...(iteration ? { iter: iteration } : {}),
     };
   }
-  // Positive activity from either observation stays until that exact Run has a terminal fact; an
-  // idle snapshot is only absence and must not clear the other one.
+  // An active (non-queued) Run snapshot outranks a lagging queued-only observation from the other
+  // channel; an idle snapshot is only absence and must not clear the other one.
+  if (runtimeSnapshot?.streaming && !runtimeSnapshot.queuedOnly)
+    return { ...runtimeSnapshot, ...(iteration ? { iter: iteration } : {}) };
+  if (profileSnapshot?.streaming && !profileSnapshot.queuedOnly)
+    return { ...profileSnapshot, ...(iteration ? { iter: iteration } : {}) };
   if (runtimeSnapshot?.streaming)
     return { ...runtimeSnapshot, ...(iteration ? { iter: iteration } : {}) };
   if (profileSnapshot?.streaming)

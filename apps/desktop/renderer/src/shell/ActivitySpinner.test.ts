@@ -670,4 +670,64 @@ test('ActivitySpinner scopes providerRetry to the effective Run and preserves hi
   assert.match(todoSending, /Sending…/);
   assert.match(todoSending, /5s/);
   assert.doesNotMatch(todoSending, /2m00s/);
+
+  // 9. A lagging queued-only runtimeLive does not hide profileSession's active Run and providerRetry.
+  const promotedQueuedRetry = renderCase({
+    sessionId: 'queued-promotion',
+    live: {
+      sessionId: 'queued-promotion',
+      projectionRevision: 2,
+      cursor: { runtimeId: 'rt-1', seq: 2 },
+      transcriptRevision: 't',
+      activeRun: { runId: 'run-prev', sessionId: 'queued-promotion', phase: 'running', startedAt: 1 },
+      queuedRuns: [{ runId: 'run-1', sessionId: 'queued-promotion', phase: 'queued', queuedAt: 5 }],
+      activeTools: [],
+      todos: [],
+      queuedInputs: [],
+      interactions: [],
+    },
+    profileSession: {
+      sessionId: 'queued-promotion',
+      createdAt: 1,
+      surface: 'code',
+      lastTerminalRun: {
+        runId: 'run-prev',
+        sessionId: 'queued-promotion',
+        phase: 'completed',
+        completedAt: 9,
+      },
+      activeRun: {
+        runId: 'run-1',
+        sessionId: 'queued-promotion',
+        phase: 'recovering',
+        startedAt: 10,
+      },
+      queuedRuns: [],
+      lastActivityAt: 20,
+    },
+    activity: retryActivity,
+  });
+  assert.match(promotedQueuedRetry, /Retrying provider \(2\/4\)/);
+  assert.doesNotMatch(promotedQueuedRetry, /Queued/);
+
+  // 10. Whitespace-only todo activeForm falls through to activeTool instead of rendering blank ellipsis.
+  const blankTodoForm = renderCase({
+    sessionId: 'blank-todo-form',
+    live: {
+      sessionId: 'blank-todo-form',
+      projectionRevision: 1,
+      cursor: { runtimeId: 'rt-1', seq: 1 },
+      transcriptRevision: 't',
+      activeRun: { runId: 'run-1', sessionId: 'blank-todo-form', phase: 'running', startedAt: 10 },
+      queuedRuns: [],
+      activeTools: [{ toolCallId: 'c1', name: 'bash', startedAt: 10 }],
+      todos: [{ id: 't1', content: 'Blank', status: 'in_progress', activeForm: '   ' }],
+      queuedInputs: [],
+      interactions: [],
+    },
+    activity: { runId: 'run-1' },
+    liveWorkVisible: false,
+  });
+  assert.match(blankTodoForm, /Running bash/);
+  assert.doesNotMatch(blankTodoForm, />\s+…</);
 });
