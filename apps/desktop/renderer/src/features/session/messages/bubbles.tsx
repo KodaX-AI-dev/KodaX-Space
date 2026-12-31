@@ -774,6 +774,7 @@ export function QueuedUserBubble({
       className="group/message flex flex-col items-start"
       data-testid="queued-user-message-bubble"
       data-status={status}
+      {...(admissionError ? { 'data-admission-error-code': admissionError.code } : {})}
     >
       <div
         className={[

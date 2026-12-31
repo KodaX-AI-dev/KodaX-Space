@@ -477,6 +477,8 @@ function viewMessagesShareProjection(previous: ViewMessage, next: ViewMessage): 
         previous.attachments === next.attachments &&
         previous.queueMode === next.queueMode &&
         previous.status === next.status &&
+        previous.recovery === next.recovery &&
+        previous.withdrawn === next.withdrawn &&
         previous.admissionError?.code === next.admissionError?.code &&
         previous.admissionError?.message === next.admissionError?.message &&
         previous.queueId === next.queueId &&
@@ -535,7 +537,7 @@ function viewMessagesShareProjection(previous: ViewMessage, next: ViewMessage): 
   }
 }
 
-function retainStableViewMessages(
+export function retainStableViewMessages(
   previous: readonly ViewMessage[],
   next: readonly ViewMessage[],
 ): ViewMessage[] {

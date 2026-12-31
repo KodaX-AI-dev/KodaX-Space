@@ -48,6 +48,8 @@ export interface ActivitySnapshot {
   readonly thinkingTokens?: number;
   /** Running tool… 状态时当前 toolId 累积 tool_input_delta partialJson 的估算 token 数。 */
   readonly toolInputTokens?: number;
+  /** True when `status` comes verbatim from an active todo so it never collides with phase tokens. */
+  readonly taskStatus?: boolean;
   /** Runtime's structured, non-model-visible sandbox decision for the active tool. */
   readonly sandbox?: RuntimeSandboxPresentation;
 }
@@ -149,7 +151,7 @@ function snapshotFromRuntimeRunState(
       : undefined;
   const stopping =
     run.phase === 'cancelling' || (run.stop !== undefined && run.phase !== 'unknown');
-  const status = stopping
+  const phaseStatus = stopping
     ? 'Stopping…'
     : run.phase === 'waiting_permission'
       ? 'Waiting for permission…'
@@ -173,18 +175,23 @@ function snapshotFromRuntimeRunState(
                   : 'Run status unknown…'
               : run.requirements?.hostTools === 'waiting_host'
                 ? 'Waiting for Space…'
-                : activeTodo?.activeForm
-                  ? `${activeTodo.activeForm}…`
-                  : activeTool
-                    ? `Running ${activeTool.name}…`
-                    : detail?.assistantDraft
-                      ? 'Writing…'
-                      : detail?.thinkingDraft
-                        ? 'Thinking…'
-                        : 'Working…';
+                : undefined;
+  const taskStatus = phaseStatus === undefined && Boolean(activeTodo?.activeForm);
+  const status =
+    phaseStatus ??
+    (activeTodo?.activeForm
+      ? `${activeTodo.activeForm}…`
+      : activeTool
+        ? `Running ${activeTool.name}…`
+        : detail?.assistantDraft
+          ? 'Writing…'
+          : detail?.thinkingDraft
+            ? 'Thinking…'
+            : 'Working…');
   return {
     streaming: true,
     status,
+    ...(taskStatus ? { taskStatus: true } : {}),
     ...(contextCapacity ? { contextCapacity } : {}),
     startedAt: run.startedAt ?? run.queuedAt ?? Date.now(),
     ...(detail?.iteration?.runId === run.runId
@@ -366,10 +373,10 @@ function mergeProductActivity(
   if (activeRun?.phase !== 'running' && activeRun?.phase !== 'recovering') return baseSnapshot;
   const progress = productStreamingProgress(product?.activity, activeRun.runId);
   if (!progress) return baseSnapshot;
-  const baseKind = activityStatusKind(baseSnapshot.status);
+  const baseKind = baseSnapshot.taskStatus ? 'task' : activityStatusKind(baseSnapshot.status);
   if (product?.activity?.providerRetry) {
     if (baseKind === 'phase' && baseSnapshot.status !== 'Recovering…') return baseSnapshot;
-    return { ...baseSnapshot, ...progress };
+    return { ...baseSnapshot, ...progress, taskStatus: undefined, sandbox: undefined };
   }
   if (activeRun.phase !== 'running' || baseKind === 'phase') return baseSnapshot;
   return {
@@ -559,8 +566,10 @@ export function ActivitySpinner({
         required: formatTokens(snap.contextCapacity.required),
         available: formatTokens(snap.contextCapacity.available),
       })
-    : activityStatusText(snap.status, sendingTooLong, t);
-  const statusKind = activityStatusKind(snap.status);
+    : snap.taskStatus
+      ? snap.status
+      : activityStatusText(snap.status, sendingTooLong, t);
+  const statusKind = snap.taskStatus ? 'task' : activityStatusKind(snap.status);
   const showStatus = !liveWorkVisible || statusKind !== 'work';
 
   const childStr =

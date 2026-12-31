@@ -87,6 +87,12 @@ export function toProductItem(item: HostViewItem): ProductItemFields {
   });
 }
 
+function truncateUtf16Safe(text: string, maxLength: number): string {
+  return text.length <= maxLength
+    ? text
+    : text.slice(0, maxLength).replace(/[\uD800-\uDBFF]$/, '');
+}
+
 export function formatToolProgress(
   tool: NonNullable<HostViewItem['tool']>,
   maxLength = MAX_TOOL_PROGRESS,
@@ -94,16 +100,14 @@ export function formatToolProgress(
   const { progress, progressValue, progressTotal } = tool;
   if (progressValue === undefined) {
     if (progress === undefined) return undefined;
-    return progress.length <= maxLength
-      ? progress
-      : progress.slice(0, maxLength).replace(/[\uD800-\uDBFF]$/, '');
+    return truncateUtf16Safe(progress, maxLength);
   }
   const count =
     progressTotal === undefined ? String(progressValue) : `${progressValue}/${progressTotal}`;
   if (!progress) return count.slice(0, maxLength);
   const suffix = ` (${count})`;
   const prefixBudget = Math.max(0, maxLength - suffix.length);
-  const prefix = progress.slice(0, prefixBudget).replace(/[\uD800-\uDBFF]$/, '');
+  const prefix = truncateUtf16Safe(progress, prefixBudget);
   return (prefix + suffix).slice(0, maxLength);
 }
 
@@ -163,7 +167,7 @@ export function toProductQueue(
         admissionError && known
           ? {
               code: admissionError.code as AdmissionErrorCode,
-              message: admissionError.message.slice(0, MAX_ADMISSION_ERROR_MESSAGE),
+              message: truncateUtf16Safe(admissionError.message, MAX_ADMISSION_ERROR_MESSAGE),
             }
           : undefined,
     });

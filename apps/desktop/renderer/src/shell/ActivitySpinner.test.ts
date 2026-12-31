@@ -567,4 +567,80 @@ test('ActivitySpinner scopes providerRetry to the effective Run and preserves hi
     activity: retryActivity,
   });
   assert.match(scopedRetry, /Retrying provider \(2\/4\)/);
+
+  // 6. A todo whose text looks like "Retrying 1/3" stays verbatim and cannot block real providerRetry.
+  const todoLooksLikeRetry = renderCase({
+    sessionId: 'todo-looks-like-retry',
+    live: {
+      sessionId: 'todo-looks-like-retry',
+      projectionRevision: 1,
+      cursor: { runtimeId: 'rt-1', seq: 1 },
+      transcriptRevision: 't',
+      activeRun: { runId: 'run-1', sessionId: 'todo-looks-like-retry', phase: 'running', startedAt: 10 },
+      queuedRuns: [],
+      activeTools: [],
+      todos: [{ id: 't1', content: 'Retry', status: 'in_progress', activeForm: 'Retrying 1/3' }],
+      queuedInputs: [],
+      interactions: [],
+    },
+    activity: { runId: 'run-1' },
+  });
+  assert.match(todoLooksLikeRetry, /Retrying 1\/3…/);
+  assert.doesNotMatch(todoLooksLikeRetry, /Retrying provider/);
+
+  const realRetryBeatsCollidingTodo = renderCase({
+    sessionId: 'retry-beats-colliding-todo',
+    live: {
+      sessionId: 'retry-beats-colliding-todo',
+      projectionRevision: 1,
+      cursor: { runtimeId: 'rt-1', seq: 1 },
+      transcriptRevision: 't',
+      activeRun: {
+        runId: 'run-1',
+        sessionId: 'retry-beats-colliding-todo',
+        phase: 'running',
+        startedAt: 10,
+      },
+      queuedRuns: [],
+      activeTools: [],
+      todos: [{ id: 't1', content: 'Retry', status: 'in_progress', activeForm: 'Retrying 1/3' }],
+      queuedInputs: [],
+      interactions: [],
+    },
+    activity: retryActivity,
+  });
+  assert.match(realRetryBeatsCollidingTodo, /Retrying provider \(2\/4\)/);
+  assert.doesNotMatch(realRetryBeatsCollidingTodo, /1\/3/);
+
+  // 7. providerRetry clears any stale tool sandbox badge from the active snapshot.
+  const retryClearsSandbox = renderCase({
+    sessionId: 'retry-clears-sandbox',
+    live: {
+      sessionId: 'retry-clears-sandbox',
+      projectionRevision: 1,
+      cursor: { runtimeId: 'rt-1', seq: 1 },
+      transcriptRevision: 't',
+      activeRun: { runId: 'run-1', sessionId: 'retry-clears-sandbox', phase: 'running', startedAt: 10 },
+      queuedRuns: [],
+      activeTools: [
+        {
+          toolCallId: 'c1',
+          name: 'bash',
+          startedAt: 10,
+          sandbox: {
+            version: 1,
+            state: 'applied',
+            backend: 'windows-restricted-user',
+            policyId: 'kodax-workspace-shell-v1',
+          },
+        },
+      ],
+      todos: [],
+      queuedInputs: [],
+      interactions: [],
+    },
+    activity: retryActivity,
+  });
+  assert.match(retryClearsSandbox, /Retrying provider \(2\/4\)/);
+  assert.doesNotMatch(retryClearsSandbox, /Sandboxed/);
 });

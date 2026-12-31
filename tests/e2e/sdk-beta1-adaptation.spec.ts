@@ -388,7 +388,8 @@ test('blocked queued input is visible and taking it back preserves text beyond t
     provider.release('HOLD_QUEUE');
     const takeBack = space.page.getByRole('button', { name: 'Take back message', exact: true });
     await expect(takeBack).toBeVisible({ timeout: 30_000 });
-    await expect(space.page.getByTestId('queued-user-message-bubble')).toContainText(
+    await expect(space.page.getByTestId('queued-user-message-bubble')).toHaveAttribute(
+      'data-admission-error-code',
       'default_skill_unavailable',
     );
     const before = await space.page.evaluate(

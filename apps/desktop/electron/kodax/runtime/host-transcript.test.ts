@@ -290,7 +290,8 @@ test('activity projects rev 13 providerRetry and queue preserves rev 12 ephemera
   assert.equal(retryAtWithoutRetry?.retryAt, undefined);
   assert.equal(retryAtWithoutRetry?.providerRetry, undefined);
 
-  // Oversized admissionError.message is bounded to fit spaceRuntimeQueuedInputSchema (max 512).
+  // Oversized admissionError.message is bounded to fit spaceRuntimeQueuedInputSchema (max 512)
+  // without splitting a UTF-16 surrogate pair at the boundary.
   const longUnknown: string[] = [];
   const longMessageQueue = toProductQueue(
     [
@@ -301,11 +302,19 @@ test('activity projects rev 13 providerRetry and queue preserves rev 12 ephemera
         delivery: 'after_turn',
         admissionError: { code: 'ephemeral_media_unsupported', message: 'm'.repeat(600) },
       },
+      {
+        id: 'i-emoji-msg',
+        text: 'msg',
+        enqueuedAt: 13,
+        delivery: 'after_turn',
+        admissionError: { code: 'ephemeral_media_unsupported', message: `${'x'.repeat(511)}🔥` },
+      },
     ],
     (code) => longUnknown.push(code),
   );
   assert.deepEqual(longUnknown, []);
   assert.equal(longMessageQueue[0]?.admissionError?.message.length, 512);
+  assert.equal(longMessageQueue[1]?.admissionError?.message, 'x'.repeat(511));
 });
 
 test('tool projection formats numeric progress alongside optional progress text', () => {
