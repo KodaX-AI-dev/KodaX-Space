@@ -643,4 +643,31 @@ test('ActivitySpinner scopes providerRetry to the effective Run and preserves hi
   });
   assert.match(retryClearsSandbox, /Retrying provider \(2\/4\)/);
   assert.doesNotMatch(retryClearsSandbox, /Sandboxed/);
+
+  // 8. A todo named "Sending" keeps the Run's own startedAt instead of adopting pendingStartedAt.
+  const now = Date.now();
+  Object.assign(initial, {
+    pendingSendRuntimeBaselineBySession: {
+      'todo-sending': { startedAt: now - 120_000 },
+    },
+  });
+  const todoSending = renderCase({
+    sessionId: 'todo-sending',
+    live: {
+      sessionId: 'todo-sending',
+      projectionRevision: 1,
+      cursor: { runtimeId: 'rt-1', seq: 1 },
+      transcriptRevision: 't',
+      activeRun: { runId: 'run-1', sessionId: 'todo-sending', phase: 'running', startedAt: now - 5_000 },
+      queuedRuns: [],
+      activeTools: [],
+      todos: [{ id: 't1', content: 'Send', status: 'in_progress', activeForm: 'Sending' }],
+      queuedInputs: [],
+      interactions: [],
+    },
+    activity: { runId: 'run-1' },
+  });
+  assert.match(todoSending, /Sending…/);
+  assert.match(todoSending, /5s/);
+  assert.doesNotMatch(todoSending, /2m00s/);
 });

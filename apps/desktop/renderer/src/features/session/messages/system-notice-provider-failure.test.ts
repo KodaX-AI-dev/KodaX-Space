@@ -80,8 +80,8 @@ test('queued ephemeral capability admission errors explain model mismatch instea
     assert.match(mediaMarkup, /vision-capable model|ephemeral images/);
     assert.match(mediaMarkup, /Selected model does not support images\./);
     assert.doesNotMatch(
-      mediaMarkup,
-      /role, method or authorization|>ephemeral_media_unsupported</,
+      mediaMarkup.replace(/<[^>]+>/g, ' '),
+      /role, method or authorization|ephemeral_media_unsupported/,
     );
 
     const contextMarkup = renderToStaticMarkup(
@@ -107,8 +107,8 @@ test('queued ephemeral capability admission errors explain model mismatch instea
     assert.match(contextMarkup, /ephemeral context/);
     assert.match(contextMarkup, /Provider does not accept ephemeral context\./);
     assert.doesNotMatch(
-      contextMarkup,
-      /role, method or authorization|>ephemeral_context_unsupported</,
+      contextMarkup.replace(/<[^>]+>/g, ' '),
+      /role, method or authorization|ephemeral_context_unsupported/,
     );
   });
 });

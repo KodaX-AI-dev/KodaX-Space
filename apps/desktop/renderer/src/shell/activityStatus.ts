@@ -39,13 +39,20 @@ const AGENT_COUNT = /^Waiting for (\d+) agents?…$/;
 const RETRY_STATUS = /^Retrying (\d+)\/(\d+)…$/;
 const TOOL_STATUS = /^(Running|Receiving) (.+)…$/;
 
-export function activityStatusKind(status: string): ActivityStatusKind {
+export function activityStatusKind(status: string, isTaskStatus?: boolean): ActivityStatusKind {
+  if (isTaskStatus) return 'task';
   if (WORK_KEYS[status] || TOOL_STATUS.test(status)) return 'work';
   if (PHASE_KEYS[status] || AGENT_COUNT.test(status) || RETRY_STATUS.test(status)) return 'phase';
   return 'task';
 }
 
-export function activityStatusText(status: string, sendingTooLong: boolean, t: Translate): string {
+export function activityStatusText(
+  status: string,
+  sendingTooLong: boolean,
+  t: Translate,
+  isTaskStatus?: boolean,
+): string {
+  if (isTaskStatus) return status;
   if (sendingTooLong) return t('activity.sendingWaiting');
   const key = WORK_KEYS[status] ?? PHASE_KEYS[status];
   if (key) return t(key);

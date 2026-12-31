@@ -49,7 +49,7 @@ export interface ActivitySnapshot {
   /** Running tool… 状态时当前 toolId 累积 tool_input_delta partialJson 的估算 token 数。 */
   readonly toolInputTokens?: number;
   /** True when `status` comes verbatim from an active todo so it never collides with phase tokens. */
-  readonly taskStatus?: boolean;
+  readonly isTaskStatus?: true;
   /** Runtime's structured, non-model-visible sandbox decision for the active tool. */
   readonly sandbox?: RuntimeSandboxPresentation;
 }
@@ -121,6 +121,32 @@ export function snapshotFromRuntimeProfileSession(
   return snapshotFromRuntimeRunState(session.activeRun, session.queuedRuns);
 }
 
+function resolveRunPhaseStatus(
+  run: NonNullable<RuntimeProfileSession['activeRun']>,
+  stopping: boolean,
+  contextCapacity: ActivitySnapshot['contextCapacity'],
+): string | undefined {
+  if (stopping) return 'Stopping…';
+  if (run.phase === 'waiting_permission') return 'Waiting for permission…';
+  if (run.phase === 'waiting_user_input') return 'Waiting for input…';
+  if (run.phase === 'waiting_agent') {
+    return run.activeSubtaskCount !== undefined
+      ? `Waiting for ${run.activeSubtaskCount} agent${run.activeSubtaskCount === 1 ? '' : 's'}…`
+      : 'Waiting for agents…';
+  }
+  if (run.phase === 'recovering') {
+    if (contextCapacity) return 'Waiting for context capacity…';
+    return run.contextRecovery ? 'Recovering saved progress…' : 'Recovering…';
+  }
+  if (run.phase === 'unknown') {
+    if (run.lifecycleError?.code === 'actor_settlement_not_persisted') {
+      return 'Stopping and repairing run state…';
+    }
+    return run.stop?.state === 'unknown' ? 'Stop status unknown…' : 'Run status unknown…';
+  }
+  return run.requirements?.hostTools === 'waiting_host' ? 'Waiting for Space…' : undefined;
+}
+
 function snapshotFromRuntimeRunState(
   run: RuntimeProfileSession['activeRun'],
   queuedRuns: RuntimeProfileSession['queuedRuns'],
@@ -151,32 +177,8 @@ function snapshotFromRuntimeRunState(
       : undefined;
   const stopping =
     run.phase === 'cancelling' || (run.stop !== undefined && run.phase !== 'unknown');
-  const phaseStatus = stopping
-    ? 'Stopping…'
-    : run.phase === 'waiting_permission'
-      ? 'Waiting for permission…'
-      : run.phase === 'waiting_user_input'
-        ? 'Waiting for input…'
-        : run.phase === 'waiting_agent'
-          ? run.activeSubtaskCount !== undefined
-            ? `Waiting for ${run.activeSubtaskCount} agent${run.activeSubtaskCount === 1 ? '' : 's'}…`
-            : 'Waiting for agents…'
-          : run.phase === 'recovering'
-            ? contextCapacity
-              ? 'Waiting for context capacity…'
-              : run.contextRecovery
-                ? 'Recovering saved progress…'
-                : 'Recovering…'
-            : run.phase === 'unknown'
-              ? run.lifecycleError?.code === 'actor_settlement_not_persisted'
-                ? 'Stopping and repairing run state…'
-                : run.stop?.state === 'unknown'
-                  ? 'Stop status unknown…'
-                  : 'Run status unknown…'
-              : run.requirements?.hostTools === 'waiting_host'
-                ? 'Waiting for Space…'
-                : undefined;
-  const taskStatus = phaseStatus === undefined && Boolean(activeTodo?.activeForm);
+  const phaseStatus = resolveRunPhaseStatus(run, stopping, contextCapacity);
+  const isTaskStatus = phaseStatus === undefined && Boolean(activeTodo?.activeForm);
   const status =
     phaseStatus ??
     (activeTodo?.activeForm
@@ -191,7 +193,7 @@ function snapshotFromRuntimeRunState(
   return {
     streaming: true,
     status,
-    ...(taskStatus ? { taskStatus: true } : {}),
+    ...(isTaskStatus ? { isTaskStatus: true as const } : {}),
     ...(contextCapacity ? { contextCapacity } : {}),
     startedAt: run.startedAt ?? run.queuedAt ?? Date.now(),
     ...(detail?.iteration?.runId === run.runId
@@ -373,10 +375,10 @@ function mergeProductActivity(
   if (activeRun?.phase !== 'running' && activeRun?.phase !== 'recovering') return baseSnapshot;
   const progress = productStreamingProgress(product?.activity, activeRun.runId);
   if (!progress) return baseSnapshot;
-  const baseKind = baseSnapshot.taskStatus ? 'task' : activityStatusKind(baseSnapshot.status);
+  const baseKind = activityStatusKind(baseSnapshot.status, baseSnapshot.isTaskStatus);
   if (product?.activity?.providerRetry) {
     if (baseKind === 'phase' && baseSnapshot.status !== 'Recovering…') return baseSnapshot;
-    return { ...baseSnapshot, ...progress, taskStatus: undefined, sandbox: undefined };
+    return { ...baseSnapshot, ...progress, isTaskStatus: undefined, sandbox: undefined };
   }
   if (activeRun.phase !== 'running' || baseKind === 'phase') return baseSnapshot;
   return {
@@ -545,8 +547,8 @@ export function ActivitySpinner({
 
   // Pending snapshots are recomputed on every timer tick. Measure from the send action so the
   // elapsed label survives rerenders and Session switches, and a retry starts its own clock.
-  const startedAt =
-    snap.status === 'Sending…' ? (pendingStartedAt ?? snap.startedAt) : snap.startedAt;
+  const isSendingPhase = !snap.isTaskStatus && snap.status === 'Sending…';
+  const startedAt = isSendingPhase ? (pendingStartedAt ?? snap.startedAt) : snap.startedAt;
   const elapsedSec =
     startedAt !== null ? Math.max(0, Math.round((Date.now() - startedAt) / 1000)) : 0;
   const elapsedStr = elapsedSec > 0 ? formatElapsed(elapsedSec) : '';
@@ -560,16 +562,14 @@ export function ActivitySpinner({
   const tokenStr = liveEstimate !== undefined ? `~${formatTokens(liveEstimate)} tokens` : '';
 
   // Pending includes local history reads and initialization before the model is contacted.
-  const sendingTooLong = snap.status === 'Sending…' && elapsedSec >= 2;
+  const sendingTooLong = isSendingPhase && elapsedSec >= 2;
   const statusBase = snap.contextCapacity
     ? t('activity.contextCapacity', {
         required: formatTokens(snap.contextCapacity.required),
         available: formatTokens(snap.contextCapacity.available),
       })
-    : snap.taskStatus
-      ? snap.status
-      : activityStatusText(snap.status, sendingTooLong, t);
-  const statusKind = snap.taskStatus ? 'task' : activityStatusKind(snap.status);
+    : activityStatusText(snap.status, sendingTooLong, t, snap.isTaskStatus);
+  const statusKind = activityStatusKind(snap.status, snap.isTaskStatus);
   const showStatus = !liveWorkVisible || statusKind !== 'work';
 
   const childStr =
