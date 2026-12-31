@@ -2,6 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createElement, type ComponentType, type PropsWithChildren } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import type {
+  SessionProductView,
+  SpaceRuntimeProfileProjectionT,
+  SpaceSessionLiveProjectionT,
+} from '@kodax-space/space-ipc-schema';
 import { I18nProvider } from '../i18n/I18nProvider.js';
 import { replaceProductSessionView, resetProductSessionViews } from '../store/productSessionView.js';
 import { useAppStore } from '../store/appStore.js';
@@ -363,9 +368,9 @@ test('ActivitySpinner scopes providerRetry to the effective Run and preserves hi
 
   const renderCase = (options: {
     readonly sessionId: string;
-    readonly live?: Record<string, unknown>;
-    readonly profileSession?: Record<string, unknown>;
-    readonly activity: Record<string, unknown>;
+    readonly live?: SpaceSessionLiveProjectionT;
+    readonly profileSession?: SpaceRuntimeProfileProjectionT['sessions'][number];
+    readonly activity: SessionProductView['activity'];
     readonly liveWorkVisible?: boolean;
   }): string => {
     resetProductSessionViews(options.sessionId);
@@ -374,7 +379,7 @@ test('ActivitySpinner scopes providerRetry to the effective Run and preserves hi
       runtimeId: 'rt-1',
       epoch: 'ep-1',
       revision: 1,
-      activity: options.activity as never,
+      activity: options.activity,
       items: [],
     });
     Object.assign(initial, {
@@ -404,7 +409,6 @@ test('ActivitySpinner scopes providerRetry to the effective Run and preserves hi
     );
   };
 
-  // 1. providerRetry outranks an active todo while running.
   const retryOverTodo = renderCase({
     sessionId: 'retry-todo',
     live: {
@@ -424,7 +428,6 @@ test('ActivitySpinner scopes providerRetry to the effective Run and preserves hi
   assert.match(retryOverTodo, /Retrying provider \(2\/4\)/);
   assert.doesNotMatch(retryOverTodo, /Building module/);
 
-  // 2. recovering + contextRecovery + stale streaming keeps Recovering saved progress (never Thinking).
   const keepContextRecovery = renderCase({
     sessionId: 'recover-ctx',
     live: {
@@ -437,7 +440,7 @@ test('ActivitySpinner scopes providerRetry to the effective Run and preserves hi
         sessionId: 'recover-ctx',
         phase: 'recovering',
         startedAt: 10,
-        contextRecovery: { attempt: 1 },
+        contextRecovery: { waitingSince: 10 },
       },
       queuedRuns: [],
       activeTools: [],
@@ -460,7 +463,6 @@ test('ActivitySpinner scopes providerRetry to the effective Run and preserves hi
   assert.match(keepContextRecovery, /Recovering saved progress/);
   assert.doesNotMatch(keepContextRecovery, /Thinking/);
 
-  // 3. recovering + contextCapacity + stale streaming keeps Waiting for context capacity.
   const keepCapacity = renderCase({
     sessionId: 'recover-cap',
     live: {
@@ -473,7 +475,7 @@ test('ActivitySpinner scopes providerRetry to the effective Run and preserves hi
         sessionId: 'recover-cap',
         phase: 'recovering',
         startedAt: 10,
-        contextRecovery: { requiredTokens: 200_000, availableTokens: 128_000 },
+        contextRecovery: { waitingSince: 10, requiredTokens: 200_000, availableTokens: 128_000 },
       },
       queuedRuns: [],
       activeTools: [],
@@ -494,7 +496,6 @@ test('ActivitySpinner scopes providerRetry to the effective Run and preserves hi
   });
   assert.match(keepCapacity, /Waiting for context capacity/);
 
-  // 4. Stopping and compacting outrank providerRetry.
   const keepStopping = renderCase({
     sessionId: 'retry-stop',
     live: {
@@ -507,7 +508,7 @@ test('ActivitySpinner scopes providerRetry to the effective Run and preserves hi
         sessionId: 'retry-stop',
         phase: 'recovering',
         startedAt: 10,
-        stop: { state: 'requested', requestedAt: 20 },
+        stop: { state: 'confirmed', reason: 'user', outcome: 'cancelled', requestedAt: 20 },
       },
       queuedRuns: [],
       activeTools: [],
@@ -541,7 +542,6 @@ test('ActivitySpinner scopes providerRetry to the effective Run and preserves hi
   assert.match(keepCompacting, /Compacting context/);
   assert.doesNotMatch(keepCompacting, /Retrying provider/);
 
-  // 5. Stale runtimeLive (old runtimeId) does not hide profileSession's active providerRetry.
   const scopedRetry = renderCase({
     sessionId: 'retry-scoped',
     live: {
@@ -568,7 +568,6 @@ test('ActivitySpinner scopes providerRetry to the effective Run and preserves hi
   });
   assert.match(scopedRetry, /Retrying provider \(2\/4\)/);
 
-  // 6. A todo whose text looks like "Retrying 1/3" stays verbatim and cannot block real providerRetry.
   const todoLooksLikeRetry = renderCase({
     sessionId: 'todo-looks-like-retry',
     live: {
@@ -612,7 +611,6 @@ test('ActivitySpinner scopes providerRetry to the effective Run and preserves hi
   assert.match(realRetryBeatsCollidingTodo, /Retrying provider \(2\/4\)/);
   assert.doesNotMatch(realRetryBeatsCollidingTodo, /1\/3/);
 
-  // 7. providerRetry clears any stale tool sandbox badge from the active snapshot.
   const retryClearsSandbox = renderCase({
     sessionId: 'retry-clears-sandbox',
     live: {
@@ -644,7 +642,6 @@ test('ActivitySpinner scopes providerRetry to the effective Run and preserves hi
   assert.match(retryClearsSandbox, /Retrying provider \(2\/4\)/);
   assert.doesNotMatch(retryClearsSandbox, /Sandboxed/);
 
-  // 8. A todo named "Sending" keeps the Run's own startedAt instead of adopting pendingStartedAt.
   const now = Date.now();
   Object.assign(initial, {
     pendingSendRuntimeBaselineBySession: {
@@ -671,7 +668,6 @@ test('ActivitySpinner scopes providerRetry to the effective Run and preserves hi
   assert.match(todoSending, /5s/);
   assert.doesNotMatch(todoSending, /2m00s/);
 
-  // 9. A lagging queued-only runtimeLive does not hide profileSession's active Run and providerRetry.
   const promotedQueuedRetry = renderCase({
     sessionId: 'queued-promotion',
     live: {
@@ -710,7 +706,6 @@ test('ActivitySpinner scopes providerRetry to the effective Run and preserves hi
   assert.match(promotedQueuedRetry, /Retrying provider \(2\/4\)/);
   assert.doesNotMatch(promotedQueuedRetry, /Queued/);
 
-  // 10. Whitespace-only todo activeForm falls through to activeTool instead of rendering blank ellipsis.
   const blankTodoForm = renderCase({
     sessionId: 'blank-todo-form',
     live: {

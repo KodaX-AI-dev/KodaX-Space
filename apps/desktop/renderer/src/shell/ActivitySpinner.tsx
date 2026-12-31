@@ -15,6 +15,7 @@ import { productStreamingProgress } from './productStreaming.js';
 
 import { useEffect, useState, type JSX as ReactJSX } from 'react';
 import type {
+  SessionProductView,
   SpaceRuntimeBackgroundShellT,
   SpaceRuntimeProfileProjectionT,
   SpaceRuntimeRunPhaseT,
@@ -372,7 +373,7 @@ export function selectActivitySnapshot(
 function mergeProductActivity(
   baseSnapshot: ActivitySnapshot,
   activeRun: RuntimeProfileSession['activeRun'],
-  product: { readonly runtimeId?: string; readonly activity?: Parameters<typeof productStreamingProgress>[0] } | undefined,
+  product: SessionProductView | undefined,
   scope: { readonly currentRuntimeId?: string; readonly authoritative: boolean },
 ): ActivitySnapshot {
   if (!scope.authoritative || baseSnapshot.compacting) return baseSnapshot;
@@ -464,19 +465,17 @@ export function ActivitySpinner({
     runtimeConnectionAuthoritative,
     currentRuntimeId,
   );
-  const baseSnapshot = selectActivitySnapshot(
-    runtimeLive,
-    pending,
-    runtimeProfileSession,
-    runtimeConnectionAuthoritative,
-    runtimeProfileCursor,
-    { currentRuntimeId },
-  );
   const scopedSources = scopeRuntimeActivitySources(
     runtimeLive,
     runtimeProfileSession,
     runtimeProfileCursor,
     { currentRuntimeId },
+  );
+  const baseSnapshot = selectActivitySnapshot(
+    scopedSources.projection,
+    pending,
+    scopedSources.profileSession,
+    runtimeConnectionAuthoritative,
   );
   const activeRun = selectEffectiveRuntimeActiveRun(
     scopedSources.projection,

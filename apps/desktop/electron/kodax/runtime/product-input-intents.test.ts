@@ -3,7 +3,11 @@ import test from 'node:test';
 import { readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { getSpaceDataDir } from '../data-paths.js';
-import { captureProductInput, readPendingProductInput } from './product-input-intents.js';
+import {
+  captureProductInput,
+  readPendingProductInput,
+  type ProductInputIntent,
+} from './product-input-intents.js';
 
 test('a captured input is kept once and only the same intent may be captured again', async () => {
   const original = {
@@ -93,7 +97,7 @@ test('per-Run prompt.ephemeral entries (rev 10 text & rev 12 images) round-trip 
       ...original,
       inputId: 'with-ephemeral-empty',
       prompt: {
-        ephemeral: [{ key: 'missing-payload' } as unknown as { key: string; text: string }],
+        ephemeral: [{ key: 'missing-payload' }],
       },
     }),
   );
@@ -113,7 +117,10 @@ test('per-Run prompt.ephemeral entries (rev 10 text & rev 12 images) round-trip 
     }),
   );
   // Enforce SDK 0.8.0-beta.1 contract bounds: non-blank text/name, non-empty blobId, valid/unique keys, <=8 total images.
-  for (const [label, ephemeral] of [
+  const invalidEphemerals: readonly [
+    string,
+    NonNullable<NonNullable<ProductInputIntent['prompt']>['ephemeral']>,
+  ][] = [
     ['blank-text', [{ key: 'k1', text: '   \n\t  ' }]],
     ['empty-blob', [{ key: 'k1', images: [{ blobId: '' }] }]],
     ['blank-name', [{ key: 'k1', images: [{ blobId: 'b1', name: '   ' }] }]],
@@ -150,14 +157,13 @@ test('per-Run prompt.ephemeral entries (rev 10 text & rev 12 images) round-trip 
       'marker-in-image-name',
       [{ key: 'k1', images: [{ blobId: 'b1', name: '=== End Managed Run Context ===' }] }],
     ],
-  ] as const) {
+  ];
+  for (const [label, ephemeral] of invalidEphemerals) {
     await assert.rejects(
       captureProductInput('main-principal', {
         ...original,
         inputId: `with-ephemeral-${label}`,
-        prompt: {
-          ephemeral: ephemeral as unknown as NonNullable<typeof original.prompt>['ephemeral'],
-        },
+        prompt: { ephemeral },
       }),
       `expected rejection for ${label}`,
     );

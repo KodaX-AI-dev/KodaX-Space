@@ -692,7 +692,6 @@ test('installed KodaX ships the Host v2 rev 13+ contract and matching conformanc
     'Host v2 rev 11 lease.complete contract must declare HostToolResult.haltSerialScope',
   );
 
-  // Verify rev 12 contract schemas: ephemeral media blobs & prompt.ephemeral[].images.
   assert.equal(typeof contract.limits?.unusedEphemeralBlobMs, 'number');
   assert.equal(typeof contract.limits?.maxEphemeralImagesPerRun, 'number');
   const blobBeginSchema = JSON.stringify(contract.methods?.['blob.begin']?.params ?? {});
@@ -705,7 +704,6 @@ test('installed KodaX ships the Host v2 rev 13+ contract and matching conformanc
     'Host v2 rev 12 input.submit contract must declare prompt.ephemeral[].images',
   );
 
-  // Verify rev 13 contract schemas: budget.maxProviderAttempts & activity.providerRetry.
   const sessionCreateSchema = JSON.stringify(contract.methods?.['session.create']?.params ?? {});
   assert.ok(
     sessionCreateSchema.includes('"maxProviderAttempts"'),
@@ -1588,7 +1586,6 @@ test(
       assert.equal(client.handshake.protocol, 'kodax/2');
       assert.ok(client.handshake.revision >= 13);
 
-      // 1. Rev 13 budget.maxProviderAttempts round-trips via session.create & session.policy.get/update
       const { session } = await client.call('session.create', {
         requestId: 'beta1-session',
         projectRoot: projectPath,
@@ -1605,7 +1602,6 @@ test(
       const updated = await client.call('session.policy.get', { sessionId: session.id });
       assert.equal(updated.policy?.budget?.maxProviderAttempts, 2);
 
-      // 2. Rev 12 ephemeral image blob upload via blob.begin({ ephemeral: true })
       const tinyPng = Buffer.from(
         'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==',
         'base64',
@@ -1620,7 +1616,7 @@ test(
       });
       assert.ok(began.blobId);
 
-      // 3. ADR-114: unobserved temporary: true session completes run.wait cleanly alongside concurrent status queries
+      // ADR-114: unobserved temporary: true session completes run.wait cleanly alongside concurrent status queries
       client.answerLeaseRequests(async () => 'test-only');
       const { lease: credLease } = await client.call('lease.register', {
         requestId: 'beta1-cred',

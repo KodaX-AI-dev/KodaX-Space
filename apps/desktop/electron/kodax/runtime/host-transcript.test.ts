@@ -281,7 +281,6 @@ test('activity projects rev 13 providerRetry and queue preserves rev 12 ephemera
   assert.equal(projected[0]?.admissionError?.code, 'ephemeral_media_unsupported');
   assert.equal(projected[1]?.admissionError?.code, 'ephemeral_context_unsupported');
 
-  // retryAt without a valid providerRetry is not projected alongside unrelated streaming state.
   const retryAtWithoutRetry = toProductActivity({
     runId: 'r',
     retryAt: 1_700_000_002_000,

@@ -50,7 +50,7 @@ const inputSchema = z
             z
               .object({
                 key: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/),
-                text: z.string().max(16_000).regex(/\S/).optional(),
+                text: z.string().max(MAX_EPHEMERAL_TEXT_TOTAL).regex(/\S/).optional(),
                 images: z
                   .array(
                     z
@@ -61,7 +61,7 @@ const inputSchema = z
                       .strict(),
                   )
                   .min(1)
-                  .max(8)
+                  .max(MAX_EPHEMERAL_IMAGES_TOTAL)
                   .optional(),
               })
               .strict()
