@@ -1,6 +1,6 @@
 # KodaX Space 运行与开发指南
 
-> 2026-12-29 · [Space 0.2.0-alpha.8](releases/v0.2.0-alpha.8-release-readiness.md) 使用 KodaX 0.8.0-alpha.6 (kodax/2 revision 11)。在侧栏输入关键词，按 Ctrl/Cmd+P 带入全局搜索。选择「消息正文」跨项目查找，按 Ctrl/Cmd+F 在当前会话中继续搜索。
+> 2026-12-31 · [Space 0.2.0-beta.1](releases/v0.2.0-beta.1-release-readiness.md) 使用 KodaX 0.8.0-beta.1 (kodax/2 revision 13)。四个 workspace 与锁文件统一为 `0.2.0-beta.1`，精确锁定 Registry `@kodax-ai/kodax@0.8.0-beta.1`；开发、测试、打包与发布门禁命令保持不变。
 
 > 2026-12-23 预发布准备：版本基线更新为 Space `0.2.0-alpha.4`（跳过 `0.2.0-alpha.3` 以对齐 KodaX `0.8.0-alpha.4`），锁定 npm Registry `@kodax-ai/kodax@0.8.0-alpha.4`（`kodax/2` revision 11，五平台原生组件，`sha512-IKCPWE3K/z4C6ULw7A88qhSx5x0WjhtbgooEVs7w5MZ0e75lIKxCyziKJSFTQ7Jt8BoKQcO5oonJOlfT57554g==`）：Root、Desktop、两个 package 与 `package-lock.json` 统一为 `0.2.0-alpha.4`。tag `v0.2.0-alpha.4` 带预发布后缀（GitHub Release `prerelease=true`），最新正式版仍为 `v0.1.47`（KodaX `0.7.97`）。打包流程新增 `scripts/consolidate-unpacked-deps.mjs`（在 `scripts/after-pack.cjs` 中自动执行，由 `scripts/test/consolidate-unpacked-deps.test.mjs` 回归校验），将 real-Node 与 ASRT 纯 JS 解包依赖合并为单文件 bundle 并关闭 `asar.smartUnpack`；开发、测试与发布验证命令保持不变。发布门见 [0.2.0-alpha.4 发布记录](releases/v0.2.0-alpha.4-release-readiness.md)；下方 `0.2.0-alpha.2` 及更早记录保留原语境。
 

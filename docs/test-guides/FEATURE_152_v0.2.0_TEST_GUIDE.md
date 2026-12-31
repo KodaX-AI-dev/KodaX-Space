@@ -5,8 +5,14 @@
 ## 前置条件
 
 - 使用隔离测试数据根（`KODAX_HOME=<临时目录>` 或设置 → 常规 → 数据位置），避免影响日常真实会话。
-- 验证 Space 0.2.0-alpha.8 时使用锁文件中的 `@kodax-ai/kodax@0.8.0-alpha.6`（kodax/2 revision 11）。下方历史记录保留当时的版本。
+- 验证 Space 0.2.0-beta.1 时使用锁文件中的 `@kodax-ai/kodax@0.8.0-beta.1`（kodax/2 revision 13）。下方历史记录保留当时的版本。
 - 至少配置 1 个可用 Provider；如需测外部 Agent 场景，准备至少 1 个本地或配置好的外部 Agent。
+
+## SDK 0.8.0-beta.1 与 rev 12/13 回归（0.2.0-beta.1）
+
+1. 在瞬态 Provider 重试场景下，确认对话底部 Spinner 实时显示「正在重试模型请求（X/Y）…」且不被滞后的排队状态或活跃待办文本（如 `Sending` / 空白标签）遮挡。
+2. 确认携带不可用瞬态图片或瞬态上下文的排队输入显示明确的中英文准入拒绝提示，且含 emoji / 代理对的长排队消息截断不乱码。
+3. 自动化回归运行 `node --test --import tsx apps/desktop/electron/test/kodax-runtime-compat.test.ts apps/desktop/renderer/src/shell/ActivitySpinner.test.ts apps/desktop/electron/kodax/runtime/product-input-intents.test.ts apps/desktop/electron/kodax/runtime/host-transcript.test.ts`。
 
 ## 侧栏筛选和跨项目搜索（0.2.0-alpha.8）
 

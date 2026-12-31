@@ -4,7 +4,7 @@
   <img src="../resources/icon.png" alt="KodaX Space 应用图标" width="96">
 </p>
 
-> 本手册适用于 [Space 0.2.0-alpha.8](releases/v0.2.0-alpha.8-release-readiness.md)，使用 KodaX 0.8.0-alpha.6（kodax/2 revision 11）。应用内可用 space_manual 查询操作步骤，用 kodax_manual 查询 SDK 和 CLI 机制。下方旧版说明保留当时的操作背景。
+> 本手册适用于 [Space 0.2.0-beta.1](releases/v0.2.0-beta.1-release-readiness.md)，使用 KodaX 0.8.0-beta.1（kodax/2 revision 13）。应用内可用 space_manual 查询操作步骤，用 kodax_manual 查询 SDK 和 CLI 机制。下方旧版说明保留当时的操作背景。
 
 > 2026-12-22 预发布基线：**Space `0.2.0-alpha.2` / Registry SDK `@kodax-ai/kodax@0.8.0-alpha.3`（`kodax/2` revision 10）**。本版原样携带 `0.2.0-alpha.1`，只修复其后的五处问题，界面、快捷键与操作步骤均无变化，正文不改动；修复让正文已有的描述在边界情况下同样成立：Runtime 连接被替换后，已应答的权限弹窗与提问不会重新出现；向下读取中间消息时阅读位置保持不动、不会跳到最新消息，读完后仍停在原处；只有读者自己到达最新消息才恢复跟随。详见 [0.2.0-alpha.2 发布记录](releases/v0.2.0-alpha.2-release-readiness.md)。
 
@@ -782,15 +782,15 @@ Runtime owner。KodaX 0.7.97-rc.7 起，A2A 服务不再决定 Host 能否启动
 
 在 Coder 打开知识库管理页时，对话输入框会隐藏，草稿会保留。请先将知识库挂载到目标项目，再关闭管理页，在该项目的对话中提问。
 
-Space 会话的内置文件与搜索工具会检查挂载状态和服务商白名单。解除挂载后，已引用的内容仍可能留在历史消息中。需要清空上下文时请新建会话。Shell 命令受系统沙箱和权限设置约束，详见 [ADR-016](ADR/ADR-016-wiki-mount-read-isolation.md)。
+Space 会话的内置文件、搜索、代码分析与常规 Shell 命令都会在 `tool:before` 检查挂载状态、只读锁定和服务商白名单：未挂载或当前服务商无权访问的知识库禁止读取；只读挂载的知识库同时禁止修改库内文件及其外部原始源文件（不影响项目工作区和可写知识库）。解除挂载后，已引用的内容仍可能留在历史消息中。需要清空上下文时请新建会话。对抗性混淆命令另受系统沙箱和权限设置约束，详见 [ADR-016](ADR/ADR-016-wiki-mount-read-isolation.md)。
 
 当前服务商配置了快速档时，入库对话框允许勾选快速档，默认关闭。语义 Lint 默认开启快速档，可在执行前取消勾选。开关不可用时，请先在「模型与服务商」中保存快速档模型。
 
 点击左侧栏 **知识库** 可打开全覆盖知识库工作面，面向本地纯 Markdown 知识库（标准目录含 `raw/`、`wiki/`、`index.md`、`log.md`、`schema.md` 与 `.wiki/`）：
 
 - **模板创建与已有目录接入**：提供 `general`、`project`、`research`、`dossier` 四套预设模板，也可直接导入已有目录或 Obsidian 仓库。
-- **内联项目选择与多知识库挂载**：工作面内可直接切换当前项目，每张挂载卡明确标注所属项目；支持每个挂载项独立开启**只读锁定**（底层走 Host `readOnlyRoots` 保护）与知识库级 Provider 白名单；项目外 Markdown 文档自带 `[[wikilink]]` 跳转查看器。
-- **入库、Organize、双层 Lint 与一键撤销**：支持界面直接入库资料（PDF/Office 等二进制资料隔离提取至 `.wiki/extracted/`）、轮换临时维护会话与批量 Organize、确定性 + LLM 语义双层 Lint 与按项修复，以及每次维护运行前后的快照 Diff 与一键撤销。旧版 `partner-kb.json` 会无损迁移。
+- **内联项目选择与多知识库挂载**：工作面内可直接切换当前项目，每张挂载卡明确标注所属项目；支持每个挂载项独立开启**只读锁定**（底层走 Host `readOnlyRoots` 与工具钩子双重保护，覆盖只读知识库及其外部原始源文件）与知识库级 Provider 白名单；项目外 Markdown 文档自带 `[[wikilink]]` 跳转查看器。
+- **入库、Organize、双层 Lint 与一键撤销**：支持界面直接入库资料（PDF/Office 等二进制资料隔离提取至 `.wiki/extracted/`；入库前通过 SHA-256 比对 `.wiki/manifest.json`，未变化的已入库源文件标注「未变化」并零 Token 自动跳过，且入库提示词与提取影子不暴露本机绝对源路径）、轮换临时维护会话与批量 Organize、确定性 + LLM 语义双层 Lint 与按项修复，以及每次维护运行前后的快照 Diff 与一键撤销。旧版 `partner-kb.json` 会无损迁移。
 
 ### Space UI 快捷操作扩展（`.space-extension`）
 

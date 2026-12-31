@@ -14,6 +14,27 @@ KodaX-Space is the Electron desktop client for the [KodaX SDK](https://github.co
 
 ## [Unreleased]
 
+## [0.2.0-beta.1] - 2026-12-31
+
+Space aligns all workspaces to `0.2.0-beta.1` and upgrades to `@kodax-ai/kodax@0.8.0-beta.1` (`kodax/2` revision 13). [v0.1.47](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.47) remains the stable release.
+
+### Added
+
+- Upgraded to published npm Registry `@kodax-ai/kodax@0.8.0-beta.1` (`kodax/2` revision 13), inheriting ADR-114 single async `run-status-index.json` locking and independent cleanup for `temporary: true` sessions, Codex CLI 0.179.0 bridging, embedded prompt tool-surface trimming, and ephemeral image compaction exit fixes.
+- Display live provider retry progress (`activity.providerRetry` / `retryAt`) in the conversation activity spinner during transient provider retries.
+- Align `kodax/2` rev 12/13 ephemeral media and context admission contracts (`prompt.ephemeral[].images` recovery validation plus localized `ephemeral_media_unsupported` and `ephemeral_context_unsupported` notices).
+- Detect unchanged, already-ingested LLM Wiki source files via SHA-256 against `.wiki/manifest.json`, showing an **Unchanged** badge and skipping duplicate `raw/` copies and LLM runs with zero token spend.
+
+### Fixed
+
+- Guard `bash` probes (shell stages, redirections, environment variables, `cd` chains, glob prefixes, and inline scripts) and remaining path/code-analysis tools in `tool:before` to enforce per-session LLM Wiki mount isolation without affecting normal workspace commands or CLI sessions.
+- Enforce per-session read-only protection on mounted wikis and their external manifest origin files (leaving project workspace files and writable wikis unaffected), and omit local filesystem absolute origin paths from Wiki ingest prompts and extracted sidecar headers.
+- Fix activity spinner and queue projection edge cases: preserve active Run and provider retry status over lagging queued-only live snapshots, avoid `Sending` active-todo collisions and blank whitespace todo labels, and prevent UTF-16 surrogate pair splitting during queue truncation.
+
+### Documentation
+
+- See the [release notes](https://github.com/KodaX-AI-dev/KodaX-Space/blob/v0.2.0-beta.1/docs/releases/v0.2.0-beta.1-release-readiness.md) and [中文用户手册](https://github.com/KodaX-AI-dev/KodaX-Space/blob/v0.2.0-beta.1/docs/USER_MANUAL.zh-CN.md). Updated `space_manual` (`runtime-host` and `wiki` topics) alongside the bundled SDK's refreshed `kodax_manual`.
+
 ## [0.2.0-alpha.8] - 2026-12-29
 
 Space uses `@kodax-ai/kodax@0.8.0-alpha.6` (`kodax/2` revision 11). [v0.1.47](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.47) remains the stable release.

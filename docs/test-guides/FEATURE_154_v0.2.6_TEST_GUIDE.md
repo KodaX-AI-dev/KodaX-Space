@@ -5,7 +5,14 @@
 ## 前置条件
 
 - 使用隔离测试数据根（设置 → 常规 → 数据位置，或启动环境变量 `KODAX_HOME=<临时目录>`），避免影响日常真实知识库与会话。
-- 已安装包含 KodaX v2 Host 协议与 `FEATURE_327`（`writableRoots`、`readOnlyRoots`、`session.list` 默认 `includeTemporary: false`、ADR-091 顶层路径收紧）的 `@kodax-ai/kodax` 本地包。
+- 验证 Space 0.2.0-beta.1 时使用锁文件中的 `@kodax-ai/kodax@0.8.0-beta.1`（kodax/2 revision 13，含 ADR-114 异步状态索引锁与独立临时会话清理）。下方历史记录保留原语境。
+
+## 重复入库跳过与只读/Shell 边界加固（0.2.0-beta.1）
+
+1. 对同一份未修改的源文件再次发起入库，确认入库估算对话框标注「未变化」，跳过重复拷贝与模型调用（0 Token 消耗），且入库提示词与提取影子不包含本机绝对源路径。
+2. 在未挂载知识库的会话中，使用文件工具、代码分析工具或常规 `bash` 命令探测 `wikis.json` 或 `<KODAX_HOME>/wikis/`，确认被 `tool:before` 拦截且不影响正常项目工作区命令。
+3. 将知识库以只读挂载到项目，确认会话既无法修改知识库目录内文件，也无法修改 `.wiki/manifest.json` 指向的外部原始源文件（项目工作区与可写知识库不受影响）。
+4. 自动化回归运行 `node --test scripts/test/space-builtins-wiki-guard.test.mjs` 与 `node --test --import tsx apps/desktop/electron/wiki/maintenance-runner.test.ts apps/desktop/electron/wiki/session-sync.test.ts apps/desktop/renderer/src/features/wiki/WikiPanel.test.tsx`。
 - 至少配置 1 个可用 Provider；如需验证 Provider 白名单拦截（Q11/Q21），建议配置 2 个不同 Provider。
 - 准备 1 个本地项目目录（用于挂载知识库与测试项目库 `<项目>/.agent/wiki/`）、1 个已有 Markdown 文件夹或 Obsidian 库（验证无损接入）、以及若干待入库样本文件（含 `.md`/`.txt` 与至少 1 份二进制 `.pdf`/`.docx`/`.xlsx`/`.pptx`）。
 
