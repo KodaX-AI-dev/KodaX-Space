@@ -642,11 +642,12 @@ test('installed KodaX version matches the exact Space dependency pin', () => {
   assert.equal(INSTALLED_KODAX_VERSION, EXPECTED_KODAX_VERSION);
 });
 
-test('installed KodaX ships the Host v2 rev 11+ contract and matching conformance fixtures', () => {
+test('installed KodaX ships the Host v2 rev 13+ contract and matching conformance fixtures', () => {
   const contract = require('@kodax-ai/kodax/protocol/contract.json') as {
     protocol?: string;
     revision?: number;
-    methods?: Record<string, { params?: unknown }>;
+    limits?: Record<string, unknown>;
+    methods?: Record<string, { params?: unknown; result?: unknown }>;
   };
   const conformance = require('@kodax-ai/kodax/protocol/conformance.json') as {
     protocol?: string;
@@ -656,7 +657,7 @@ test('installed KodaX ships the Host v2 rev 11+ contract and matching conformanc
     wireSamples?: unknown[];
   };
   assert.equal(contract.protocol, 'kodax/2');
-  assert.ok(typeof contract.revision === 'number' && contract.revision >= 11);
+  assert.ok(typeof contract.revision === 'number' && contract.revision >= 13);
   assert.equal(conformance.protocol, 'kodax/2');
   assert.equal(conformance.revision, contract.revision);
   assert.ok(Array.isArray(conformance.codec) && conformance.codec.length > 0);
@@ -689,6 +690,35 @@ test('installed KodaX ships the Host v2 rev 11+ contract and matching conformanc
   assert.ok(
     leaseCompleteSchema.includes('"haltSerialScope"'),
     'Host v2 rev 11 lease.complete contract must declare HostToolResult.haltSerialScope',
+  );
+
+  // Verify rev 12 contract schemas: ephemeral media blobs & prompt.ephemeral[].images.
+  assert.equal(typeof contract.limits?.unusedEphemeralBlobMs, 'number');
+  assert.equal(typeof contract.limits?.maxEphemeralImagesPerRun, 'number');
+  const blobBeginSchema = JSON.stringify(contract.methods?.['blob.begin']?.params ?? {});
+  assert.ok(
+    blobBeginSchema.includes('"ephemeral"'),
+    'Host v2 rev 12 blob.begin contract must declare ephemeral',
+  );
+  assert.ok(
+    inputSubmitSchema.includes('"images"'),
+    'Host v2 rev 12 input.submit contract must declare prompt.ephemeral[].images',
+  );
+
+  // Verify rev 13 contract schemas: budget.maxProviderAttempts & activity.providerRetry.
+  const sessionCreateSchema = JSON.stringify(contract.methods?.['session.create']?.params ?? {});
+  assert.ok(
+    sessionCreateSchema.includes('"maxProviderAttempts"'),
+    'Host v2 rev 13 session.create contract must declare policy.budget.maxProviderAttempts',
+  );
+  assert.ok(
+    inputSubmitSchema.includes('"maxProviderAttempts"'),
+    'Host v2 rev 13 input.submit contract must declare budget.maxProviderAttempts',
+  );
+  const viewSubscribeSchema = JSON.stringify(contract.methods?.['view.subscribe']?.result ?? {});
+  assert.ok(
+    viewSubscribeSchema.includes('"providerRetry"'),
+    'Host v2 rev 13 view.subscribe contract must declare activity.providerRetry',
   );
 });
 
@@ -765,7 +795,7 @@ test('Space pins the same SDK in both manifests and verifies Registry or local c
   const lock = require('../../../../package-lock.json') as {
     packages: Record<string, { version?: string; resolved?: string; integrity?: string }>;
   };
-  const expected = '0.8.0-alpha.6';
+  const expected = '0.8.0-beta.1';
   const rootPin = root.dependencies['@kodax-ai/kodax']!;
   const desktopPin = desktop.dependencies['@kodax-ai/kodax']!;
   assert.equal(INSTALLED_KODAX_VERSION, expected);
@@ -1491,6 +1521,139 @@ test(
       await client.close();
     } finally {
       await host.close();
+      await removeSharedDaemonHome(homeDir);
+    }
+  },
+);
+
+test(
+  `KodaX ${INSTALLED_KODAX_VERSION} Host v2 rev 12/13 supports ephemeral blobs, maxProviderAttempts, and ADR-114 temporary session settlement`,
+  { timeout: SHARED_DAEMON_TIMEOUT_MS + 5_000 },
+  async () => {
+    const homeDir = await mkdtemp(path.join(tmpdir(), 'kodax-space-beta1-'));
+    const projectPath = path.join(homeDir, 'workspace');
+    await mkdir(projectPath);
+    const credentialName = 'KODAX_SPACE_BETA1_PROBE_KEY';
+    const previousCredential = process.env[credentialName];
+
+    const server = createServer((request, response) => {
+      let body = '';
+      request.setEncoding('utf8');
+      request.on('data', (chunk: string) => (body += chunk));
+      request.on('end', () => {
+        response.writeHead(200, { 'content-type': 'text/event-stream' });
+        response.end(
+          `data: ${JSON.stringify({
+            id: 'chatcmpl-beta1',
+            object: 'chat.completion.chunk',
+            choices: [{ index: 0, delta: { role: 'assistant', content: 'beta1-ok' }, finish_reason: null }],
+          })}\n\n` +
+            `data: ${JSON.stringify({
+              id: 'chatcmpl-beta1',
+              object: 'chat.completion.chunk',
+              choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+              usage: { prompt_tokens: 12, completion_tokens: 4, total_tokens: 16 },
+            })}\n\n` +
+            'data: [DONE]\n\n',
+        );
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+
+    process.env[credentialName] = 'test-only';
+    await mkdir(path.join(homeDir, '.kodax'), { recursive: true });
+    await writeFile(
+      path.join(homeDir, '.kodax', 'config.json'),
+      JSON.stringify({
+        provider: 'space-beta1-probe',
+        model: 'space-beta1-model',
+        repoIntelligenceMode: 'off',
+        customProviders: [
+          {
+            name: 'space-beta1-probe',
+            protocol: 'openai',
+            baseUrl: `http://127.0.0.1:${address.port}/v1`,
+            apiKeyEnv: credentialName,
+            model: 'space-beta1-model',
+            reasoning: 'none',
+          },
+        ],
+      }),
+    );
+
+    const { createKodaXHost } = await import('@kodax-ai/kodax/runtime');
+    const host = await createKodaXHost({ home: path.join(homeDir, '.kodax') });
+    try {
+      const client = await host.connect({ client: { name: 'space-beta1-probe', version: 'test' } });
+      assert.equal(client.handshake.protocol, 'kodax/2');
+      assert.ok(client.handshake.revision >= 13);
+
+      // 1. Rev 13 budget.maxProviderAttempts round-trips via session.create & session.policy.get/update
+      const { session } = await client.call('session.create', {
+        requestId: 'beta1-session',
+        projectRoot: projectPath,
+        title: 'Beta 1 rev 12/13 probe',
+        policy: { budget: { maxProviderAttempts: 3 } },
+      });
+      const fetched = await client.call('session.policy.get', { sessionId: session.id });
+      assert.equal(fetched.policy?.budget?.maxProviderAttempts, 3);
+      await client.call('session.policy.update', {
+        requestId: 'beta1-policy-update',
+        sessionId: session.id,
+        policy: { budget: { maxProviderAttempts: 2 } },
+      });
+      const updated = await client.call('session.policy.get', { sessionId: session.id });
+      assert.equal(updated.policy?.budget?.maxProviderAttempts, 2);
+
+      // 2. Rev 12 ephemeral image blob upload via blob.begin({ ephemeral: true })
+      const tinyPng = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==',
+        'base64',
+      );
+      const began = await client.call('blob.begin', {
+        requestId: 'beta1-eph-blob',
+        sessionId: session.id,
+        mediaType: 'image/png',
+        byteLength: tinyPng.byteLength,
+        sha256: createHash('sha256').update(tinyPng).digest('hex'),
+        ephemeral: true,
+      });
+      assert.ok(began.blobId);
+
+      // 3. ADR-114: unobserved temporary: true session completes run.wait cleanly alongside concurrent status queries
+      client.answerLeaseRequests(async () => 'test-only');
+      const { lease: credLease } = await client.call('lease.register', {
+        requestId: 'beta1-cred',
+        kind: 'credential',
+        providers: ['space-beta1-probe'],
+      });
+      const { session: tempSession } = await client.call('session.create', {
+        requestId: 'beta1-temp-session',
+        projectRoot: projectPath,
+        temporary: true,
+        policy: { interactions: 'reject', budget: { maxProviderAttempts: 2 } },
+      });
+      const { input } = await client.call('input.submit', {
+        requestId: 'beta1-temp-input',
+        sessionId: tempSession.id,
+        text: 'Reply beta1-ok',
+        delivery: 'immediate',
+        leases: { credential: credLease.id },
+      });
+      assert.ok(input.runId);
+      const [waited] = await Promise.all([
+        client.call('run.wait', { runId: input.runId, timeoutMs: 20_000 }),
+        client.call('session.list', { projectRoot: projectPath }),
+      ]);
+      assert.equal(waited.run.outcome?.status, 'completed', JSON.stringify(waited.run));
+      await client.close();
+    } finally {
+      await host.close();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      if (previousCredential === undefined) delete process.env[credentialName];
+      else process.env[credentialName] = previousCredential;
       await removeSharedDaemonHome(homeDir);
     }
   },

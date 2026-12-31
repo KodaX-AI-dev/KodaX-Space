@@ -22,6 +22,7 @@ import {
   sessionAgentsMdSaveChannel,
   sessionSetAgentModeChannel,
   sessionSetReasoningModeChannel,
+  sessionProductViewSchema,
 } from '../src/index.js';
 
 const historyEnvelope = { sessionId: 's_1', requestId: 'history-1' } as const;
@@ -1134,4 +1135,73 @@ test('session.agentsMd output enforces array cap (DoS guard)', () => {
     true,
   );
   assert.equal(sessionAgentsMdChannel.output.safeParse({ files, targets }).success, false);
+});
+
+test('sessionProductViewSchema activity.providerRetry strips additive fields and rejects non-finite timings', () => {
+  const withAdditive = sessionProductViewSchema.safeParse({
+    sessionId: 's_1',
+    runtimeId: 'rt_1',
+    epoch: 'ep_1',
+    revision: 1,
+    activity: {
+      runId: 'run_1',
+      retryAt: 1_700_000_001_000,
+      providerRetry: {
+        attempt: 1,
+        maxAttempts: 4,
+        delayMs: 1_000,
+        errorClass: 'rate_limit',
+        httpStatus: 429,
+        retryAfterMs: 1_000,
+        futureDiagnosticField: 'ignored-forward-compat',
+      },
+    },
+    items: [],
+  });
+  assert.equal(withAdditive.success, true);
+  assert.deepEqual(withAdditive.data.activity?.providerRetry, {
+    attempt: 1,
+    maxAttempts: 4,
+    delayMs: 1_000,
+    errorClass: 'rate_limit',
+    httpStatus: 429,
+    retryAfterMs: 1_000,
+  });
+
+  const nonFiniteDelay = sessionProductViewSchema.safeParse({
+    sessionId: 's_1',
+    runtimeId: 'rt_1',
+    epoch: 'ep_1',
+    revision: 1,
+    activity: {
+      runId: 'run_1',
+      providerRetry: {
+        attempt: 1,
+        maxAttempts: 3,
+        delayMs: Number.POSITIVE_INFINITY,
+        errorClass: 'network',
+      },
+    },
+    items: [],
+  });
+  assert.equal(nonFiniteDelay.success, false);
+
+  const nonFiniteRetryAfter = sessionProductViewSchema.safeParse({
+    sessionId: 's_1',
+    runtimeId: 'rt_1',
+    epoch: 'ep_1',
+    revision: 1,
+    activity: {
+      runId: 'run_1',
+      providerRetry: {
+        attempt: 1,
+        maxAttempts: 3,
+        delayMs: 500,
+        errorClass: 'rate_limit',
+        retryAfterMs: Number.POSITIVE_INFINITY,
+      },
+    },
+    items: [],
+  });
+  assert.equal(nonFiniteRetryAfter.success, false);
 });

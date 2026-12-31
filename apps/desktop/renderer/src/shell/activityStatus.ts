@@ -36,11 +36,12 @@ const PHASE_KEYS: Readonly<Record<string, MessageKey>> = {
 };
 
 const AGENT_COUNT = /^Waiting for (\d+) agents?…$/;
+const RETRY_STATUS = /^Retrying (\d+)\/(\d+)…$/;
 const TOOL_STATUS = /^(Running|Receiving) (.+)…$/;
 
 export function activityStatusKind(status: string): ActivityStatusKind {
   if (WORK_KEYS[status] || TOOL_STATUS.test(status)) return 'work';
-  if (PHASE_KEYS[status] || AGENT_COUNT.test(status)) return 'phase';
+  if (PHASE_KEYS[status] || AGENT_COUNT.test(status) || RETRY_STATUS.test(status)) return 'phase';
   return 'task';
 }
 
@@ -50,6 +51,13 @@ export function activityStatusText(status: string, sendingTooLong: boolean, t: T
   if (key) return t(key);
   const agents = AGENT_COUNT.exec(status);
   if (agents) return t('activity.waitingAgentCount', { count: Number(agents[1]) });
+  const retry = RETRY_STATUS.exec(status);
+  if (retry) {
+    return t('activity.retryingProvider', {
+      attempt: Number(retry[1]),
+      maxAttempts: Number(retry[2]),
+    });
+  }
   const tool = TOOL_STATUS.exec(status);
   if (tool)
     return t(tool[1] === 'Running' ? 'activity.runningTool' : 'activity.receivingTool', {

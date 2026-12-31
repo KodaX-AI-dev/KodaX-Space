@@ -632,6 +632,7 @@ export const messages = {
     'activity.waitingCapacity': 'Waiting for context capacity...',
     'activity.waitingSpace': 'Waiting for Space...',
     'activity.recovering': 'Recovering...',
+    'activity.retryingProvider': 'Retrying provider ({attempt}/{maxAttempts})…',
     'activity.stopping': 'Stopping...',
     'activity.stoppingRepair': 'Stopping and repairing run state...',
     'activity.sandboxed': 'Sandboxed',
@@ -3350,6 +3351,10 @@ export const messages = {
     'message.queue.waitingSafePoint': 'Waiting for safe point',
     'message.queue.bindingBlocked':
       'Not sent: the selected role, method or authorization is unavailable. Take back the full message to review and send again.',
+    'message.queue.ephemeralMediaUnsupported':
+      'Not sent: the selected model does not support ephemeral images attached to this message. Switch to a vision-capable model or take back the message.',
+    'message.queue.ephemeralContextUnsupported':
+      'Not sent: the selected model or provider does not support ephemeral context attached to this message. Take back the message to review and send again.',
     'message.queue.recovery.restoring': 'Restoring this queued input…',
     'message.queue.recovery.unavailable':
       'Automatic recovery has no complete local input. You can ask the Host to take back the original input.',
@@ -4828,6 +4833,7 @@ export const messages = {
     'activity.waitingCapacity': '等待上下文空间...',
     'activity.waitingSpace': '等待 Space...',
     'activity.recovering': '正在恢复...',
+    'activity.retryingProvider': '正在重试模型请求（{attempt}/{maxAttempts}）…',
     'activity.stopping': '正在停止...',
     'activity.stoppingRepair': '正在停止并修复运行状态...',
     'activity.sandboxed': '沙箱中',
@@ -7148,6 +7154,10 @@ export const messages = {
     'message.queue.waitingSafePoint': '等待安全插入点',
     'message.queue.bindingBlocked':
       '尚未发送：所选专家、技能或授权不可用。可取回完整消息，检查后重新发送。',
+    'message.queue.ephemeralMediaUnsupported':
+      '尚未发送：当前模型不支持此消息携带的临时图片上下文。可切换支持视觉的模型，或取回消息调整后重试。',
+    'message.queue.ephemeralContextUnsupported':
+      '尚未发送：当前模型或服务商不支持此消息携带的临时上下文。可取回消息，检查后重新发送。',
     'workflow.listStale': '工作流刷新失败，当前显示的上次结果可能已过期。',
     'workflow.observationRecovering': '工作流状态正在重新连接，当前显示可能已过期。',
     'workflow.singleUseTitle': '工作流执行',

@@ -3,6 +3,7 @@ import test from 'node:test';
 import { createElement, type ComponentType, type PropsWithChildren } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { I18nProvider } from '../i18n/I18nProvider.js';
+import { replaceProductSessionView, resetProductSessionViews } from '../store/productSessionView.js';
 import { useAppStore } from '../store/appStore.js';
 import { ActivitySpinner, selectRuntimeStopIdentity } from './ActivitySpinner.js';
 
@@ -330,4 +331,240 @@ test('selectRuntimeStopIdentity ignores already-ended Run ids carried by a laggi
     requiresExactRunId: true,
     runId: 'run-prev',
   });
+});
+
+test('ActivitySpinner scopes providerRetry to the effective Run and preserves higher-priority phases', (t) => {
+  const initial = useAppStore.getInitialState();
+  const original = { ...initial };
+  const previousDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: { getItem: () => 'en-US', setItem: () => undefined },
+  });
+  t.after(() => {
+    Object.assign(initial, original);
+    resetProductSessionViews();
+    if (previousDescriptor) Object.defineProperty(globalThis, 'localStorage', previousDescriptor);
+    else Reflect.deleteProperty(globalThis, 'localStorage');
+  });
+
+  const retryActivity = {
+    runId: 'run-1',
+    retryAt: 1_700_000_002_000,
+    providerRetry: {
+      attempt: 2,
+      maxAttempts: 4,
+      delayMs: 2_000,
+      errorClass: 'rate_limit',
+      httpStatus: 429,
+      retryAfterMs: 2_000,
+    },
+  } as const;
+
+  const renderCase = (options: {
+    readonly sessionId: string;
+    readonly live?: Record<string, unknown>;
+    readonly profileSession?: Record<string, unknown>;
+    readonly activity: Record<string, unknown>;
+    readonly liveWorkVisible?: boolean;
+  }): string => {
+    resetProductSessionViews(options.sessionId);
+    replaceProductSessionView({
+      sessionId: options.sessionId,
+      runtimeId: 'rt-1',
+      epoch: 'ep-1',
+      revision: 1,
+      activity: options.activity as never,
+      items: [],
+    });
+    Object.assign(initial, {
+      currentSessionId: options.sessionId,
+      pendingSendBySession: {},
+      runtimeConnection: {
+        state: 'ready',
+        runtimeId: 'rt-1',
+        changedAt: 0,
+        stale: false,
+        capabilities: [],
+      },
+      runtimeProfile: options.profileSession
+        ? {
+            cursor: { runtimeId: 'rt-1', seq: 2 },
+            sessions: [options.profileSession],
+          }
+        : undefined,
+      liveProjectionBySession: options.live ? { [options.sessionId]: options.live } : {},
+    });
+    return renderToStaticMarkup(
+      createElement(
+        TestI18nProvider,
+        null,
+        createElement(ActivitySpinner, { liveWorkVisible: options.liveWorkVisible ?? true }),
+      ),
+    );
+  };
+
+  // 1. providerRetry outranks an active todo while running.
+  const retryOverTodo = renderCase({
+    sessionId: 'retry-todo',
+    live: {
+      sessionId: 'retry-todo',
+      projectionRevision: 1,
+      cursor: { runtimeId: 'rt-1', seq: 1 },
+      transcriptRevision: 't',
+      activeRun: { runId: 'run-1', sessionId: 'retry-todo', phase: 'running', startedAt: 10 },
+      queuedRuns: [],
+      activeTools: [],
+      todos: [{ id: 't1', content: 'Build', status: 'in_progress', activeForm: 'Building module' }],
+      queuedInputs: [],
+      interactions: [],
+    },
+    activity: retryActivity,
+  });
+  assert.match(retryOverTodo, /Retrying provider \(2\/4\)/);
+  assert.doesNotMatch(retryOverTodo, /Building module/);
+
+  // 2. recovering + contextRecovery + stale streaming keeps Recovering saved progress (never Thinking).
+  const keepContextRecovery = renderCase({
+    sessionId: 'recover-ctx',
+    live: {
+      sessionId: 'recover-ctx',
+      projectionRevision: 1,
+      cursor: { runtimeId: 'rt-1', seq: 1 },
+      transcriptRevision: 't',
+      activeRun: {
+        runId: 'run-1',
+        sessionId: 'recover-ctx',
+        phase: 'recovering',
+        startedAt: 10,
+        contextRecovery: { attempt: 1 },
+      },
+      queuedRuns: [],
+      activeTools: [],
+      todos: [],
+      queuedInputs: [],
+      interactions: [],
+    },
+    activity: {
+      runId: 'run-1',
+      streaming: {
+        kind: 'thinking',
+        providerRequestId: 'p1',
+        itemId: 'i1',
+        charCount: 100,
+        estimatedTokenCount: 25,
+      },
+    },
+    liveWorkVisible: false,
+  });
+  assert.match(keepContextRecovery, /Recovering saved progress/);
+  assert.doesNotMatch(keepContextRecovery, /Thinking/);
+
+  // 3. recovering + contextCapacity + stale streaming keeps Waiting for context capacity.
+  const keepCapacity = renderCase({
+    sessionId: 'recover-cap',
+    live: {
+      sessionId: 'recover-cap',
+      projectionRevision: 1,
+      cursor: { runtimeId: 'rt-1', seq: 1 },
+      transcriptRevision: 't',
+      activeRun: {
+        runId: 'run-1',
+        sessionId: 'recover-cap',
+        phase: 'recovering',
+        startedAt: 10,
+        contextRecovery: { requiredTokens: 200_000, availableTokens: 128_000 },
+      },
+      queuedRuns: [],
+      activeTools: [],
+      todos: [],
+      queuedInputs: [],
+      interactions: [],
+    },
+    activity: {
+      runId: 'run-1',
+      streaming: {
+        kind: 'thinking',
+        providerRequestId: 'p1',
+        itemId: 'i1',
+        charCount: 100,
+        estimatedTokenCount: 25,
+      },
+    },
+  });
+  assert.match(keepCapacity, /Waiting for context capacity/);
+
+  // 4. Stopping and compacting outrank providerRetry.
+  const keepStopping = renderCase({
+    sessionId: 'retry-stop',
+    live: {
+      sessionId: 'retry-stop',
+      projectionRevision: 1,
+      cursor: { runtimeId: 'rt-1', seq: 1 },
+      transcriptRevision: 't',
+      activeRun: {
+        runId: 'run-1',
+        sessionId: 'retry-stop',
+        phase: 'recovering',
+        startedAt: 10,
+        stop: { state: 'requested', requestedAt: 20 },
+      },
+      queuedRuns: [],
+      activeTools: [],
+      todos: [],
+      queuedInputs: [],
+      interactions: [],
+    },
+    activity: retryActivity,
+  });
+  assert.match(keepStopping, /Stopping/);
+  assert.doesNotMatch(keepStopping, /Retrying provider/);
+
+  const keepCompacting = renderCase({
+    sessionId: 'retry-compact',
+    live: {
+      sessionId: 'retry-compact',
+      projectionRevision: 1,
+      cursor: { runtimeId: 'rt-1', seq: 1 },
+      transcriptRevision: 't',
+      compacting: true,
+      activeRun: { runId: 'run-1', sessionId: 'retry-compact', phase: 'running', startedAt: 10 },
+      queuedRuns: [],
+      activeTools: [],
+      todos: [],
+      queuedInputs: [],
+      interactions: [],
+    },
+    activity: retryActivity,
+    liveWorkVisible: false,
+  });
+  assert.match(keepCompacting, /Compacting context/);
+  assert.doesNotMatch(keepCompacting, /Retrying provider/);
+
+  // 5. Stale runtimeLive (old runtimeId) does not hide profileSession's active providerRetry.
+  const scopedRetry = renderCase({
+    sessionId: 'retry-scoped',
+    live: {
+      sessionId: 'retry-scoped',
+      projectionRevision: 1,
+      cursor: { runtimeId: 'rt-0', seq: 9 },
+      transcriptRevision: 't',
+      activeRun: { runId: 'run-old', sessionId: 'retry-scoped', phase: 'running', startedAt: 1 },
+      queuedRuns: [],
+      activeTools: [],
+      todos: [],
+      queuedInputs: [],
+      interactions: [],
+    },
+    profileSession: {
+      sessionId: 'retry-scoped',
+      createdAt: 1,
+      surface: 'code',
+      queuedRuns: [],
+      lastActivityAt: 20,
+      activeRun: { runId: 'run-1', sessionId: 'retry-scoped', phase: 'recovering', startedAt: 10 },
+    },
+    activity: retryActivity,
+  });
+  assert.match(scopedRetry, /Retrying provider \(2\/4\)/);
 });

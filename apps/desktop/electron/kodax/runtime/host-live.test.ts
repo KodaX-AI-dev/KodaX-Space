@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { SpaceSessionLiveProjectionT } from '@kodax-space/space-ipc-schema';
 import { liveViewChanges, projectLiveView, viewChildLive, type LiveFacts } from './host-live.js';
+import { runtimeFailurePresentation } from './runtime-failure.js';
 import type { HostRun } from './host-run-control.js';
 import type { HostView } from './host-transcript.js';
 
@@ -838,5 +839,17 @@ test('activeRun projects session workMode/toolMode and running subtask count; ac
     state: 'fallback',
     reason: 'not_ready',
     execution: 'normal_permission_policy',
+  });
+});
+
+test('runtimeFailurePresentation classifies rev 12 ephemeral capability errors as bad_request', () => {
+  assert.deepEqual(runtimeFailurePresentation('request', 'ephemeral_media_unsupported'), {
+    category: 'bad_request',
+    retriable: false,
+    action: 'change_model',
+  });
+  assert.deepEqual(runtimeFailurePresentation('request', 'ephemeral_context_unsupported'), {
+    category: 'bad_request',
+    retriable: false,
   });
 });

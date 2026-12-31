@@ -63,19 +63,39 @@ test('the prompt an input carries is kept, so the input is sent again exactly', 
   );
 });
 
-test('per-Run prompt.ephemeral entries round-trip and stay strict on unknown fields', async () => {
+test('per-Run prompt.ephemeral entries (rev 10 text & rev 12 images) round-trip and stay strict on unknown fields', async () => {
   const original = {
     sessionId: 'ephemeral-context',
     inputId: 'with-ephemeral',
     text: 'Check this viewport',
     prompt: {
-      ephemeral: [{ key: 'editor-viewport', text: 'Active file: src/app.ts lines 1-40' }],
+      ephemeral: [
+        { key: 'editor-viewport', text: 'Active file: src/app.ts lines 1-40' },
+        {
+          key: 'screen-capture',
+          text: 'Current tab screenshot',
+          images: [{ blobId: 'eph_blob_1', name: 'tab.png' }],
+        },
+        {
+          key: 'image-only',
+          images: [{ blobId: 'eph_blob_2' }],
+        },
+      ],
     },
   };
   await captureProductInput('main-principal', original);
   assert.deepEqual(
     await readPendingProductInput('main-principal', original.sessionId, original.inputId),
     original,
+  );
+  await assert.rejects(
+    captureProductInput('main-principal', {
+      ...original,
+      inputId: 'with-ephemeral-empty',
+      prompt: {
+        ephemeral: [{ key: 'missing-payload' } as unknown as { key: string; text: string }],
+      },
+    }),
   );
   await assert.rejects(
     captureProductInput('main-principal', {
@@ -92,6 +112,44 @@ test('per-Run prompt.ephemeral entries round-trip and stay strict on unknown fie
       },
     }),
   );
+  // Enforce SDK 0.8.0-beta.1 contract bounds: non-blank text/name, non-empty blobId, valid/unique keys, <=8 total images.
+  for (const [label, ephemeral] of [
+    ['blank-text', [{ key: 'k1', text: '   \n\t  ' }]],
+    ['empty-blob', [{ key: 'k1', images: [{ blobId: '' }] }]],
+    ['blank-name', [{ key: 'k1', images: [{ blobId: 'b1', name: '   ' }] }]],
+    ['bad-key', [{ key: 'Bad Key!', text: 'ok' }]],
+    [
+      'duplicate-key',
+      [
+        { key: 'dup', text: 'first' },
+        { key: 'dup', text: 'second' },
+      ],
+    ],
+    [
+      'too-many-total-images',
+      [
+        {
+          key: 'part-1',
+          images: Array.from({ length: 5 }, (_, i) => ({ blobId: `b1_${i}` })),
+        },
+        {
+          key: 'part-2',
+          images: Array.from({ length: 4 }, (_, i) => ({ blobId: `b2_${i}` })),
+        },
+      ],
+    ],
+  ] as const) {
+    await assert.rejects(
+      captureProductInput('main-principal', {
+        ...original,
+        inputId: `with-ephemeral-${label}`,
+        prompt: {
+          ephemeral: ephemeral as unknown as NonNullable<typeof original.prompt>['ephemeral'],
+        },
+      }),
+      `expected rejection for ${label}`,
+    );
+  }
 });
 
 test('a damaged private recovery record is refused without exposing its contents', async () => {

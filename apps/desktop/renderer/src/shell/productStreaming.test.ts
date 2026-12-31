@@ -57,4 +57,21 @@ test('Host streaming estimates stay distinct from character counts, usage and ot
     ),
     { status: 'Receiving bash…', toolInputTokens: undefined },
   );
+  assert.deepEqual(
+    productStreamingProgress(
+      {
+        runId: 'r',
+        retryAt: 1_700_000_002_000,
+        providerRetry: {
+          attempt: 2,
+          maxAttempts: 4,
+          delayMs: 2_000,
+          errorClass: 'rate_limit',
+          httpStatus: 429,
+        },
+      },
+      'r',
+    ),
+    { status: 'Retrying 2/4…' },
+  );
 });

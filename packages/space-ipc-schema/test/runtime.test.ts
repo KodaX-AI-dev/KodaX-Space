@@ -11,6 +11,7 @@ import {
   sessionLiveInvalidatedChannel,
   sessionLiveSnapshotChannel,
   spaceRuntimeProfileProjectionSchema,
+  spaceRuntimeProviderErrorCodeSchema,
   spaceRuntimeRunProjectionSchema,
   spaceSessionLiveChangedSchema,
   spaceSessionLiveProjectionSchema,
@@ -731,4 +732,15 @@ test('G01 waiting/handoff and G02 backgroundShells/wake schemas parse valid fact
     },
   });
   assert.equal(bgChange.change.domain, 'background');
+});
+
+test('spaceRuntimeProviderErrorCodeSchema recognizes kodax/2 rev 12 ephemeral capability errors', () => {
+  assert.equal(
+    spaceRuntimeProviderErrorCodeSchema.safeParse('ephemeral_media_unsupported').success,
+    true,
+  );
+  assert.equal(
+    spaceRuntimeProviderErrorCodeSchema.safeParse('ephemeral_context_unsupported').success,
+    true,
+  );
 });

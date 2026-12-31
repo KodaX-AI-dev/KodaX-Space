@@ -478,6 +478,7 @@ function viewMessagesShareProjection(previous: ViewMessage, next: ViewMessage): 
         previous.queueMode === next.queueMode &&
         previous.status === next.status &&
         previous.admissionError?.code === next.admissionError?.code &&
+        previous.admissionError?.message === next.admissionError?.message &&
         previous.queueId === next.queueId &&
         previous.sentAt === next.sentAt
       );

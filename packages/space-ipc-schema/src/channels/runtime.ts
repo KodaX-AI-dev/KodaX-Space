@@ -270,6 +270,8 @@ export const spaceRuntimeProviderErrorCodeSchema = z.enum([
   'skill_registry_unavailable',
   'skill_policy_restore_failed',
   'context_capacity_exceeded',
+  'ephemeral_media_unsupported',
+  'ephemeral_context_unsupported',
   'provider_error',
 ]);
 
@@ -929,6 +931,8 @@ export const spaceRuntimeQueuedInputSchema = z
           'execution_binding_changed',
           'default_skill_unavailable',
           'execution_mode_mismatch',
+          'ephemeral_media_unsupported',
+          'ephemeral_context_unsupported',
         ]),
         message: z.string().max(512),
       })

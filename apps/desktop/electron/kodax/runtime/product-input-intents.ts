@@ -42,8 +42,52 @@ const inputSchema = z
           )
           .optional(),
         ephemeral: z
-          .array(z.object({ key: z.string(), text: z.string() }).strict())
+          .array(
+            z
+              .object({
+                key: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/),
+                text: z.string().max(16_000).regex(/\S/).optional(),
+                images: z
+                  .array(
+                    z
+                      .object({
+                        blobId: z.string().min(1).max(1024),
+                        name: z.string().max(256).regex(/\S/).optional(),
+                      })
+                      .strict(),
+                  )
+                  .min(1)
+                  .max(8)
+                  .optional(),
+              })
+              .strict()
+              .refine(
+                (entry) => entry.text !== undefined || (entry.images && entry.images.length > 0),
+                { message: 'ephemeral entry requires text or images' },
+              ),
+          )
           .max(16)
+          .superRefine((entries, ctx) => {
+            const seen = new Set<string>();
+            let totalImages = 0;
+            entries.forEach((entry, index) => {
+              if (seen.has(entry.key)) {
+                ctx.addIssue({
+                  code: z.ZodIssueCode.custom,
+                  message: `duplicate ephemeral key ${entry.key}`,
+                  path: [index, 'key'],
+                });
+              }
+              seen.add(entry.key);
+              totalImages += entry.images?.length ?? 0;
+            });
+            if (totalImages > 8) {
+              ctx.addIssue({
+                code: z.ZodIssueCode.custom,
+                message: `ephemeral images total ${totalImages}; the limit is 8`,
+              });
+            }
+          })
           .optional(),
       })
       .strict()

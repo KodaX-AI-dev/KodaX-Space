@@ -39,6 +39,10 @@ test('every Runtime phase status reads in the UI language', () => {
     activityStatusText('Running bash…', false, zh),
     zh('activity.runningTool', { tool: 'bash' }),
   );
+  assert.equal(
+    activityStatusText('Retrying 2/4…', false, zh),
+    zh('activity.retryingProvider', { attempt: 2, maxAttempts: 4 }),
+  );
   // A todo's own wording is shown as written.
   assert.equal(activityStatusText('调研三个上游仓库源码…', false, zh), '调研三个上游仓库源码…');
 });
@@ -59,6 +63,7 @@ test('statuses split into work the live group already shows, run phases and task
     'Waiting for permission…',
     'Waiting for 2 agents…',
     'Compacting context…',
+    'Retrying 2/4…',
     'Stopping…',
   ])
     assert.equal(activityStatusKind(status), 'phase', status);

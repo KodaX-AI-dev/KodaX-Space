@@ -16,6 +16,16 @@ Space 初始化共享 Host 时仍检查 `REQUIRED_HOST_METHODS`，其中包括�
 
 目录续页由 Space 在 IPC 边界处理。Host 当前返回完整列表，Space 按顺序校验目录摘要，检测到变化时最多重读一次。MCP 运行状态和外部 Agent 分别按服务标识和 Agent 标识校验顺序，允许实时状态更新。目录分页不改变任务历史的显示窗口。见[真实 Host 目录测试](../tests/e2e/sdk-catalog-alignment.spec.ts)和[收据测试](../apps/desktop/electron/ipc/space-extension-skills.test.ts)。
 
+## 2026-12-31 · Space `0.2.0-alpha.8`（源树）/ Registry SDK `0.8.0-beta.1`
+
+- 根与桌面工作区统一升级锁定 npm Registry 包 `@kodax-ai/kodax@0.8.0-beta.1`（完整性 `sha512-pEMbZ98ot69a02OX5hjm74+l8BLxf0V+rir/bpYvUpC826BwBgwgF2a80MHtUcO5Dh7w06Kr8IWJHPt83COUDg==`），Host 协议升级至 `kodax/2` **revision 13**。
+- **继承 SDK `0.8.0-beta.1` 核心修复（ADR-114）**：`run-status-index.json` 状态索引更新统一共享单一异步锁，且 `temporary: true` 临时会话清理独立运行、不再把清理异常串入已完成 Run 的 `run.wait` 结算，彻底消除 Wiki 维护入库偶发的 `RuntimeStatusLockTimeoutError` / `incident` 误报与 1.4 s event-loop 卡顿；同时继承 Codex CLI 0.179.0 桥接、嵌入式提示词工具面裁剪与临时图片压缩退场修复。
+- **Space 侧 `kodax/2` rev 12 / rev 13 契约对齐**：
+  - `product-input-intents.ts` 的严格恢复 Schema 补齐 rev 12 `prompt.ephemeral[].images`（`{ key, text?, images?: [{ blobId, name? }] }`，至少提供 `text` 或 `images`）；
+  - `space-ipc-schema`（`runtime.ts`）与 `host-transcript.ts` 的 `admissionError.code` 补齐 `ephemeral_media_unsupported` / `ephemeral_context_unsupported`；
+  - `space-ipc-schema`（`sessionProductViewSchema.activity`）、`host-transcript.ts`（`toProductActivity`）、`productStreaming.ts`、`activityStatus.ts`、`ActivitySpinner.tsx` 与中英文文案接通 rev 13 `activity.providerRetry` / `retryAt`，实时展示模型重试进度；
+  - `kodax-runtime-compat.test.ts` 升级校验 `0.8.0-beta.1`、`kodax/2` rev ≥ 13、rev 12/13 契约字段与进程内真实 Host 集成测试（覆盖 `blob.begin({ ephemeral: true })`、`budget.maxProviderAttempts` 与 ADR-114 未观测 `temporary: true` 会话结算），`space-manual-topics.test.ts` 对齐继承的 `v0.8.0-beta.1` 手册。
+
 ## 2026-12-29 · Space `0.2.0-alpha.8` / Registry SDK `0.8.0-alpha.6`
 
 - Host 保持 `kodax/2` revision 11。Space 在当前工作面的未归档项目和会话中汇总标题，通过本地 Worker 检索已保存的用户和助手消息。归档、重写与删除后重新核验结果。

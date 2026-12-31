@@ -417,6 +417,18 @@ export const sessionProductViewSchema = z
             tokenSource: z.enum(['api', 'estimate']),
           })
           .optional(),
+        /** Structured provider retry countdown from kodax/2 revision 13+. */
+        retryAt: z.number().finite().optional(),
+        providerRetry: z
+          .object({
+            attempt: z.number().int().positive(),
+            maxAttempts: z.number().int().positive(),
+            delayMs: z.number().finite().nonnegative(),
+            errorClass: z.string().min(1).max(128),
+            httpStatus: z.number().int().positive().optional(),
+            retryAfterMs: z.number().finite().nonnegative().optional(),
+          })
+          .optional(),
       })
       .optional(),
     items: z.array(sessionProductItemSchema).max(150),

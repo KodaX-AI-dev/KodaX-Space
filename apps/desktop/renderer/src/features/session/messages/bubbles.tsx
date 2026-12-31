@@ -751,10 +751,16 @@ export function QueuedUserBubble({
       : queueMode === 'after-turn'
         ? t('message.queue.afterTurn')
         : t('message.queue.interrupt');
+  const admissionDetail =
+    admissionError?.code === 'ephemeral_media_unsupported'
+      ? t('message.queue.ephemeralMediaUnsupported')
+      : admissionError?.code === 'ephemeral_context_unsupported'
+        ? t('message.queue.ephemeralContextUnsupported')
+        : t('message.queue.bindingBlocked');
   const detail = withdrawn
     ? t('message.queue.withdrawnDetail')
     : admissionError
-      ? t('message.queue.bindingBlocked')
+      ? admissionDetail
       : failed
         ? t('message.queue.failedDetail')
         : status === 'pending-ack'
@@ -796,7 +802,11 @@ export function QueuedUserBubble({
             <UserImageAttachments attachments={attachments} />
           </div>
         )}
-        {admissionError && <div className="mt-2 text-xs text-danger">{admissionError.code}</div>}
+        {admissionError && (
+          <div className="mt-2 text-xs text-danger">
+            {admissionError.message.trim() || admissionError.code}
+          </div>
+        )}
         {queueId && status === 'queued' && (
           <QueuedInputRecovery localId={id} inputId={queueId} recovery={recovery} />
         )}

@@ -112,8 +112,10 @@ function providerFailurePresentation(
     case 'request_build_failed':
     case 'upstream_client_error':
     case 'response_stream_error':
+    case 'ephemeral_context_unsupported':
       return { category: 'bad_request', retriable: false };
     case 'context_capacity_exceeded':
+    case 'ephemeral_media_unsupported':
       return { category: 'bad_request', retriable: false, action: 'change_model' };
     case 'cancelled':
       return { category: 'cancelled', retriable: false };

@@ -135,6 +135,8 @@ const ADMISSION_ERROR_CODES = new Set([
   'execution_binding_changed',
   'default_skill_unavailable',
   'execution_mode_mismatch',
+  'ephemeral_media_unsupported',
+  'ephemeral_context_unsupported',
 ] as const);
 type AdmissionErrorCode = typeof ADMISSION_ERROR_CODES extends Set<infer Code> ? Code : never;
 
@@ -165,7 +167,10 @@ export function toProductQueue(
       delivery: delivery === 'after_turn' ? ('after-turn' as const) : ('interrupt' as const),
       admissionError:
         admissionError && known
-          ? { code: admissionError.code as AdmissionErrorCode, message: admissionError.message }
+          ? {
+              code: admissionError.code as AdmissionErrorCode,
+              message: admissionError.message.slice(0, 512),
+            }
           : undefined,
     });
   });
@@ -183,11 +188,18 @@ export function toProductActivity(activity: HostView['activity']): SessionProduc
   const reasoning = ACTIVITY.reasoning.safeParse(activity.reasoning);
   const context =
     activity.context?.scope === 'parent' ? ACTIVITY.context.safeParse(activity.context) : undefined;
+  const providerRetry = ACTIVITY.providerRetry.safeParse(activity.providerRetry);
+  const retryAt = ACTIVITY.retryAt.safeParse(activity.retryAt);
+  const hasProviderRetry = providerRetry.success && providerRetry.data !== undefined;
   const value = defined({
     runId: activity.runId,
     streaming: streaming.success ? streaming.data : undefined,
     reasoning: reasoning.success ? reasoning.data : undefined,
     context: context?.success ? context.data : undefined,
+    retryAt: hasProviderRetry && retryAt.success ? retryAt.data : undefined,
+    providerRetry: hasProviderRetry ? providerRetry.data : undefined,
   });
-  return value.streaming || value.reasoning || value.context ? value : undefined;
+  return value.streaming || value.reasoning || value.context || value.providerRetry
+    ? value
+    : undefined;
 }

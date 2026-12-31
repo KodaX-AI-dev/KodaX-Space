@@ -314,7 +314,7 @@ test('the manual teaches persistent Automations apart from in-session Task Dock 
   assert.match(own('overview'), /自动化以全覆盖工作面打开/);
 });
 
-test('the manual documents rev 11 serialScope, typed Script leaves, warm Worker and inherits SDK rev 11 docs', () => {
+test('the manual documents rev 11 serialScope, typed Script leaves, warm Worker and inherits SDK rev 13 docs', () => {
   const toolsOwn = own('tools');
   assert.match(toolsOwn, /outputSchema/);
   assert.match(toolsOwn, /Promise<Leaf<T>>/);
@@ -323,17 +323,19 @@ test('the manual documents rev 11 serialScope, typed Script leaves, warm Worker 
   assert.match(toolsOwn, /QuickJS Worker/);
 
   const sdkContent = resolve('sdk').content;
-  assert.match(sdkContent, /revision 11/);
+  assert.match(sdkContent, /revision 13/);
   assert.match(sdkContent, /serialScope/);
   assert.match(sdkContent, /haltSerialScope/);
   assert.match(sdkContent, /run-status-index/);
+  assert.match(sdkContent, /maxProviderAttempts/);
+  assert.match(sdkContent, /providerRetry/);
 
   const toolsFull = resolve('tools').content;
   assert.match(toolsFull, /SERIAL_SCOPE_HALTED/);
   assert.match(toolsFull, /QuickJS/);
 });
 
-test('the manual retains the model catalog and inherits the alpha.6 SDK guidance', () => {
+test('the manual retains the model catalog and inherits the beta.1 SDK guidance', () => {
   assert.match(own('providers'), /DeepSeek-Flash/);
 
   const providersFull = resolve('providers').content;
@@ -347,9 +349,10 @@ test('the manual retains the model catalog and inherits the alpha.6 SDK guidance
   assert.match(repoFull, /porcelain=v2/);
 
   const sdkFull = resolve('sdk').content;
-  assert.match(sdkFull, /v0\.8\.0-alpha\.6 \(dist-tag alpha\)/);
+  assert.match(sdkFull, /v0\.8\.0-beta\.1 \(dist-tag beta\)/);
   assert.match(sdkFull, /loadMetadataRequired/);
   assert.match(sdkFull, /StableFileIdentity/);
+  assert.match(sdkFull, /blob\.begin\(\{ ephemeral: true \}\)/);
   assert.match(resolve('sandbox').content, /inherited ACLs are cleared/);
   assert.match(resolve('compaction').content, /effective auto-compaction trigger/);
 });

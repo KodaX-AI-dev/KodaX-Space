@@ -428,19 +428,44 @@ export function ActivitySpinner({
     runtimeProfileCursor,
     { currentRuntimeId },
   );
-  const activeRun = runtimeLive?.activeRun ?? runtimeProfileSession?.activeRun;
-  const productProgress =
+  const scopedSources = scopeRuntimeActivitySources(
+    runtimeLive,
+    runtimeProfileSession,
+    runtimeProfileCursor,
+    { currentRuntimeId },
+  );
+  const activeRun = selectEffectiveRuntimeActiveRun(
+    scopedSources.projection,
+    scopedSources.profileSession,
+    runtimeConnectionAuthoritative,
+  );
+  const baseKind = activityStatusKind(baseSnapshot.status);
+  const rawProductProgress =
     runtimeConnectionAuthoritative &&
     product?.runtimeId === currentRuntimeId &&
-    activeRun?.phase === 'running'
+    (activeRun?.phase === 'running' || activeRun?.phase === 'recovering')
       ? productStreamingProgress(product?.activity, activeRun.runId)
       : undefined;
-  // The active todo's wording outranks the streaming verb; the estimate still applies.
-  const baseKind = activityStatusKind(baseSnapshot.status);
+  const productKind = rawProductProgress
+    ? activityStatusKind(rawProductProgress.status)
+    : undefined;
+  // Higher-priority phases (stopping, compacting, context recovery/capacity, waiting_host) never
+  // yield to product activity. Provider retry ('phase') upgrades plain 'Recovering…' or 'running'
+  // (outranking an active todo), whereas streaming ('work') applies only while running.
+  const productProgress =
+    !rawProductProgress || baseSnapshot.compacting
+      ? undefined
+      : productKind === 'phase'
+        ? baseKind !== 'phase' || baseSnapshot.status === 'Recovering…'
+          ? rawProductProgress
+          : undefined
+        : activeRun?.phase === 'running' && baseKind !== 'phase'
+          ? rawProductProgress
+          : undefined;
   const snap = {
     ...baseSnapshot,
     ...productProgress,
-    ...(baseKind === 'task' ? { status: baseSnapshot.status } : {}),
+    ...(baseKind === 'task' && productKind !== 'phase' ? { status: baseSnapshot.status } : {}),
   };
   const hasRunningBackground = runningBackgroundShells.length > 0;
   const spinnerActive = snap.streaming || hasRunningBackground;

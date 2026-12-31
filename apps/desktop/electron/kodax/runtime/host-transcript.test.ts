@@ -235,6 +235,79 @@ test("activity carries the root Agent's context reading, never a worker's", () =
   );
 });
 
+test('activity projects rev 13 providerRetry and queue preserves rev 12 ephemeral admission codes', () => {
+  const providerRetry = {
+    attempt: 2,
+    maxAttempts: 4,
+    delayMs: 2_000,
+    errorClass: 'rate_limit',
+    httpStatus: 429,
+    retryAfterMs: 2_000,
+  };
+  assert.deepEqual(
+    toProductActivity({
+      runId: 'r',
+      retryAt: 1_700_000_002_000,
+      providerRetry,
+    } as HostView['activity']),
+    {
+      runId: 'r',
+      retryAt: 1_700_000_002_000,
+      providerRetry,
+    },
+  );
+
+  const unknown: string[] = [];
+  const projected = toProductQueue(
+    [
+      {
+        id: 'i-eph-media',
+        text: 'look at screenshot',
+        enqueuedAt: 10,
+        delivery: 'after_turn',
+        admissionError: { code: 'ephemeral_media_unsupported', message: 'model has no vision' },
+      },
+      {
+        id: 'i-eph-ctx',
+        text: 'check context',
+        enqueuedAt: 11,
+        delivery: 'after_turn',
+        admissionError: { code: 'ephemeral_context_unsupported', message: 'no suffix' },
+      },
+    ],
+    (code) => unknown.push(code),
+  );
+  assert.deepEqual(unknown, []);
+  assert.equal(projected[0]?.admissionError?.code, 'ephemeral_media_unsupported');
+  assert.equal(projected[1]?.admissionError?.code, 'ephemeral_context_unsupported');
+
+  // retryAt without a valid providerRetry is not projected alongside unrelated streaming state.
+  const retryAtWithoutRetry = toProductActivity({
+    runId: 'r',
+    retryAt: 1_700_000_002_000,
+    streaming: { kind: 'thinking', providerRequestId: 'p1', itemId: 'i1', charCount: 10 },
+  } as HostView['activity']);
+  assert.equal(retryAtWithoutRetry?.retryAt, undefined);
+  assert.equal(retryAtWithoutRetry?.providerRetry, undefined);
+
+  // Oversized admissionError.message is bounded to fit spaceRuntimeQueuedInputSchema (max 512).
+  const longUnknown: string[] = [];
+  const longMessageQueue = toProductQueue(
+    [
+      {
+        id: 'i-long-msg',
+        text: 'msg',
+        enqueuedAt: 12,
+        delivery: 'after_turn',
+        admissionError: { code: 'ephemeral_media_unsupported', message: 'm'.repeat(600) },
+      },
+    ],
+    (code) => longUnknown.push(code),
+  );
+  assert.deepEqual(longUnknown, []);
+  assert.equal(longMessageQueue[0]?.admissionError?.message.length, 512);
+});
+
 test('tool projection formats numeric progress alongside optional progress text', () => {
   const withBoth = toProductItem({
     id: 't1',

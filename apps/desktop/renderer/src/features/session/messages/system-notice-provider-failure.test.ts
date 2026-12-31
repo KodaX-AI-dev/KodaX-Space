@@ -55,6 +55,59 @@ test('a Host-confirmed queued input can be taken back even without an admission 
   });
 });
 
+test('queued ephemeral capability admission errors explain model mismatch instead of binding failure', () => {
+  withEnglishLocale(() => {
+    const mediaMarkup = renderToStaticMarkup(
+      createElement(
+        TestI18nProvider,
+        null,
+        createElement(QueuedUserBubble, {
+          kind: 'queued_user',
+          id: 'eph-media',
+          queueId: 'q-eph-media',
+          content: 'Analyze screenshot',
+          queueMode: 'after-turn',
+          status: 'queued',
+          admissionError: {
+            code: 'ephemeral_media_unsupported',
+            message: 'Selected model does not support images.',
+          },
+          sentAt: 0,
+        }),
+      ),
+    );
+    assert.match(mediaMarkup, /vision-capable model|ephemeral images/);
+    assert.match(mediaMarkup, /Selected model does not support images\./);
+    assert.doesNotMatch(mediaMarkup, /role, method or authorization|ephemeral_media_unsupported/);
+
+    const contextMarkup = renderToStaticMarkup(
+      createElement(
+        TestI18nProvider,
+        null,
+        createElement(QueuedUserBubble, {
+          kind: 'queued_user',
+          id: 'eph-ctx',
+          queueId: 'q-eph-ctx',
+          content: 'Check context',
+          queueMode: 'after-turn',
+          status: 'queued',
+          admissionError: {
+            code: 'ephemeral_context_unsupported',
+            message: 'Provider does not accept ephemeral context.',
+          },
+          sentAt: 0,
+        }),
+      ),
+    );
+    assert.match(contextMarkup, /ephemeral context/);
+    assert.match(contextMarkup, /Provider does not accept ephemeral context\./);
+    assert.doesNotMatch(
+      contextMarkup,
+      /role, method or authorization|ephemeral_context_unsupported/,
+    );
+  });
+});
+
 test('thinking text without a Host estimate does not invent a token count', () => {
   withEnglishLocale(() => {
     const markup = renderToStaticMarkup(
