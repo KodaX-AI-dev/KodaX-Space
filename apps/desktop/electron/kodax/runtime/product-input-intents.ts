@@ -12,6 +12,10 @@ export type ProductInputIntent = ClientSubmitInput & {
   readonly prompt?: HostCallParams<'input.submit'>['prompt'];
 };
 
+const MANAGED_RUN_CONTEXT_MARKER = /=+\s*(End\s+)?Managed\s+Run\s+Context\s*=+/i;
+const MAX_EPHEMERAL_TEXT_TOTAL = 16_000;
+const MAX_EPHEMERAL_IMAGES_TOTAL = 8;
+
 const artifact = z
   .object({
     kind: z.enum(['image', 'file', 'video']),
@@ -70,6 +74,7 @@ const inputSchema = z
           .superRefine((entries, ctx) => {
             const seen = new Set<string>();
             let totalImages = 0;
+            let totalText = 0;
             entries.forEach((entry, index) => {
               if (seen.has(entry.key)) {
                 ctx.addIssue({
@@ -79,12 +84,37 @@ const inputSchema = z
                 });
               }
               seen.add(entry.key);
+              if (entry.text !== undefined) {
+                if (MANAGED_RUN_CONTEXT_MARKER.test(entry.text)) {
+                  ctx.addIssue({
+                    code: z.ZodIssueCode.custom,
+                    message: 'ephemeral text contains reserved Managed Run Context marker',
+                    path: [index, 'text'],
+                  });
+                }
+                totalText += entry.text.length;
+              }
+              entry.images?.forEach((image, imageIndex) => {
+                if (image.name !== undefined && MANAGED_RUN_CONTEXT_MARKER.test(image.name)) {
+                  ctx.addIssue({
+                    code: z.ZodIssueCode.custom,
+                    message: 'ephemeral image name contains reserved Managed Run Context marker',
+                    path: [index, 'images', imageIndex, 'name'],
+                  });
+                }
+              });
               totalImages += entry.images?.length ?? 0;
             });
-            if (totalImages > 8) {
+            if (totalText > MAX_EPHEMERAL_TEXT_TOTAL) {
               ctx.addIssue({
                 code: z.ZodIssueCode.custom,
-                message: `ephemeral images total ${totalImages}; the limit is 8`,
+                message: `ephemeral text total ${totalText}; the limit is ${MAX_EPHEMERAL_TEXT_TOTAL}`,
+              });
+            }
+            if (totalImages > MAX_EPHEMERAL_IMAGES_TOTAL) {
+              ctx.addIssue({
+                code: z.ZodIssueCode.custom,
+                message: `ephemeral images total ${totalImages}; the limit is ${MAX_EPHEMERAL_IMAGES_TOTAL}`,
               });
             }
           })

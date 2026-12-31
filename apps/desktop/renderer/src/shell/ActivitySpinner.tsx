@@ -349,6 +349,36 @@ export function selectActivitySnapshot(
   return IDLE;
 }
 
+/**
+ * Merges Run-scoped product activity (provider retry or streaming tokens) onto the base snapshot.
+ * Higher-priority phases (stopping, compacting, context recovery/capacity, waiting_host) never
+ * yield; provider retry upgrades plain 'Recovering…' or 'running' (including active todos), while
+ * streaming applies only while 'running'.
+ */
+function mergeProductActivity(
+  baseSnapshot: ActivitySnapshot,
+  activeRun: RuntimeProfileSession['activeRun'],
+  product: { readonly runtimeId?: string; readonly activity?: Parameters<typeof productStreamingProgress>[0] } | undefined,
+  scope: { readonly currentRuntimeId?: string; readonly authoritative: boolean },
+): ActivitySnapshot {
+  if (!scope.authoritative || baseSnapshot.compacting) return baseSnapshot;
+  if (product?.runtimeId !== scope.currentRuntimeId) return baseSnapshot;
+  if (activeRun?.phase !== 'running' && activeRun?.phase !== 'recovering') return baseSnapshot;
+  const progress = productStreamingProgress(product?.activity, activeRun.runId);
+  if (!progress) return baseSnapshot;
+  const baseKind = activityStatusKind(baseSnapshot.status);
+  if (product?.activity?.providerRetry) {
+    if (baseKind === 'phase' && baseSnapshot.status !== 'Recovering…') return baseSnapshot;
+    return { ...baseSnapshot, ...progress };
+  }
+  if (activeRun.phase !== 'running' || baseKind === 'phase') return baseSnapshot;
+  return {
+    ...baseSnapshot,
+    ...progress,
+    ...(baseKind === 'task' ? { status: baseSnapshot.status } : {}),
+  };
+}
+
 // elapsed 秒数 → 人类可读：< 60s 显示 "Ns"；>= 60s 显示 "Mm SSs"（对齐 KodaX TUI）。
 function formatElapsed(sec: number): string {
   if (sec < 60) return `${sec}s`;
@@ -439,34 +469,10 @@ export function ActivitySpinner({
     scopedSources.profileSession,
     runtimeConnectionAuthoritative,
   );
-  const baseKind = activityStatusKind(baseSnapshot.status);
-  const rawProductProgress =
-    runtimeConnectionAuthoritative &&
-    product?.runtimeId === currentRuntimeId &&
-    (activeRun?.phase === 'running' || activeRun?.phase === 'recovering')
-      ? productStreamingProgress(product?.activity, activeRun.runId)
-      : undefined;
-  const productKind = rawProductProgress
-    ? activityStatusKind(rawProductProgress.status)
-    : undefined;
-  // Higher-priority phases (stopping, compacting, context recovery/capacity, waiting_host) never
-  // yield to product activity. Provider retry ('phase') upgrades plain 'Recovering…' or 'running'
-  // (outranking an active todo), whereas streaming ('work') applies only while running.
-  const productProgress =
-    !rawProductProgress || baseSnapshot.compacting
-      ? undefined
-      : productKind === 'phase'
-        ? baseKind !== 'phase' || baseSnapshot.status === 'Recovering…'
-          ? rawProductProgress
-          : undefined
-        : activeRun?.phase === 'running' && baseKind !== 'phase'
-          ? rawProductProgress
-          : undefined;
-  const snap = {
-    ...baseSnapshot,
-    ...productProgress,
-    ...(baseKind === 'task' && productKind !== 'phase' ? { status: baseSnapshot.status } : {}),
-  };
+  const snap = mergeProductActivity(baseSnapshot, activeRun, product, {
+    currentRuntimeId,
+    authoritative: runtimeConnectionAuthoritative,
+  });
   const hasRunningBackground = runningBackgroundShells.length > 0;
   const spinnerActive = snap.streaming || hasRunningBackground;
   // Elapsed display still ticks once per second; the Run mark animates outside React.

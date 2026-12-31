@@ -101,6 +101,8 @@ export {
   spaceRuntimeTodoSchema,
   spaceRuntimeManagedTaskSchema,
   spaceRuntimeSessionSettingsSchema,
+  MAX_ADMISSION_ERROR_MESSAGE,
+  spaceRuntimeAdmissionErrorCodeSchema,
   spaceRuntimeQueuedInputSchema,
   spaceRuntimeSidecarMessagePayloadSchema,
   spaceRuntimeSidecarMessageSchema,

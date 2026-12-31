@@ -5,8 +5,10 @@
  */
 import type { HostCallResult, HostSessionView } from '@kodax-ai/kodax/client';
 import {
+  MAX_ADMISSION_ERROR_MESSAGE,
   MAX_TOOL_PROGRESS,
   sessionProductViewSchema,
+  spaceRuntimeAdmissionErrorCodeSchema,
   type SessionProductItem,
   type SessionProductView,
 } from '@kodax-space/space-ipc-schema';
@@ -129,16 +131,8 @@ export function imageBlobs(item: HostViewItem): readonly { blobId: string; media
   return (item.attachments ?? []).filter((attachment) => attachment.kind === 'image');
 }
 
-const ADMISSION_ERROR_CODES = new Set([
-  'execution_binding_unavailable',
-  'execution_binding_rejected',
-  'execution_binding_changed',
-  'default_skill_unavailable',
-  'execution_mode_mismatch',
-  'ephemeral_media_unsupported',
-  'ephemeral_context_unsupported',
-] as const);
-type AdmissionErrorCode = typeof ADMISSION_ERROR_CODES extends Set<infer Code> ? Code : never;
+const ADMISSION_ERROR_CODES = new Set(spaceRuntimeAdmissionErrorCodeSchema.options);
+type AdmissionErrorCode = (typeof spaceRuntimeAdmissionErrorCodeSchema.options)[number];
 
 /**
  * The v2 queue in the shape the live projection reducer keys by `inputId`. Queue recovery
@@ -169,7 +163,7 @@ export function toProductQueue(
         admissionError && known
           ? {
               code: admissionError.code as AdmissionErrorCode,
-              message: admissionError.message.slice(0, 512),
+              message: admissionError.message.slice(0, MAX_ADMISSION_ERROR_MESSAGE),
             }
           : undefined,
     });

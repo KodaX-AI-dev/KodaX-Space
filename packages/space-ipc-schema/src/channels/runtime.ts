@@ -909,6 +909,18 @@ export const spaceRuntimeSessionSettingsSchema = z
   })
   .strict();
 
+export const MAX_ADMISSION_ERROR_MESSAGE = 512;
+
+export const spaceRuntimeAdmissionErrorCodeSchema = z.enum([
+  'execution_binding_unavailable',
+  'execution_binding_rejected',
+  'execution_binding_changed',
+  'default_skill_unavailable',
+  'execution_mode_mismatch',
+  'ephemeral_media_unsupported',
+  'ephemeral_context_unsupported',
+]);
+
 export const spaceRuntimeQueuedInputSchema = z
   .object({
     inputId: idSchema,
@@ -925,16 +937,8 @@ export const spaceRuntimeQueuedInputSchema = z
     recovery: z.enum(['restoring', 'ready', 'unavailable', 'blocked']).optional(),
     admissionError: z
       .object({
-        code: z.enum([
-          'execution_binding_unavailable',
-          'execution_binding_rejected',
-          'execution_binding_changed',
-          'default_skill_unavailable',
-          'execution_mode_mismatch',
-          'ephemeral_media_unsupported',
-          'ephemeral_context_unsupported',
-        ]),
-        message: z.string().max(512),
+        code: spaceRuntimeAdmissionErrorCodeSchema,
+        message: z.string().max(MAX_ADMISSION_ERROR_MESSAGE),
       })
       .strict()
       .optional(),

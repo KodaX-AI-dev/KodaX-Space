@@ -1537,9 +1537,7 @@ test(
     const previousCredential = process.env[credentialName];
 
     const server = createServer((request, response) => {
-      let body = '';
-      request.setEncoding('utf8');
-      request.on('data', (chunk: string) => (body += chunk));
+      request.resume();
       request.on('end', () => {
         response.writeHead(200, { 'content-type': 'text/event-stream' });
         response.end(
