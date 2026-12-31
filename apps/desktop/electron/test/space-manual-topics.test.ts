@@ -276,9 +276,13 @@ test('the manual covers LLM Wiki, native video, Responses API, live background s
   assert.match(wiki, /隐藏对话输入框/);
   assert.match(wiki, /未挂载/);
   assert.match(wiki, /readOnlyRoots/);
+  assert.match(wiki, /原始源文件/);
+  assert.match(wiki, /未变化.*零 Token 消耗/);
   assert.match(wiki, /\[\[wikilink\]\]/);
   assert.match(wiki, /双层 Lint/);
   assert.match(wiki, /一键撤销/);
+
+  assert.match(own('runtime-host'), /正在重试模型请求/);
 
   assert.match(own('image-paste'), /原生视频输入/);
   assert.match(own('image-paste'), /\.ts \/ \.mts \/ \.cts/);
